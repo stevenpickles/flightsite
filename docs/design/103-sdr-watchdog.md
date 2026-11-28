@@ -356,6 +356,31 @@ would have read as "no advance" → the amended rule in §3 and the 40 s grace.
 fermi is left in configuration (c): layer 0 applied (`/opt/adsb/compose.yaml`,
 original at `compose.yaml.pre-103.bak`) and the watchdog installed.
 
+**Correction to row (d).** "Producing" in §6.1 meant samples advancing. After the
+physical move the decoder processed samples but decoded **0 messages for 49 min**
+(14:17–15:06 UTC; RSSI −40 dB, autogain at 49.6 dB): the unplug cut the dongle's
+power, which turns the RTL-SDR bias tee off, and ultrafeeder re-enables it only in its
+container-start init (`09-rtlsdr-biastee-init`). Layer 0 let readsb reopen the dongle
+without that restart, so the SAWbird+ LNA stayed unpowered. A port `disable` keeps VBUS
+on the Pi 5, which is why (a)–(c) did not show it. Restored by a manual
+`docker compose restart ultrafeeder` at 15:06; this finding is why the watchdog now
+restarts the decoder once after every settled reappearance (§3, ADR-0018 decision 5).
+From here on hardware checks judge reception by **messages and signal**, not samples.
+
+### 6.2 Hardware results on the final build (22a4d34, `SDRWD_RESTART_ON_REAPPEARANCE=1`)
+
+| Case | Configuration | Event timeline (UTC) | Result |
+|---|---|---|---|
+| (b') | watchdog only (original `devices:` compose), port `disable` | 15:52:05 re-enabled · 15:52:06 `dongle_reappeared` 001/033→001/034 · 15:52:17 `decoder_restart reason=reappeared` · 15:52:21 readsb opened the dongle · 15:52:36 `decoder_live` | messages flowing (6 528 counted by +30 s), **≈ 30 s after settle** (was 70 s with the dead-decoder path alone) |
+| (e) | layer 0 + watchdog, **physical replug** to another port (`1-1` → `3-1`, bus 1 → 3), bias-tee LNA | 16:03:57 `dongle_absent` · 16:04:02 `dongle_reappeared` 001/034→003/007 · 16:04:07 `dongle_reappeared` 003/007→003/009 (insertion bounce; settle re-armed) · 16:04:17 **one** `decoder_restart reason=reappeared` · 16:04:36 messages advancing at **−10.2 dB** signal · 16:04:37 `decoder_live` | reception restored **≈ 29 s after settle**, 30 000+ msgs/min within a minute; no further reappearance or restart (no loop) |
+
+Acceptance (roadmap AC "power-losing replug with a bias-tee LNA restores reception"):
+met — `decoder_restart reason=reappeared` logged and stats.json messages advancing
+≤ 90 s after the dongle settled, without manual action. Kernel log: none of the
+watchdog's or the owner's ultrafeeder restarts re-enumerated the dongle. fr24, piaware
+and opensky stayed or returned healthy unaided. fermi is left on layer 0 + watchdog
+22a4d34; the dongle is on the blue USB 3 port at `3-1`.
+
 ## 7. Acceptance criteria
 
 CI-verifiable:
