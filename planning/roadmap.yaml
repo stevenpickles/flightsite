@@ -3092,6 +3092,27 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096 pattern: an advisory published after v0.13.0 shipped, blocking slice 101's PR (#277). Numbered after 101, which was branched first."
 
+  - id: "104"
+    title: "Backend audit: certifi GHSA-6q48-6c7w-9gw2 / PYSEC-2026-4320"
+    phase: 9
+    branch: "104-backend-audit-certifi"
+    status: merged
+    depends_on: []
+    objective: "Clear the advisory in certifi 2026.7.22 (bundled emSign root CAs; GHSA-6q48-6c7w-9gw2, CRITICAL in Trivy; PYSEC-2026-4320 in pip-audit; fixed in 2026.10.18) that fails security/audit and the docker Trivy gate on every PR and on dev."
+    scope:
+      - "backend lockfile: certifi 2026.7.22 -> 2026.11.20 via `uv lock --upgrade-package certifi`; nothing else moves"
+    out_of_scope:
+      - "any other dependency update (the open Dependabot PRs, incl. #287, stay as they are)"
+    acceptance_criteria:
+      - "pip-audit --strict and the docker Trivy scan report no CRITICAL/HIGH findings; backend suite unchanged"
+      - "security/audit and docker green"
+    required_tests: [existing backend suite]
+    expected_artifacts:
+      - backend/uv.lock
+    preferred_agent: opus
+    risk_level: low
+    notes: "Hotfix in the slice 096/102 pattern: an advisory that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
