@@ -803,6 +803,53 @@ def test_backoff_resets_only_after_continuous_liveness(tmp_path: Path) -> None:
     assert int(h.named("decoder_restart")[-1]["attempt"]) == 1
 
 
+def test_restarts_the_decoder_stays_live_through_still_escalate_backoff(
+    tmp_path: Path,
+) -> None:
+    """A dongle re-enumerating every 60 s while readsb keeps decoding (layer 0).
+
+    Liveness that started before a restart attempt is no evidence the attempt helped:
+    it must not reset the backoff on the next tick.
+    """
+    h = started(tmp_path)
+    times = record_restarts(h)
+    devnum = 10
+    end = h.clock.now + 3 * 3600
+    while h.clock.now < end:
+        devnum += 1
+        reappear(h, devnum=devnum)
+        h.run_for(60 - CFG.tick_s)
+    assert decoder(h) == "live"
+    restarts = h.named("decoder_restart")
+    attempts = [int(e["attempt"]) for e in restarts]
+    assert attempts == list(range(1, len(times) + 1))
+    assert [float(e["backoff_s"]) for e in restarts] == [
+        backoff_for_attempt(a, CFG) for a in attempts
+    ]
+    assert restarts[-1]["backoff_s"] == str(float(CFG.backoff_max_s))
+    _assert_backoff_gaps(times, CFG)
+    _assert_sliding_budget(times, CFG.budget_per_hour)
+    # Settled at the capped backoff: about two restarts an hour.
+    assert len([t for t in times if t >= end - 2 * 3600]) <= 5
+
+
+def test_a_reappearance_restart_followed_by_continuous_liveness_resets_backoff(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    reappear(h)
+    while h.restarts() == 0:
+        h.step()
+    attempt_at = h.results[-1].state.persisted.actions[-1].mono
+    assert decoder(h) == "live"  # live throughout: liveness is counted from the attempt
+    while h.clock.now + CFG.tick_s - attempt_at < CFG.backoff_reset_live_s:
+        h.step()
+    assert h.results[-1].state.persisted.failures == 1
+    h.step()
+    persisted = h.results[-1].state.persisted
+    assert (persisted.failures, persisted.backoff_s, persisted.next_allowed_mono) == (0, 0.0, 0.0)
+
+
 def test_state_is_persisted_before_the_restart_is_invoked(tmp_path: Path) -> None:
     h = started(tmp_path)
     seen: list[int] = []

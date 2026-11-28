@@ -386,10 +386,16 @@ def decide(
     persisted = replace(
         s.persisted, actions=recent, reappearance_pending=_fold_pending(state, s, cfg)
     )
+    # Liveness counts from the latest attempt: a decoder that stayed live across a
+    # short restart (shorter than the liveness window) was live before it, which is no
+    # evidence the attempt helped. And a reappearance restart still pending means the
+    # condition persists. So a dongle flapping every minute still escalates the backoff.
+    last_action_mono = persisted.actions[-1].mono if persisted.actions else 0.0
     if (
         s.decoder_status == "live"
+        and not persisted.reappearance_pending
         and s.live_since_mono is not None
-        and now - s.live_since_mono >= cfg.backoff_reset_live_s
+        and now - max(s.live_since_mono, last_action_mono) >= cfg.backoff_reset_live_s
         and (persisted.failures or persisted.backoff_s or persisted.next_allowed_mono)
     ):
         persisted = replace(persisted, failures=0, backoff_s=0.0, next_allowed_mono=0.0)
