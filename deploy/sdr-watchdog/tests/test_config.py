@@ -61,6 +61,11 @@ def test_values_are_parsed() -> None:
     assert cfg.dry_run is True
 
 
+def test_four_feeders_are_allowed() -> None:
+    cfg = load_config({"SDRWD_FEEDER_CONTAINERS": "a,b,c,d"})
+    assert cfg.feeder_containers == ("a", "b", "c", "d")
+
+
 def test_empty_feeder_list_and_serial_are_allowed() -> None:
     cfg = load_config({"SDRWD_FEEDER_CONTAINERS": "", "SDRWD_USB_SERIAL": ""})
     assert cfg.feeder_containers == ()
@@ -85,8 +90,11 @@ def test_unknown_key_is_an_error() -> None:
         ("SDRWD_DECODER_CONTAINER", "ultra feeder"),
         ("SDRWD_FEEDER_CONTAINERS", "piaware,,fr24"),
         ("SDRWD_FEEDER_CONTAINERS", "piaware,piaware"),
+        ("SDRWD_FEEDER_CONTAINERS", "a,b,c,d,e"),  # > 4: one observe must fit WatchdogSec
         ("SDRWD_STATS_URL", "ftp://x/stats.json"),
         ("SDRWD_STATS_URL", "127.0.0.1:8080/data/stats.json"),
+        ("SDRWD_STATS_URL", "http://user:pass@127.0.0.1:8080/data/stats.json"),
+        ("SDRWD_STATS_URL", "http://user@127.0.0.1:8080/data/stats.json"),
         ("SDRWD_USB_VID", "bda"),
         ("SDRWD_USB_PID", "28g8"),
         ("SDRWD_USB_SERIAL", "x" * 65),

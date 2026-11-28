@@ -6,13 +6,16 @@ Exit codes: 0 ok, 2 configuration error, 1 unexpected runtime error.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import select
 import signal
+import socket
 import sys
-import threading
+import time
 import traceback
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from types import FrameType
 from typing import TextIO
@@ -112,29 +115,79 @@ def main(
 
     logger = Logger(out)
     d = deps or default_deps(cfg, logger, env)
-    stop = threading.Event()
-    received: list[str] = []
-
-    def on_signal(signum: int, _frame: FrameType | None) -> None:
-        if not stop.is_set():
-            received.append(signal.Signals(signum).name)
-            d.notify("STOPPING=1")
-        stop.set()
-
+    stop = _StopFlag(d.notify)
     if install_signals:
-        signal.signal(signal.SIGTERM, on_signal)
-        signal.signal(signal.SIGINT, on_signal)
-
-    watchdog = Watchdog(cfg, d)
+        stop.install()
     try:
+        watchdog = Watchdog(cfg, d, should_stop=stop.is_set)
         watchdog.start()
         watchdog.run(stop.wait)
     except Exception as exc:
         d.logger.event("stop", {"reason": "error", "error": type(exc).__name__})
         traceback.print_exc(file=err)
         return EXIT_RUNTIME
-    d.logger.event("stop", {"reason": "signal", "signal": received[0] if received else "none"})
+    finally:
+        stop.close()
+    d.logger.event("stop", {"reason": "signal", "signal": stop.signal_name or "none"})
     return EXIT_OK
+
+
+class _StopFlag:
+    """SIGTERM/SIGINT → a plain flag plus a wake-up byte; nothing in the handler takes a lock.
+
+    The handler only sets attributes and sends ``STOPPING=1`` (one datagram, no
+    locks). ``signal.set_wakeup_fd`` makes the C-level handler write a byte to a
+    non-blocking socket pair, so :meth:`wait`'s ``select`` returns at once even if
+    the signal lands between the flag check and the ``select`` call.
+    """
+
+    def __init__(self, notify: Callable[[str], None]) -> None:
+        self._notify = notify
+        self._set = False
+        self.signal_name: str | None = None
+        self._reader: socket.socket | None = None
+        self._writer: socket.socket | None = None
+        self._saved_fd = -1
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def _on_signal(self, signum: int, _frame: FrameType | None) -> None:
+        if not self._set:
+            self.signal_name = signal.Signals(signum).name
+            self._set = True
+            self._notify("STOPPING=1")
+
+    def install(self) -> None:
+        self._reader, self._writer = socket.socketpair()
+        self._reader.setblocking(False)
+        self._writer.setblocking(False)
+        self._saved_fd = signal.set_wakeup_fd(self._writer.fileno(), warn_on_full_buffer=False)
+        signal.signal(signal.SIGTERM, self._on_signal)
+        signal.signal(signal.SIGINT, self._on_signal)
+
+    def wait(self, timeout_s: float) -> bool:
+        """Sleep up to ``timeout_s`` or until a stop signal; return whether stop is set."""
+        if self._set:
+            return True
+        if self._reader is None:
+            time.sleep(timeout_s)
+            return self._set
+        readable, _, _ = select.select([self._reader], [], [], timeout_s)
+        if readable:
+            with contextlib.suppress(OSError):
+                while self._reader.recv(64):
+                    pass
+        return self._set
+
+    def close(self) -> None:
+        """Detach the wake-up socket (the flag handler stays: a late signal is harmless)."""
+        if self._reader is None or self._writer is None:
+            return
+        signal.set_wakeup_fd(self._saved_fd)
+        self._reader.close()
+        self._writer.close()
+        self._reader = self._writer = None
 
 
 if __name__ == "__main__":

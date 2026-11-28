@@ -27,6 +27,8 @@ DecoderStatus = Literal["unknown", "live", "dead"]
 DongleStatus = Literal["unknown", "present", "absent", "ambiguous"]
 SkipReason = Literal[
     "not_running",
+    "paused",
+    "restarting",
     "missing",
     "startup_grace",
     "settling",
@@ -36,6 +38,7 @@ SkipReason = Literal[
     "budget",
     "verify_window",
     "docker_unreachable",
+    "stopping",  # set by the act layer: a stop was requested before the restart
 ]
 
 
@@ -247,7 +250,7 @@ def _fold_docker(docker: DockerObs, s: State, now: float, out: list[Log]) -> Sta
 
     health = dict(s.feeder_health)
     for name, container in docker.feeders.items():
-        new = container.summary()
+        new = "unknown" if container is None else container.summary()
         old = health.get(name, "unknown")
         if new != old:
             out.append(Log("feeder_health", {"name": name, "old": old, "new": new}))
@@ -283,6 +286,10 @@ def _skip_reason(
         return "missing"
     if not decoder.running:
         return "not_running"
+    if decoder.paused:
+        return "paused"  # never `docker restart` a container someone paused
+    if decoder.restarting:
+        return "restarting"  # Docker's own restart policy is already cycling it
     if s.dongle_status == "absent":
         return "absent"
     if s.dongle_status == "ambiguous":

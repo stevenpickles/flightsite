@@ -20,6 +20,10 @@ _CONTAINER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
 _CONTAINER_RE = re.compile(_CONTAINER_PATTERN)
 _HEX4_RE = re.compile(r"^[0-9a-f]{4}$")
 _INT_RE = re.compile(r"^[0-9]+$")
+# Each feeder costs one `docker inspect` (10 s timeout) per tick; with the stats
+# fetch (<= 30 s) and the decoder inspect that keeps one observe <= 80 s, under the
+# unit's WatchdogSec=90 (design §4.1).
+MAX_FEEDERS = 4
 
 
 class ConfigError(Exception):
@@ -91,6 +95,8 @@ def _container_list(text: str) -> tuple[str, ...]:
             raise ValueError(f"container name {name!r} must match {_CONTAINER_PATTERN}")
     if len(set(names)) != len(names):
         raise ValueError("duplicate container name")
+    if len(names) > MAX_FEEDERS:
+        raise ValueError(f"at most {MAX_FEEDERS} names")
     return names
 
 
@@ -98,6 +104,8 @@ def _url(text: str) -> str:
     parts = urlsplit(text)
     if parts.scheme not in ("http", "https") or not parts.netloc:
         raise ValueError("must be an http:// or https:// URL")
+    if "@" in parts.netloc:
+        raise ValueError("must not contain user info (user:password@)")
     return text
 
 

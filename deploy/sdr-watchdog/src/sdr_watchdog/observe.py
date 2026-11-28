@@ -15,7 +15,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
-from urllib.request import ProxyHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from sdr_watchdog.config import Config
 
@@ -112,9 +112,16 @@ class StatsObs:
     error: str | None = None
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    """Refuse redirects: a 3xx surfaces as an ``HTTPError`` (a fetch error, no advance)."""
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        return None
+
+
 def urllib_fetch(url: str, timeout_s: float) -> bytes:
     """Real HTTP GET; ignores proxy environment variables (the decoder is local)."""
-    opener = build_opener(ProxyHandler({}))
+    opener = build_opener(ProxyHandler({}), _NoRedirect())
     request = Request(url, headers={"User-Agent": "flightsite-sdr-watchdog"})  # noqa: S310
     with opener.open(request, timeout=timeout_s) as response:
         body: bytes = response.read(MAX_STATS_BYTES + 1)
@@ -124,6 +131,7 @@ def urllib_fetch(url: str, timeout_s: float) -> bytes:
 
 
 def _number(value: Any) -> float | None:
+    """A finite float, or None; raises OverflowError for an int too large for a float."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
     number = float(value)
@@ -133,14 +141,17 @@ def _number(value: Any) -> float | None:
 def parse_stats(body: bytes) -> StatsObs:
     try:
         data = json.loads(body)
-    except (ValueError, UnicodeDecodeError):
-        return StatsObs(doc=None, error="malformed")
+    except (ValueError, UnicodeDecodeError, RecursionError):
+        return StatsObs(doc=None, error="malformed")  # RecursionError: absurdly deep JSON
     if not isinstance(data, dict):
         return StatsObs(doc=None, error="malformed")
-    now = _number(data.get("now"))
     total = data.get("total")
     local = total.get("local") if isinstance(total, dict) else None
-    samples = _number(local.get("samples_processed")) if isinstance(local, dict) else None
+    try:
+        now = _number(data.get("now"))
+        samples = _number(local.get("samples_processed")) if isinstance(local, dict) else None
+    except OverflowError:
+        return StatsObs(doc=None, error="malformed")
     if now is None or samples is None:
         return StatsObs(doc=None, error="missing_keys")
     return StatsObs(doc=StatsDoc(now=now, samples_processed=samples))
@@ -199,13 +210,19 @@ class ContainerState:
     running: bool = False
     started_at: str | None = None
     health: str | None = None
+    paused: bool = False
+    restarting: bool = False
 
     def summary(self) -> str:
-        """One word for logs: the health status if any, else running/stopped/missing."""
+        """One word for logs: paused/restarting, the health status, else running/stopped/missing."""
         if not self.exists:
             return "missing"
         if not self.running:
             return "stopped"
+        if self.paused:
+            return "paused"
+        if self.restarting:
+            return "restarting"
         return self.health or "running"
 
 
@@ -241,6 +258,10 @@ def inspect_container(run: Runner, docker: str, name: str) -> ContainerState:
         running=state["Running"],
         started_at=started if isinstance(started, str) else None,
         health=health if isinstance(health, str) and health else None,
+        # A paused container still reports Running=true; restarting too (Docker's own
+        # restart policy is cycling it). Absent or non-bool reads as false.
+        paused=state.get("Paused") is True,
+        restarting=state.get("Restarting") is True,
     )
 
 
@@ -248,15 +269,26 @@ def inspect_container(run: Runner, docker: str, name: str) -> ContainerState:
 class DockerObs:
     reachable: bool
     decoder: ContainerState | None = None
-    feeders: dict[str, ContainerState] = field(default_factory=dict)
+    # None = that feeder could not be inspected this tick (health "unknown").
+    feeders: dict[str, ContainerState | None] = field(default_factory=dict)
 
 
 def observe_docker(run: Runner, cfg: Config) -> DockerObs:
+    """Inspect the decoder first; only a decoder failure makes Docker unreachable.
+
+    A feeder that cannot be inspected is recorded as ``None`` (unknown) and does not
+    stop decoder action: feeders are observed only (design §3).
+    """
     try:
         decoder = inspect_container(run, cfg.docker, cfg.decoder_container)
-        feeders = {name: inspect_container(run, cfg.docker, name) for name in cfg.feeder_containers}
     except DockerUnreachableError:
         return DockerObs(reachable=False)
+    feeders: dict[str, ContainerState | None] = {}
+    for name in cfg.feeder_containers:
+        try:
+            feeders[name] = inspect_container(run, cfg.docker, name)
+        except DockerUnreachableError:
+            feeders[name] = None
     return DockerObs(reachable=True, decoder=decoder, feeders=feeders)
 
 

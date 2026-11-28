@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import json
 import subprocess
+import threading
+from collections.abc import Iterator
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -18,6 +21,7 @@ from sdr_watchdog.observe import (
     observe_docker,
     parse_stats,
     scan_usb,
+    urllib_fetch,
 )
 from tests.fakes import FakeContainer, FakeDocker, FakeSysfs
 
@@ -94,6 +98,18 @@ def test_parse_real_sample() -> None:
         (b'{"now": "1", "total": {"local": {"samples_processed": 1}}}', "missing_keys"),
         (b'{"now": true, "total": {"local": {"samples_processed": 1}}}', "missing_keys"),
         (b'{"now": NaN, "total": {"local": {"samples_processed": 1}}}', "missing_keys"),
+        # An int too large for a float (OverflowError) and absurdly deep nesting
+        # (RecursionError) are malformed, not a crash.
+        (
+            b'{"now": 1' + b"0" * 400 + b', "total": {"local": {"samples_processed": 1}}}',
+            "malformed",
+        ),
+        (
+            b'{"now": 1, "total": {"local": {"samples_processed": 1' + b"0" * 400 + b"}}}",
+            "malformed",
+        ),
+        (b"[" * 200_000 + b"]" * 200_000, "malformed"),
+        (b'{"a":' * 200_000 + b"1" + b"}" * 200_000, "malformed"),
     ],
 )
 def test_parse_bad_documents(body: bytes, error: str) -> None:
@@ -123,6 +139,48 @@ def test_fetch_errors_become_no_document() -> None:
         assert (obs.doc, obs.error) == (None, error)
 
 
+class _Handler(BaseHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path == "/redirect":
+            self.send_response(302)
+            self.send_header("Location", "/stats.json")
+            self.end_headers()
+            return
+        body = json.dumps(REAL_SAMPLE).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, format: str, *args: object) -> None:
+        pass
+
+
+@pytest.fixture
+def stats_server() -> Iterator[str]:
+    server = HTTPServer(("127.0.0.1", 0), _Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield f"http://127.0.0.1:{server.server_address[1]}"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+
+
+def test_urllib_fetch_reads_a_document(stats_server: str) -> None:
+    obs = fetch_stats(urllib_fetch, f"{stats_server}/stats.json", 3.0)
+    assert obs.error is None
+    assert obs.doc is not None
+
+
+def test_urllib_fetch_does_not_follow_redirects(stats_server: str) -> None:
+    obs = fetch_stats(urllib_fetch, f"{stats_server}/redirect", 3.0)
+    assert (obs.doc, obs.error) == (None, "http_302")
+
+
 def test_fetch_passes_url_and_timeout() -> None:
     seen: list[tuple[str, float]] = []
 
@@ -146,6 +204,27 @@ def test_inspect_running_container_with_health() -> None:
     assert docker.calls == [
         ["/usr/bin/docker", "inspect", "--format", "{{json .State}}", "ultrafeeder"]
     ]
+
+
+@pytest.mark.parametrize(
+    ("paused", "restarting", "summary"),
+    [(True, False, "paused"), (False, True, "restarting"), (False, False, "running")],
+)
+def test_inspect_reads_paused_and_restarting(paused: bool, restarting: bool, summary: str) -> None:
+    docker = FakeDocker(
+        containers={"ultrafeeder": FakeContainer(paused=paused, restarting=restarting)}
+    )
+    state = inspect_container(docker, "/usr/bin/docker", "ultrafeeder")
+    assert (state.running, state.paused, state.restarting) == (True, paused, restarting)
+    assert state.summary() == summary
+
+
+def test_inspect_without_paused_or_restarting_keys_reads_false() -> None:
+    def run(argv: list[str], timeout: float) -> RunResult:
+        return RunResult(0, '{"Running": true, "StartedAt": "x"}', "")
+
+    state = inspect_container(run, "/d", "x")
+    assert (state.paused, state.restarting) == (False, False)
 
 
 def test_inspect_missing_container() -> None:
@@ -185,6 +264,38 @@ def test_observe_docker_reports_unreachable_once_for_all() -> None:
     obs = observe_docker(docker, Config())
     assert obs.reachable is False
     assert len(docker.calls) == 1  # stops at the first failure
+
+
+def test_observe_docker_inspects_the_decoder_first() -> None:
+    docker = FakeDocker(
+        containers={n: FakeContainer() for n in ("ultrafeeder", "piaware", "fr24", "opensky")}
+    )
+    observe_docker(docker, Config())
+    assert [call[-1] for call in docker.calls] == ["ultrafeeder", "piaware", "fr24", "opensky"]
+
+
+def test_a_feeder_inspect_failure_is_unknown_not_docker_unreachable() -> None:
+    docker = FakeDocker(
+        containers={n: FakeContainer() for n in ("ultrafeeder", "piaware", "fr24", "opensky")},
+        broken={"fr24"},
+    )
+    obs = observe_docker(docker, Config())
+    assert obs.reachable is True
+    assert obs.decoder is not None
+    assert obs.decoder.running is True
+    assert obs.feeders["fr24"] is None
+    piaware = obs.feeders["piaware"]
+    assert piaware is not None
+    assert piaware.running is True
+    assert len(docker.calls) == 4  # carried on past the broken feeder
+
+
+def test_a_decoder_inspect_failure_is_docker_unreachable() -> None:
+    docker = FakeDocker(
+        containers={n: FakeContainer() for n in ("ultrafeeder", "piaware")},
+        broken={"ultrafeeder"},
+    )
+    assert observe_docker(docker, Config()).reachable is False
 
 
 def test_restart_argv_and_timeout() -> None:

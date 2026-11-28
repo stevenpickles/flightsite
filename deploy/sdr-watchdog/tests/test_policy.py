@@ -349,6 +349,19 @@ def test_stopped_container_is_never_started_or_restarted(tmp_path: Path) -> None
     ]
 
 
+@pytest.mark.parametrize("flag", ["paused", "restarting"])
+def test_paused_or_restarting_container_is_never_restarted(tmp_path: Path, flag: str) -> None:
+    h = started(tmp_path)
+    setattr(h.docker.containers["ultrafeeder"], flag, True)  # Running stays true
+    h.stats.mode = "404"
+    h.run_for(3600)
+    assert h.restarts() == 0
+    assert not any(call[1] in ("start", "restart", "unpause") for call in h.docker.calls)
+    assert h.named("decoder_restart_skipped") == [
+        {"event": "decoder_restart_skipped", "reason": flag}
+    ]
+
+
 def test_missing_container_is_never_acted_on(tmp_path: Path) -> None:
     h = started(tmp_path)
     del h.docker.containers["ultrafeeder"]
@@ -421,6 +434,81 @@ def test_feeders_are_observed_and_never_restarted(tmp_path: Path) -> None:
         {"event": "feeder_health", "name": "opensky", "old": "running", "new": "missing"},
     ]
     assert h.restarts() == 0
+
+
+def test_feeder_inspect_failure_does_not_block_the_decoder_restart(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    times = revive_on_restart(h)
+    h.docker.broken.add("fr24")
+    h.stats.alive = False
+    h.run_for(120)
+    assert len(times) == 1
+    assert h.named("docker_unreachable") == []
+    assert {"event": "feeder_health", "name": "fr24", "old": "running", "new": "unknown"} in (
+        h.named("feeder_health")
+    )
+    h.docker.broken.clear()
+    h.step()
+    assert h.named("feeder_health")[-1] == {
+        "event": "feeder_health",
+        "name": "fr24",
+        "old": "unknown",
+        "new": "running",
+    }
+
+
+# --- stop requests -----------------------------------------------------------
+
+
+def _first_restart_time(tmp_path: Path) -> float:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    h.stats.alive = False
+    h.run_for(120)
+    assert len(times) == 1
+    return times[0]
+
+
+def test_stop_requested_during_observe_prevents_the_restart(tmp_path: Path) -> None:
+    restart_at = _first_restart_time(tmp_path / "reference")
+    h = started(tmp_path / "stopped")
+    inner = h.deps.observe
+
+    def observe_then_stop() -> Observation:
+        obs = inner()
+        if h.clock.now >= restart_at:
+            h.stop_requested = True  # SIGTERM while this tick is observing
+        return obs
+
+    h.watchdog.deps = replace(h.deps, observe=observe_then_stop)
+    h.stats.alive = False
+    h.run_for(120)
+    assert h.clock.now > restart_at
+    assert h.restarts() == 0
+    assert not any(call[1] == "restart" for call in h.docker.calls)
+    assert h.named("decoder_restart") == []
+    assert {"event": "decoder_restart_skipped", "reason": "stopping"} in h.events
+    # The skipped attempt consumed no budget and recorded no action.
+    assert h.results[-1].state.persisted.actions == ()
+    assert h.results[-1].state.last_action is None
+
+
+def test_run_does_not_tick_when_stop_was_requested_before_it(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.sysfs.plug()
+    h.start()
+    h.stop_requested = True
+    waits: list[float] = []
+
+    def wait(seconds: float) -> bool:
+        waits.append(seconds)
+        return True
+
+    h.watchdog.run(wait)
+    assert h.stats.calls == 0
+    assert h.docker.calls == []
+    assert waits == []
+    assert h.notified == []
 
 
 # --- budget, backoff, persistence -------------------------------------------

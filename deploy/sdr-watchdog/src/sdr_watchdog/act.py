@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from sdr_watchdog import __version__
@@ -114,18 +114,63 @@ class Deps:
     notify: Callable[[str], None]
 
 
+@dataclass(frozen=True)
+class _Plan:
+    """One tick's observation and decision, before anything is acted on or written."""
+
+    now: float
+    observation: Observation
+    actions: list[PolicyAction]
+    state: State
+
+
+def _never() -> bool:
+    return False
+
+
+def _skip_for_stop(
+    actions: list[PolicyAction], before: State, after: State
+) -> tuple[list[PolicyAction], State]:
+    """Drop the restart a stop request overtook; keep budget and backoff as ``before``."""
+    kept: list[PolicyAction] = [
+        a
+        for a in actions
+        if not isinstance(a, Restart) and not (isinstance(a, Log) and a.event == "decoder_restart")
+    ]
+    kept.append(Log("decoder_restart_skipped", {"reason": "stopping"}))
+    state = replace(
+        after,
+        persisted=before.persisted,
+        last_action=before.last_action,
+        skip_reason="stopping",
+    )
+    return kept, state
+
+
 class Watchdog:
     """Owns the policy state between ticks and performs the I/O around ``decide``.
 
     ``persist=False`` (``--once``) never writes ``state.json`` or ``status.json``.
+    ``should_stop`` reports a pending stop request (SIGTERM/SIGINT): it is checked
+    before the first tick and before every restart, so a stop that arrives during
+    observe/decide never leads to a ``docker restart`` afterwards.
     """
 
-    def __init__(self, cfg: Config, deps: Deps, *, persist: bool = True) -> None:
+    def __init__(
+        self,
+        cfg: Config,
+        deps: Deps,
+        *,
+        persist: bool = True,
+        should_stop: Callable[[], bool] = _never,
+    ) -> None:
         self.cfg = cfg
         self.deps = deps
         self.persist = persist
+        self.should_stop = should_stop
         self._boot_id = ""
         self._saved: Any = None
+        self._tick_error: str | None = None
         self.state: State | None = None
 
     @property
@@ -139,7 +184,8 @@ class Watchdog:
         d.logger.event("config", dict(self.cfg.env_items()))
         self._boot_id = d.boot_id()
         now = d.clock()
-        loaded = d.store.load(self._boot_id, now)
+        max_wait = float(self.cfg.restart_verify_s + self.cfg.backoff_max_s)
+        loaded = d.store.load(self._boot_id, now, max_wait_s=max_wait)
         if loaded.discarded is not None:
             d.logger.event("state_discarded", {"reason": loaded.discarded})
         self.state = initial_state(now, loaded.persisted)
@@ -151,12 +197,27 @@ class Watchdog:
             self._saved = state.persisted
 
     def tick(self) -> TickResult:
+        return self._execute(self._plan())
+
+    def _plan(self) -> _Plan:
+        """Observe and decide. Writes nothing; an exception here loses only this tick."""
         if self.state is None:
             raise RuntimeError("Watchdog.start() was not called")
         d = self.deps
         observation = d.observe()
+        # One observe may take up to the HTTP timeout + 10 s per docker inspect; pet
+        # systemd's watchdog here so that gap and a restart are bounded separately.
+        d.notify("WATCHDOG=1")
         now = d.clock()
         actions, state = decide(observation, self.state, self.cfg, now)
+        if any(isinstance(a, Restart) for a in actions) and self.should_stop():
+            actions, state = _skip_for_stop(actions, self.state, state)
+        return _Plan(now=now, observation=observation, actions=actions, state=state)
+
+    def _execute(self, plan: _Plan) -> TickResult:
+        """Log, act and persist. Failures here (state.json, status.json) are fatal."""
+        d = self.deps
+        now, actions, state = plan.now, plan.actions, plan.state
         for action in actions:
             if isinstance(action, Log):
                 d.logger.event(action.event, action.fields)
@@ -166,7 +227,7 @@ class Watchdog:
         if self.persist:
             d.store.save_status(status_document(state, self.cfg, now))
         self.state = state
-        return TickResult(now=now, observation=observation, actions=actions, state=state)
+        return TickResult(now=now, observation=plan.observation, actions=actions, state=state)
 
     def _restart(self, action: Restart, state: State) -> State:
         if self.cfg.dry_run or not self.persist:
@@ -185,12 +246,30 @@ class Watchdog:
             )
         return record_restart_result(state, outcome.ok, outcome.rc)
 
+    def _guarded_tick(self) -> None:
+        """One loop tick: an unexpected error while observing/deciding is logged (once
+        per change of error type) and the loop carries on; errors acting on the
+        decision or writing state.json/status.json propagate (the process exits 1).
+        """
+        try:
+            plan = self._plan()
+        except Exception as exc:
+            error = type(exc).__name__
+            if error != self._tick_error:
+                self.deps.logger.event("tick_error", {"error": error})
+            self._tick_error = error
+            return
+        self._tick_error = None
+        self._execute(plan)
+
     def run(self, wait: Callable[[float], bool]) -> None:
-        """Tick until ``wait(seconds)`` returns True (stop requested)."""
+        """Tick until ``wait(seconds)`` returns True or ``should_stop()`` holds."""
+        if self.should_stop():
+            return
         ready = False
         while True:
             began = self.deps.clock()
-            self.tick()
+            self._guarded_tick()
             if not ready:
                 self.deps.notify("READY=1")
                 ready = True

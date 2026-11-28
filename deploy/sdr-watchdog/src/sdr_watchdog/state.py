@@ -12,7 +12,7 @@ import json
 import math
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -32,12 +32,17 @@ def read_boot_id(path: str = BOOT_ID_PATH) -> str:
     return text
 
 
-def atomic_write_json(path: Path, document: dict[str, Any], *, fsync: bool = True) -> None:
+def atomic_write_json(
+    path: Path, document: dict[str, Any], *, fsync: bool = True, mode: int = 0o600
+) -> None:
+    """Write ``document`` atomically with permission ``mode`` (mkstemp creates 0600)."""
     path.parent.mkdir(parents=True, exist_ok=True)
     data = (json.dumps(document, sort_keys=True, indent=2) + "\n").encode("utf-8")
     fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
     tmp = Path(tmp_name)
     try:
+        if os.name == "posix":
+            os.fchmod(fd, mode)
         with os.fdopen(fd, "wb") as handle:
             handle.write(data)
             handle.flush()
@@ -53,7 +58,10 @@ def atomic_write_json(path: Path, document: dict[str, Any], *, fsync: bool = Tru
 def _finite(value: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError("not a number")
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError as exc:  # an int too large for a float
+        raise ValueError("not finite") from exc
     if not math.isfinite(number):
         raise ValueError("not finite")
     return number
@@ -119,7 +127,14 @@ class StateStore:
         self.state_path = self.directory / STATE_FILE
         self.status_path = self.directory / STATUS_FILE
 
-    def load(self, boot_id: str, now_mono: float) -> LoadResult:
+    def load(self, boot_id: str, now_mono: float, *, max_wait_s: float) -> LoadResult:
+        """Load this boot's state; ``max_wait_s`` bounds ``next_allowed_mono`` ahead of now.
+
+        Monotonic stamps from this boot can never lie in the future, so an action
+        stamp later than ``now_mono`` is clamped to ``now_mono`` (it still counts
+        against the hourly budget) and ``next_allowed_mono`` is clamped to
+        ``now_mono + max_wait_s`` (verify window + maximum backoff).
+        """
         try:
             text = self.state_path.read_text(encoding="utf-8")
         except FileNotFoundError:
@@ -128,18 +143,19 @@ class StateStore:
             return LoadResult(Persisted(), discarded="unreadable")
         try:
             saved_boot, persisted = persisted_from_json(json.loads(text))
-        except ValueError:
+        except (ValueError, RecursionError):  # RecursionError: absurdly deep JSON
             return LoadResult(Persisted(), discarded="invalid")
         if saved_boot != boot_id:
             return LoadResult(Persisted(), discarded="boot_id_mismatch")
-        # Monotonic stamps from this boot can never lie in the future.
-        if any(a.mono > now_mono for a in persisted.actions):
-            return LoadResult(Persisted(), discarded="future_timestamp")
-        return LoadResult(persisted)
+        actions = tuple(
+            a if a.mono <= now_mono else replace(a, mono=now_mono) for a in persisted.actions
+        )
+        next_allowed = min(persisted.next_allowed_mono, now_mono + max_wait_s)
+        return LoadResult(replace(persisted, actions=actions, next_allowed_mono=next_allowed))
 
     def save(self, persisted: Persisted, boot_id: str) -> None:
         atomic_write_json(self.state_path, persisted_to_json(persisted, boot_id), fsync=self._fsync)
 
     def save_status(self, document: dict[str, Any]) -> None:
-        # status.json is for humans: no fsync on every tick.
-        atomic_write_json(self.status_path, document, fsync=False)
+        # status.json is for humans (world-readable, no secrets): no fsync on every tick.
+        atomic_write_json(self.status_path, document, fsync=False, mode=0o644)

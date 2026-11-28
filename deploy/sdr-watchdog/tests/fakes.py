@@ -147,6 +147,8 @@ class FakeContainer:
     running: bool = True
     started_at: str = "2026-11-27T10:00:00.000000000Z"
     health: str | None = None
+    paused: bool = False
+    restarting: bool = False
 
 
 DockerMode = Literal["ok", "unreachable", "timeout", "no_binary", "garbage"]
@@ -159,6 +161,7 @@ class FakeDocker:
     restart_rc: int = 0
     restart_stderr: str = ""
     calls: list[list[str]] = field(default_factory=list)
+    broken: set[str] = field(default_factory=set)  # names whose inspect output is garbage
     restarts: list[str] = field(default_factory=list)
     on_restart: list[object] = field(default_factory=list)
     _restart_count: int = 0
@@ -179,12 +182,17 @@ class FakeDocker:
         verb, name = argv[1], argv[-1]
         if verb == "inspect":
             assert argv[2:4] == ["--format", "{{json .State}}"]
-            if self.mode == "garbage":
+            if self.mode == "garbage" or name in self.broken:
                 return RunResult(0, "<<not json>>", "")
             c = self.containers.get(name)
             if c is None:
                 return RunResult(1, "", f"Error: No such object: {name}\n")
-            state: dict[str, object] = {"Running": c.running, "StartedAt": c.started_at}
+            state: dict[str, object] = {
+                "Running": c.running,
+                "Paused": c.paused,
+                "Restarting": c.restarting,
+                "StartedAt": c.started_at,
+            }
             if c.health is not None:
                 state["Health"] = {"Status": c.health}
             return RunResult(0, json.dumps(state) + "\n", "")
@@ -281,7 +289,8 @@ class Harness:
             logger=Logger(self.out),
             notify=self.notified.append,
         )
-        self.watchdog = Watchdog(self.cfg, self.deps)
+        self.stop_requested = False
+        self.watchdog = Watchdog(self.cfg, self.deps, should_stop=lambda: self.stop_requested)
         self.results: list[TickResult] = []
 
     def start(self) -> Harness:
