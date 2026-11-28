@@ -1,0 +1,123 @@
+# ADR-0018: Ultrafeeder hot-plug and an optional host-side SDR watchdog
+
+**Status:** Accepted (2026-11-28; owner decision recorded in the SPEC §11 amendment of
+the same date, implemented in slice 103, issue
+[#289](https://github.com/stevenpickles/flightsite/issues/289).)
+
+## Context
+
+On 2026-11-27 at 17:52 UTC the owner's RTL-SDR dongle on fermi.local dropped off the USB
+bus (a ~17 s burst of `error -71`, EPROTO) and re-enumerated with a new device number.
+The decoder produced **zero messages for 18 h 41 m**, until the ultrafeeder container
+was restarted by hand; readsb then opened the dongle within seconds, and the feeders
+(fr24, piaware, OpenSky) recovered by themselves without a restart. FlightSite saw the
+outage — `receiver_offline`, then the `decoder_down` self-alert — but nothing acted on it.
+
+The *duration* had a software cause. The decoder stack's compose file mapped USB with
+`devices: - /dev/bus/usb:/dev/bus/usb`. Docker resolves that list once, at container
+start: it creates only the nodes present then in the container's private `/dev` and
+allows only those in the device cgroup. The re-enumerated node (`001/016`, later
+`001/027`) never appeared inside the container, so readsb's own 15 s retry loop failed
+forever with `rtlsdr: error querying device #0`. The *flap* itself is electrical
+(`get_throttled=0x0` rules out supply undervoltage; cable, port, heat and hub remain);
+software can make a flap cheap, not make it stop.
+
+SPEC §11 draws the boundary: FlightSite does not decode RF itself; it consumes an
+existing decoder over HTTP/JSON. The decoder stack — ultrafeeder, its compose file and
+its `.env` with the feeder keys — is the owner's, not FlightSite's. Whatever fixes this
+must not turn FlightSite into the decoder's manager, and must not give the FlightSite
+containers any power over the host. The full analysis, budgets and hardware test are in
+[docs/design/103-sdr-watchdog.md](../design/103-sdr-watchdog.md).
+
+### Options considered
+
+| Option | Verdict |
+|---|---|
+| **Layer 0:** bind-mount `/dev/bus/usb` with `device_cgroup_rules: ["c 189:* rwm"]` instead of `devices:` | **Chosen, documented** — upstream's own recommendation; readsb reopens the new node by itself |
+| **Layer 1:** a udev rule that "kicks" a oneshot unit on re-enumeration | Rejected: saves at most one 5 s tick while settle and grace dominate; a 9-event flap burst trips the oneshot's start limit; `power/control` is already `on` |
+| **Layer 2:** a host watchdog that restarts the decoder container when it stops processing samples | **Chosen, optional** — the backstop for a missing or stale layer 0 |
+| USB escalations (dongle `authorized` toggle, port `disable` cycle, root-hub rescan) | Rejected for this slice: no evidence a container restart is ever insufficient, and they act on the host's USB tree; an opt-in follow-up if that evidence appears (issue [#292](https://github.com/stevenpickles/flightsite/issues/292)) |
+| Restart feeder containers too | Rejected: their healthchecks have 600 s / 2 h start periods, and in the incident they recovered within 20 s of the decoder unaided |
+| Let FlightSite's backend restart the decoder (it already has an opt-in Docker socket, ADR-0017) | Rejected: makes FlightSite the decoder's manager (SPEC §11) and turns ADR-0017's read-only use of the socket into a write |
+
+## Decision
+
+1. **Layer 0 is documented, not applied.** The repository ships
+   `deploy/sdr-watchdog/compose.ultrafeeder.example.yaml`, a snippet the owner merges
+   into the ultrafeeder service of their own decoder stack: drop `devices:`, add
+   `device_cgroup_rules: ["c 189:* rwm"]` and the volume `/dev/bus/usb:/dev/bus/usb`,
+   then `docker compose up -d ultrafeeder` (a recreate; `restart` keeps the old device
+   configuration). It is the docker-adsb-ultrafeeder README's own hot-plug
+   configuration; the `devices:` line was the deviation. Nothing in FlightSite applies
+   it.
+2. **The watchdog is optional and separately installed.** `deploy/sdr-watchdog/` is a
+   Python package, `sdr_watchdog`, that uses the **standard library only** and runs on
+   the host's **system python 3.11+** (Debian 12 / 13) as `python3 -s -m sdr_watchdog`,
+   with `PYTHONPATH=/opt/flightsite-sdr-watchdog`. It sits deliberately outside the
+   pinned backend stack (Python 3.12 + uv, FastAPI, SQLAlchemy): it is not part of any
+   FlightSite image, has no runtime dependencies to install, and uv is used only for its
+   development tooling and CI. It is installed from a tagged checkout by
+   `deploy/sdr-watchdog/install.sh` and removed by `uninstall.sh`.
+3. **It runs as a root systemd service and has exactly one action.**
+   `flightsite-sdr-watchdog.service` (`Type=notify`, `WatchdogSec=90`,
+   `Restart=always`) observes every 5 s and, when the rule below holds, runs
+   `docker restart -t 20 <decoder>` via argv on the **one configured decoder container**
+   (`SDRWD_DECODER_CONTAINER`, default `ultrafeeder`). It never starts a stopped
+   container, never acts on a missing one, never reboots the host and never touches USB
+   devices.
+4. **When it acts.** A restart needs all of: the decoder container exists and is
+   running; the decoder is not live (readsb `stats.json` has not *advanced* for
+   `SDRWD_LIVENESS_WINDOW_S`, default 30 s — an advance is a new document whose `now`
+   grew and whose non-zero `total.local.samples_processed` changed, so quiet airspace
+   is not a dead decoder and a counter reset by readsb's own recovery counts as live);
+   the dongle is present, matched by vendor/product (and serial if set, never by port
+   path), unambiguous, and has been settled for `SETTLE_S + DECODER_GRACE_S`
+   (8 s + 40 s, giving readsb's own retry loop its chance first); the watchdog and the
+   container are past a 120 s startup grace; backoff (30 s doubling to 30 min, reset
+   only after 10 min continuously live) and an hourly budget (6) allow it. Every timer
+   uses the monotonic clock. Backoff and budget are persisted to
+   `/run/flightsite-sdr-watchdog/state.json` **before** acting, tagged with the kernel
+   `boot_id`, so a crash-looping watchdog cannot reset them.
+5. **Feeders are observed, never acted on.** Feeder containers
+   (`SDRWD_FEEDER_CONTAINERS`) are inspected and their health transitions logged.
+6. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
+   image changes; FlightSite does not read the watchdog's state (a Health card for it is
+   issue [#291](https://github.com/stevenpickles/flightsite/issues/291)).
+
+## Consequences
+
+- **Layer 0 widens the decoder container's device access.** `c 189:* rwm` lets the
+  ultrafeeder container open **every USB character device present now or plugged in
+  later**, not just the SDR. That is the price of hot-plug and the owner accepts it
+  knowingly when applying the snippet; `docs/SECURITY.md` §11 says so. A residual case
+  remains: if the USB controller itself is torn down and rebound, the bind mount can go
+  stale — the watchdog's restart covers it.
+- **The watchdog holds root-equivalent power.** It runs as root and talks to the Docker
+  socket, which on most hosts is equivalent to root (ADR-0017). It uses that power for
+  two commands only — `docker inspect` and `docker restart` on names from its own
+  config file, validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$` — but the
+  capability is the socket's. The unit is hardened so that a bug can touch little else:
+  `ProtectSystem=strict` (only its runtime directory is writable), `ProtectHome`,
+  `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`, `RestrictAddressFamilies=AF_UNIX
+  AF_INET AF_INET6`, kernel/clock/hostname/cgroup protections and `RestrictNamespaces`.
+  Every subprocess and HTTP call has a timeout.
+- **It never reads the decoder stack's secrets.** It reads sysfs, the readsb stats URL
+  (the only network peer, `127.0.0.1:8080` by default; environment proxies ignored) and
+  its own `/etc/flightsite/sdr-watchdog.env`, which holds no secrets. It never reads or
+  edits the decoder stack's compose file or `.env`, and sends nothing off the host.
+- **Budgets.** Decoder producing again ≤ 30 s after the dongle settles with layer 0, and
+  ≤ 90 s with the watchdog alone; both measured on fermi and recorded in the design
+  note before merge.
+- **Maintenance needs a pause.** The watchdog never starts a container that was stopped
+  deliberately, but it would restart a running decoder that someone is debugging with
+  the dongle unplugged or the SDR held elsewhere. The documented pause is
+  `systemctl stop flightsite-sdr-watchdog` (and `start` afterwards); `SDRWD_DRY_RUN=1`
+  runs it observe-only.
+- **Limits.** One decoder container per host; a network-only decoder (no local SDR) is
+  unsupported, because liveness is the local sample counter.
+- **A second toolchain in the repository.** `deploy/sdr-watchdog/` has its own
+  `pyproject.toml` (ruff, mypy strict, pytest, target Python 3.11) and its own CI
+  workflow, `host-tools`, which runs on Python 3.11 and 3.13 plus shellcheck on the
+  install scripts. It shares no code with the backend.
+- **Software does not stop the flaps.** The README leads with the hardware suspects
+  (cable, port, power, heat, ferrite); the watchdog only makes each flap cost seconds.
