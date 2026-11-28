@@ -3093,25 +3093,27 @@ slices:
     notes: "Hotfix in the slice 096 pattern: an advisory published after v0.13.0 shipped, blocking slice 101's PR (#277). Numbered after 101, which was branched first."
 
   - id: "104"
-    title: "Backend audit: certifi GHSA-6q48-6c7w-9gw2 / PYSEC-2026-4320"
+    title: "Dependency audits: certifi GHSA-6q48-6c7w-9gw2 and frontend npm audit (vitest, undici)"
     phase: 9
     branch: "104-backend-audit-certifi"
     status: merged
     depends_on: []
-    objective: "Clear the advisory in certifi 2026.7.22 (bundled emSign root CAs; GHSA-6q48-6c7w-9gw2, CRITICAL in Trivy; PYSEC-2026-4320 in pip-audit; fixed in 2026.10.18) that fails security/audit and the docker Trivy gate on every PR and on dev."
+    objective: "Clear the advisory in certifi 2026.7.22 (bundled emSign root CAs; GHSA-6q48-6c7w-9gw2, CRITICAL in Trivy; PYSEC-2026-4320 in pip-audit; fixed in 2026.10.18) that fails security/audit and the docker Trivy gate on every PR and on dev — and the frontend `npm audit --audit-level=high` step behind it (vitest GHSA-qxg6-89mg-rqv8 / GHSA-xp26-3454-mjgp, undici, minimatch), which the failing pip-audit step had been masking."
     scope:
       - "backend lockfile: certifi 2026.7.22 -> 2026.11.20 via `uv lock --upgrade-package certifi`; nothing else moves"
+      - "frontend lockfile: `npm audit fix` (no --force); package.json untouched; direct deps move within their ranges (eslint 10.16.0, typescript-eslint 8.74.0, vite 8.4.0); 3 moderate advisories remain below the gate"
     out_of_scope:
       - "any other dependency update (the open Dependabot PRs, incl. #287, stay as they are)"
     acceptance_criteria:
-      - "pip-audit --strict and the docker Trivy scan report no CRITICAL/HIGH findings; backend suite unchanged"
+      - "pip-audit --strict, npm audit --audit-level=high and the docker Trivy scan report nothing at their gate levels; backend and frontend suites unchanged"
       - "security/audit and docker green"
-    required_tests: [existing backend suite]
+    required_tests: [existing backend suite, existing frontend suite]
     expected_artifacts:
       - backend/uv.lock
+      - frontend/package-lock.json
     preferred_agent: opus
     risk_level: low
-    notes: "Hotfix in the slice 096/102 pattern: an advisory that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
+    notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
