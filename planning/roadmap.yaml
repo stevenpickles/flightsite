@@ -3096,7 +3096,7 @@ slices:
     title: "SDR dongle re-enumeration: ultrafeeder hot-plug and a host watchdog"
     phase: 9
     branch: "103-sdr-watchdog"
-    status: planned
+    status: merged
     depends_on: ["077"]
     objective: "Make an RTL-SDR disconnect/reconnect cost seconds of decoder and feeder downtime instead of hours (issue #289): document ultrafeeder's hot-plug configuration (layer 0) and ship an optional, separately installed host watchdog that restarts the decoder container when it stops processing samples while the dongle is present and settled."
     scope:
@@ -3112,6 +3112,7 @@ slices:
       - "a FlightSite Health card for the watchdog status — issue #291"
       - "out-of-browser decoder_down notification — owner decision, issue #293"
       - "any change to FlightSite containers, API, database or images"
+      - "watchdog follow-ups from the adversarial reviews: arming gate #294, docker inspect CPU cost #295, killed restart client #296, stats cadence warning #297, reappearance restarts vs dead-decoder budget #298, ambiguous-then-single dongle #299"
     acceptance_criteria:
       - "a 20-event flap burst causes at most one decoder restart; an absent dongle causes none"
       - "budget and backoff hold under a permanently broken decoder, across watchdog restarts within a boot"
