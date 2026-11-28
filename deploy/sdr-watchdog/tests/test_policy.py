@@ -46,6 +46,11 @@ def decoder(h: Harness) -> str:
     return h.results[-1].state.decoder_status
 
 
+def skip_reason(h: Harness) -> str | None:
+    """The latest skip reason (widened so mypy does not narrow across ticks)."""
+    return h.results[-1].state.skip_reason
+
+
 def revive_on_restart(h: Harness) -> list[float]:
     """Make a restart bring readsb back (counters reset); return the restart times."""
     times: list[float] = []
@@ -217,11 +222,32 @@ def test_reset_counters_count_as_live_even_with_a_tight_grace(tmp_path: Path) ->
 
 def test_counter_reset_with_zero_samples_is_not_an_advance(tmp_path: Path) -> None:
     h = started(tmp_path)
+    if h.clock.now % 10 != 5:
+        h.step()  # align so the next tick reads a new stats document (FakeStats: 10 s)
+    before = h.results[-1].state.last_advance_mono
+    prev_now = h.results[-1].state.prev_doc_now
     h.stats.reset_counters()
     h.stats.alive = False
     h.stats._samples = 0  # a document from a readsb that has processed nothing
+    h.step()
+    doc = h.results[-1].observation.stats.doc
+    assert doc is not None
+    assert prev_now is not None
+    assert (doc.now > prev_now, doc.samples_processed) == (True, 0)  # only "> 0" rejects it
+    assert h.results[-1].state.last_advance_mono == before
     h.run_for(CFG.liveness_window_s + 3 * CFG.tick_s)
     assert decoder(h) == "dead"
+
+
+def test_samples_changing_without_now_growing_is_not_an_advance() -> None:
+    s = initial_state(0.0)
+    _, s = decide(_obs(now=10.0, samples=100.0), s, CFG, 0.0)
+    _, s = decide(_obs(now=20.0, samples=200.0), s, CFG, 5.0)
+    assert s.last_advance_mono == 5.0
+    _, s = decide(_obs(now=20.0, samples=300.0), s, CFG, 10.0)  # same now
+    assert s.last_advance_mono == 5.0
+    _, s = decide(_obs(now=15.0, samples=400.0), s, CFG, 15.0)  # now went backwards
+    assert s.last_advance_mono == 5.0
 
 
 def test_devnum_change_between_ticks_is_a_reappearance(tmp_path: Path) -> None:
@@ -664,6 +690,29 @@ def test_restart_failure_is_logged_with_truncated_stderr(tmp_path: Path) -> None
     status = json.loads((h.state_dir / "status.json").read_text())
     assert status["last_action"]["ok"] is False
     assert status["last_action"]["rc"] == 1
+
+
+def test_verify_window_holds_off_a_retry_after_a_failed_restart(tmp_path: Path) -> None:
+    # startup_grace 0 and a failing `docker restart` (StartedAt unchanged) leave the
+    # verify window as the only gate right after the attempt; backoff takes over after.
+    cfg = replace(CFG, startup_grace_s=0)
+    h = started(tmp_path, cfg)
+    h.docker.restart_rc = 1
+    h.docker.restart_stderr = "Error response from daemon: boom"
+    h.stats.alive = False
+    h.run_for(CFG.liveness_window_s + 2 * CFG.tick_s)
+    assert len(h.docker.restarts) == 1
+    attempt_at = h.results[-1].state.persisted.actions[-1].mono
+    h.step()
+    assert skip_reason(h) == "verify_window"
+    assert h.named("decoder_restart_skipped")[-1] == {
+        "event": "decoder_restart_skipped",
+        "reason": "verify_window",
+    }
+    h.run_for(cfg.restart_verify_s)
+    assert h.clock.now - attempt_at >= cfg.restart_verify_s
+    assert skip_reason(h) == "backoff"
+    assert len(h.docker.restarts) == 1
 
 
 def test_skip_reason_logged_once_per_change(tmp_path: Path) -> None:
