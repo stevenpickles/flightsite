@@ -1352,9 +1352,7 @@ def test_pending_reappearance_from_another_boot_is_dropped(tmp_path: Path) -> No
     assert times == []
 
 
-def test_setting_0_drops_a_loaded_pending_reappearance_when_the_dongle_goes(
-    tmp_path: Path,
-) -> None:
+def test_setting_0_drops_a_loaded_pending_reappearance_at_once(tmp_path: Path) -> None:
     h1 = started(tmp_path)
     times = record_restarts(h1)
     reappear(h1)
@@ -1368,12 +1366,10 @@ def test_setting_0_drops_a_loaded_pending_reappearance_when_the_dongle_goes(
     )
     h2.start()
     h2.tick()
+    assert pending(h2) is False  # dropped on the first tick, dongle still present
+    assert json.loads((h2.state_dir / "state.json").read_text())["reappearance_pending"] is False
     h2.run_for(600)
     assert times == []  # setting 0: never acted on
-    h2.sysfs.unplug()
-    h2.step()
-    assert pending(h2) is False
-    assert json.loads((h2.state_dir / "state.json").read_text())["reappearance_pending"] is False
 
 
 # --- status.json -------------------------------------------------------------

@@ -349,9 +349,7 @@ def _skip_reason(
 def _fold_pending(prev: State, s: State, cfg: Config) -> bool:
     """Whether a reappearance restart is pending after this tick's observation."""
     if not cfg.restart_on_reappearance:
-        # Setting 0: never set; a flag loaded from an earlier run is dropped once the
-        # dongle is gone (it is never acted on meanwhile).
-        return s.persisted.reappearance_pending and s.dongle_status != "absent"
+        return False  # setting 0: never set; a flag loaded from an earlier run is dropped
     # A reappearance, never the first sighting at start (which does not count one).
     # A further one while pending keeps it pending; _fold_dongle re-armed the settle.
     return s.persisted.reappearance_pending or s.reappearances > prev.reappearances
