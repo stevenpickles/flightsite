@@ -254,6 +254,29 @@ owner's machine; agents run only the tiny `deploy/sdr-watchdog` suite.
   Feeders' reconnection observed in each. Results table recorded here and in the PR;
   **the PR does not merge without them.**
 
+### 6.1 Hardware results (fermi.local, 2026-11-28, owner-approved)
+
+Disconnect = port `disable` 1 → 3 s → 0 (cases a–c) or a physical move (d). "Settle" =
+the kernel enumerating the dongle again (≈ 1–2 s after re-enable). "Producing" = the
+first readsb `stats.json` from the new process (it is written every 10 s, so this lags
+readsb's own "using device" line by up to 10 s). Watchdog build: 4aca6a1.
+
+| Case | Configuration | Devnum / path | readsb reopened | Producing | Watchdog |
+|---|---|---|---|---|---|
+| (a) | layer 0 only | 001/027 → 001/028, `1-1` | +13 s after re-enable | +28 s (≈ 26 s after settle) | not installed |
+| (c) | layer 0 + watchdog | 001/028 → 001/029, `1-1` | +13 s | +19.8 s (≈ 18 s after settle) | `dongle_reappeared` only; decoder never read dead (outage inside the 30 s window); **no restart** |
+| (b) | watchdog only (original `devices:` compose) | 001/029 → 001/030, `1-1` | never by itself (`error querying device #0` every 16 s, the incident's failure); after the restart: +55 s | `decoder_live` +71 s (≈ 70 s after settle) | `decoder_dead` +21 s, skip `settling`, **one** `decoder_restart` +51 s (reappearance + 50 s), skip `verify_window`, `decoder_live` |
+| (d) | layer 0 + watchdog, **physical move** | 001/030 `1-1` → **003/002 `3-2`** (other controller) | by itself | 13 s after plug-in | `dongle_absent`, `dongle_reappeared old=001/030@1-1 new=003/002@3-2`; **no restart** |
+
+Acceptance: AC8 met (layer 0 ≤ 30 s after settle: 26 s / 18 s; watchdog alone ≤ 90 s:
+70 s); AC9 met (physical move, matched by VID/PID across bus and path, no action
+needed); AC10 met (fr24, piaware, opensky stayed/returned healthy with no action in
+every case). Finding fed back into the design: the first run of (a) showed readsb's
+counters resetting (70.1M → 24.7M) on self-recovery, which the plan-v2 liveness rule
+would have read as "no advance" → the amended rule in §3 and the 40 s grace.
+fermi is left in configuration (c): layer 0 applied (`/opt/adsb/compose.yaml`,
+original at `compose.yaml.pre-103.bak`) and the watchdog installed.
+
 ## 7. Acceptance criteria
 
 CI-verifiable:

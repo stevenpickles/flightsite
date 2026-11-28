@@ -232,6 +232,17 @@ class Watchdog:
     def _restart(self, action: Restart, state: State) -> State:
         if self.cfg.dry_run or not self.persist:
             return state  # belt and braces: the policy emits no Restart in dry-run
+        if self.should_stop() and self.state is not None:
+            # Last check right before acting: a stop that landed after _plan (during
+            # the log writes) still wins. The attempt never happened, so keep the
+            # previous budget and backoff.
+            self.deps.logger.event("decoder_restart_skipped", {"reason": "stopping"})
+            return replace(
+                state,
+                persisted=self.state.persisted,
+                last_action=self.state.last_action,
+                skip_reason="stopping",
+            )
         # Persist the attempt BEFORE acting, so a crash cannot reset the budget.
         self._save_state(state)
         # A restart may block for up to SDRWD_DOCKER_TIMEOUT_S; pet systemd's watchdog

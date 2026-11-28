@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
 from sdr_watchdog.config import Config
+from sdr_watchdog.logfmt import FieldValue
 from sdr_watchdog.observe import (
     DockerObs,
     DongleObs,
@@ -515,6 +517,28 @@ def test_stop_requested_during_observe_prevents_the_restart(tmp_path: Path) -> N
     assert h.named("decoder_restart") == []
     assert {"event": "decoder_restart_skipped", "reason": "stopping"} in h.events
     # The skipped attempt consumed no budget and recorded no action.
+    assert h.results[-1].state.persisted.actions == ()
+    assert h.results[-1].state.last_action is None
+
+
+def test_stop_landing_during_the_restart_log_write_still_prevents_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The gap between decide and the docker call: a SIGTERM there must still win."""
+    h = started(tmp_path)
+    logger = h.deps.logger
+    original = logger.event
+
+    def event_then_stop(name: str, fields: Mapping[str, FieldValue] | None = None) -> None:
+        original(name, fields)
+        if name == "decoder_restart":
+            h.stop_requested = True  # SIGTERM while the restart decision is being logged
+
+    monkeypatch.setattr(logger, "event", event_then_stop)
+    h.stats.alive = False
+    h.run_for(120)
+    assert not any(call[1] == "restart" for call in h.docker.calls)
+    assert {"event": "decoder_restart_skipped", "reason": "stopping"} in h.events
     assert h.results[-1].state.persisted.actions == ()
     assert h.results[-1].state.last_action is None
 
