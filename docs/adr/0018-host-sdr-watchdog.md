@@ -70,10 +70,12 @@ containers any power over the host. The full analysis, budgets and hardware test
    `SDRWD_LIVENESS_WINDOW_S`, default 30 s — an advance is a new document whose `now`
    grew and whose non-zero `total.local.samples_processed` changed, so quiet airspace
    is not a dead decoder and a counter reset by readsb's own recovery counts as live);
+   the container is not paused and not restarting (Docker's own restart policy);
    the dongle is present, matched by vendor/product (and serial if set, never by port
    path), unambiguous, and has been settled for `SETTLE_S + DECODER_GRACE_S`
    (8 s + 40 s, giving readsb's own retry loop its chance first); the watchdog and the
-   container are past a 120 s startup grace; backoff (30 s doubling to 30 min, reset
+   container are past a 120 s startup grace; the 60 s verify window after the
+   previous attempt has passed; backoff (30 s doubling to 30 min, reset
    only after 10 min continuously live) and an hourly budget (6) allow it. Every timer
    uses the monotonic clock. Backoff and budget are persisted to
    `/run/flightsite-sdr-watchdog/state.json` **before** acting, tagged with the kernel
@@ -109,8 +111,10 @@ containers any power over the host. The full analysis, budgets and hardware test
   ≤ 90 s with the watchdog alone; both measured on fermi and recorded in the design
   note before merge.
 - **Maintenance needs a pause.** The watchdog never starts a container that was stopped
-  deliberately, but it would restart a running decoder that someone is debugging with
-  the dongle unplugged or the SDR held elsewhere. The documented pause is
+  deliberately (nor one that is paused), and with the dongle unplugged it only skips
+  (`absent`); but it would restart a running decoder whose SDR is held by another
+  process, or whose readsb was stopped on purpose inside a running container, while
+  someone is debugging. The documented pause is
   `systemctl stop flightsite-sdr-watchdog` (and `start` afterwards); `SDRWD_DRY_RUN=1`
   runs it observe-only.
 - **Limits.** One decoder container per host; a network-only decoder (no local SDR) is

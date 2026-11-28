@@ -419,7 +419,9 @@ journalctl -u flightsite-sdr-watchdog -n 20                 # event=start, event
 ```
 
 The defaults fit a stock ultrafeeder stack; settings live in
-`/etc/flightsite/sdr-watchdog.env`. Stop it (`sudo systemctl stop
+`/etc/flightsite/sdr-watchdog.env`. The installer probes the decoder's `stats.json`
+once and stops if it cannot read it (`--force` overrides): if the ultrafeeder web UI
+is not on host port 8080, set `SDRWD_STATS_URL` in that file first. Stop it (`sudo systemctl stop
 flightsite-sdr-watchdog`) while you work on the decoder stack or the dongle.
 
 ---

@@ -81,6 +81,11 @@ installs `/etc/flightsite/sdr-watchdog.env` only if it does not exist, installs
 configuration with `--check-config` (and stops before enabling anything if that
 fails), then enables and starts the service. Re-running it upgrades in place and
 restarts the service. `--no-start` installs and enables without starting.
+Before enabling, it also runs one read-only `--once` tick and stops with a loud
+warning if `stats.json` cannot be read at `SDRWD_STATS_URL` (a 404, refused, a
+redirect…): the watchdog would treat the decoder as dead and keep restarting it.
+If your decoder's web UI is not on host port 8080, set `SDRWD_STATS_URL` first;
+`--force` installs anyway (`--dry-run` only warns).
 
 It never reads or edits the decoder stack's compose file or `.env`.
 
@@ -115,15 +120,21 @@ action:
 |---|---|
 | `start`, `config`, `stop` | lifecycle; `config` shows the effective settings |
 | `dongle_present`, `dongle_reappeared`, `dongle_absent`, `dongle_ambiguous` | what sysfs shows (by vendor/product/serial, never by port) |
-| `decoder_live`, `decoder_dead` | readsb `stats.json` advancing or not (`now` grew and `samples_processed` is non-zero and changed) |
-| `decoder_restart` | the watchdog restarted the decoder (reason, attempt, backoff, dry_run) |
-| `decoder_restart_skipped` | it is dead but no restart now; `reason=` one of `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
+| `decoder_live`, `decoder_dead` | readsb `stats.json` advancing or not (`now` grew and `samples_processed` is non-zero and changed); `decoder_dead` has `since_s` and `stats_error` |
+| `decoder_restart` | the watchdog restarted the decoder (reason, attempt, backoff, dry_run, stats_error) |
+| `decoder_restart_skipped` | it is dead but no restart now (`stats_error=` too); `reason=` one of `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
 | `restart_failed` | `docker restart` failed (exit code, stderr excerpt) |
 | `budget_exhausted` | hourly restart budget used up; observing only |
 | `docker_unreachable` | Docker did not answer for the decoder; no action this tick |
 | `feeder_health` | a feeder container's health changed (logged only; `unknown` if it could not be inspected) |
 | `state_discarded` | saved state ignored; `reason=` `boot_id_mismatch` (a previous boot), `invalid` or `unreadable` |
-| `tick_error` | unexpected error while observing or deciding (`error=` exception type, once per change); that tick is skipped, the loop carries on. Failing to read the boot id or to write `state.json`/`status.json` still stops the service (exit 1; systemd restarts it) |
+| `tick_error` | unexpected error while observing or deciding (`error=` exception type, once per change); that tick is skipped, the loop carries on. A watchdog that keeps failing exits and is restarted by systemd: after 12 failed ticks in a row (≈ 1 min) it logs `stop reason=error error=<type> consecutive=12` and exits 1 (the saved state keeps the budget). Failing to read the boot id or to write `state.json`/`status.json` also stops the service (exit 1; systemd restarts it) |
+
+`stats_error=` on the `decoder_*` lines is the last `stats.json` error:
+`http_404`, `http_302` (redirects are not followed), `timeout`, `malformed`,
+`missing_keys`, `fetch_failed:<type>` (e.g. connection refused), or `none` when
+documents are still served but stopped advancing. A `stats_error` other than
+`none` while the decoder UI works usually means a wrong `SDRWD_STATS_URL`.
 
 Smoke test without acting on anything — one tick, printed as JSON, with the
 service's own environment file:
@@ -156,7 +167,12 @@ decoder only when the decoder container is running (not paused or restarting), h
 been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 40 s
 grace for readsb's own retry loop), the watchdog and container are past a 120 s
 startup grace, and backoff (30 s doubling to 30 min) and the hourly budget (6)
-allow it. Budget and backoff survive watchdog restarts within a boot.
+allow it. Budget and backoff survive watchdog restarts within a boot. Its own
+restart changes the container's start time and so re-arms the 120 s startup
+grace: successive attempts on a decoder that stays dead are the grace plus the
+restart's own duration apart, ≥ ~145 s (observed: 120, 270, 420 … s after the
+watchdog started), not "verify 60 s + backoff 30 s"; once the doubling backoff
+grows past that, it dominates.
 
 ## What it never does
 

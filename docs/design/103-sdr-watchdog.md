@@ -1,7 +1,8 @@
 # Slice 103 — SDR dongle disconnect/reconnect hardening (host watchdog)
 
-Status: **plan v2 — Fable review applied (APPROVE WITH CHANGES, 14 required changes),
-2026-11-28.** This document is design rationale and is **not canonical**: slice scope
+Status: **implemented design** — plan v2 + Fable review (APPROVE WITH CHANGES, 14
+required changes), amended after the §6.1 hardware results, the two code reviews and
+the adversarial review, 2026-11-28. This document is design rationale and is **not canonical**: slice scope
 and status live in `planning/roadmap.yaml` (SPEC §92), the decision in ADR-0018.
 
 ## 1. Incident (fermi.local, 2026-11-27/28)
@@ -92,7 +93,8 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      Traffic-independent: quiet airspace keeps samples advancing. HTTP error,
      timeout, malformed JSON, missing keys = no advance. A network-only (no local SDR)
      decoder is unsupported (documented).
-   - *Containers*: `docker inspect` (argv only, timeout) of the decoder first, then
+   - *Containers*: `docker inspect --type container` (argv only, timeout; a same-named
+     image or volume reads as missing) of the decoder first, then
      each feeder: exists, `State.Running`, `State.Paused`, `State.Restarting`,
      `State.StartedAt`, health status. A changed `StartedAt` stamps
      `container_started_mono` (monotonic, observed). Docker unreachable for the
@@ -112,7 +114,11 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    Dongle absent → nothing to restart; one `dongle_absent` line, keep observing.
    After a restart, `RESTART_VERIFY_S` (60 s) must pass before the next attempt is even
    considered; repeated failures double backoff `BACKOFF_INITIAL_S` (30 s) → cap
-   `BACKOFF_MAX_S` (1800 s). Backoff and failure count reset only after the decoder has
+   `BACKOFF_MAX_S` (1800 s). In practice the watchdog's own restart changes
+   `StartedAt` and so re-arms the 120 s startup grace: successive attempts on a decoder
+   that stays dead are ≥ ~145 s apart (grace + the restart's duration; observed by
+   probe at 120, 270, 420 … s), not "verify 60 s + backoff 30 s", until the doubling
+   backoff exceeds that and dominates. Backoff and failure count reset only after the decoder has
    been **continuously live** for `BACKOFF_RESET_LIVE_S` (600 s). Hourly budget
    `BUDGET_PER_HOUR` (6) over a sliding monotonic hour; exhausted → `budget_exhausted`
    once, keep observing.
@@ -140,7 +146,11 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      checked before the first tick and before every restart, so a stop that lands
      during observe/decide never starts a `docker restart` (`reason=stopping`).
    - An unexpected exception while observing/deciding is logged as `tick_error` and
-     the loop continues; failing to read `boot_id` or to write `state.json` /
+     the loop continues; after 12 consecutive failed ticks (≈ 1 min at the default
+     tick; a constant, not an `SDRWD_*` setting) it logs `stop reason=error
+     error=<Type> consecutive=12` and exits 1, so systemd restarts it instead of a
+     silently disabled watchdog petting `WATCHDOG=1` (the persisted state keeps the
+     budget; a successful tick resets the count). Failing to read `boot_id` or to write `state.json` /
      `status.json` stays fatal (exit 1).
 
 ## 4. Interfaces (fixed before fan-out)
@@ -183,12 +193,18 @@ exist in it), exit. Exit codes: `0` ok, `2` config error, `1` unexpected runtime
 ### 4.3 Journal events (logfmt: `event=<name> key=value …`)
 `start` · `config` · `stop` · `dongle_present` (sysfs, bus, dev) · `dongle_reappeared`
 (old, new) · `dongle_absent` · `dongle_ambiguous` (count) · `decoder_live` ·
-`decoder_dead` (since_s) · `decoder_restart` (reason, attempt, backoff_s, dry_run) ·
-`decoder_restart_skipped` (reason ∈ `not_running|paused|restarting|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable|stopping`) ·
+`decoder_dead` (since_s, stats_error) · `decoder_restart` (reason, attempt, backoff_s,
+dry_run, stats_error) · `decoder_restart_skipped` (stats_error, reason ∈ `not_running|paused|restarting|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable|stopping`) ·
 `restart_failed` (rc, stderr excerpt ≤ 200 chars) · `budget_exhausted` (until_s) ·
 `docker_unreachable` · `feeder_health` (name, old, new; new = `unknown` when that
 feeder's inspect failed) · `state_discarded` (reason ∈ `boot_id_mismatch|invalid|unreadable`) ·
-`tick_error` (error = exception type; once per change of type).
+`tick_error` (error = exception type; once per change of type) · `stop` (reason ∈
+`signal|error`; `consecutive` when 12 ticks in a row failed).
+`stats_error` is the latest `StatsObs.error` (`http_404`, `http_302`, `timeout`,
+`malformed`, `missing_keys`, `fetch_failed:<type>`) or `none` when documents are
+served but stopped advancing — a constant non-`none` value with a healthy container
+points at a wrong `SDRWD_STATS_URL`; `install.sh` probes it once with `--once`
+before enabling and aborts unless `--force`.
 
 ### 4.4 Files
 `state.json`: `{"version":1,"boot_id":str,"actions":[{"mono":float,"target":str,"reason":str}],"failures":int,"backoff_s":float,"next_allowed_mono":float}`.
