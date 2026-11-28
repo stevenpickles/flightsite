@@ -52,6 +52,7 @@ class Config:
     backoff_max_s: int = 1800
     backoff_reset_live_s: int = 600
     budget_per_hour: int = 6
+    restart_on_reappearance: bool = True
     dry_run: bool = False
     state_dir: str = "/run/flightsite-sdr-watchdog"
     sysfs_root: str = "/sys"
@@ -163,6 +164,7 @@ _PARSERS: dict[str, Callable[[str], Any]] = {
     "backoff_max_s": _int_range(1, 86400),
     "backoff_reset_live_s": _int_range(60, 86400),
     "budget_per_hour": _int_range(1, 60),
+    "restart_on_reappearance": _flag,
     "dry_run": _flag,
     "state_dir": _abs_path,
     "sysfs_root": _abs_path,

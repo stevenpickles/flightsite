@@ -21,8 +21,11 @@ from sdr_watchdog.observe import (
 )
 
 HOUR_S = 3600.0
-RESTART_REASON = "not_live"
 
+# Why a restart is due (the ``reason`` of ``decoder_restart``, the ``trigger`` of
+# ``decoder_restart_skipped``): the decoder stopped advancing, or the dongle reappeared
+# and the container's start-up init (e.g. ultrafeeder's bias-tee enable) must re-run.
+RestartReason = Literal["not_live", "reappeared"]
 DecoderStatus = Literal["unknown", "live", "dead"]
 DongleStatus = Literal["unknown", "present", "absent", "ambiguous"]
 SkipReason = Literal[
@@ -59,6 +62,8 @@ class Persisted:
     failures: int = 0
     backoff_s: float = 0.0
     next_allowed_mono: float = 0.0
+    # A dongle reappearance whose decoder restart has not been issued yet.
+    reappearance_pending: bool = False
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,7 @@ class State:
     feeder_health: tuple[tuple[str, str], ...] = ()
     # decision bookkeeping
     skip_reason: SkipReason | None = None
+    trigger: RestartReason | None = None  # the restart due this tick, None if none is
     budget_exhausted_logged: bool = False
     last_action: LastAction | None = None
 
@@ -286,7 +292,12 @@ def backoff_for_attempt(attempt: int, cfg: Config) -> float:
 
 
 def _skip_reason(
-    obs: Observation, s: State, cfg: Config, now: float, recent: tuple[ActionRecord, ...]
+    obs: Observation,
+    s: State,
+    cfg: Config,
+    now: float,
+    recent: tuple[ActionRecord, ...],
+    settle_s: float,
 ) -> SkipReason | None:
     if not obs.docker.reachable:
         return "docker_unreachable"
@@ -306,7 +317,7 @@ def _skip_reason(
     if (
         s.dongle_status != "present"
         or s.dongle_seen_mono is None
-        or now - s.dongle_seen_mono < cfg.settle_s + cfg.decoder_grace_s
+        or now - s.dongle_seen_mono < settle_s
     ):
         return "settling"
     actions = s.persisted.actions
@@ -324,6 +335,32 @@ def _skip_reason(
     return None
 
 
+def _fold_pending(prev: State, s: State, cfg: Config) -> bool:
+    """Whether a reappearance restart is pending after this tick's observation."""
+    if not cfg.restart_on_reappearance:
+        # Setting 0: never set; a flag loaded from an earlier run is dropped once the
+        # dongle is gone (it is never acted on meanwhile).
+        return s.persisted.reappearance_pending and s.dongle_status != "absent"
+    # A reappearance, never the first sighting at start (which does not count one).
+    # A further one while pending keeps it pending; _fold_dongle re-armed the settle.
+    return s.persisted.reappearance_pending or s.reappearances > prev.reappearances
+
+
+def _trigger(s: State, cfg: Config, now: float) -> RestartReason | None:
+    """The restart due this tick, before the gates; ``reappeared`` wins over ``not_live``."""
+    if (
+        cfg.restart_on_reappearance
+        and s.persisted.reappearance_pending
+        and s.dongle_status == "present"
+        and s.dongle_seen_mono is not None
+        and now - s.dongle_seen_mono >= cfg.settle_s
+    ):
+        return "reappeared"
+    if s.decoder_status == "dead":
+        return "not_live"
+    return None
+
+
 def decide(
     obs: Observation, state: State, cfg: Config, now_mono: float
 ) -> tuple[list[PolicyAction], State]:
@@ -335,7 +372,9 @@ def decide(
     s = _fold_docker(obs.docker, s, now, logs)
 
     recent = recent_actions(s.persisted, now)
-    persisted = replace(s.persisted, actions=recent)
+    persisted = replace(
+        s.persisted, actions=recent, reappearance_pending=_fold_pending(state, s, cfg)
+    )
     if (
         s.decoder_status == "live"
         and s.live_since_mono is not None
@@ -348,40 +387,42 @@ def decide(
         s = replace(s, budget_exhausted_logged=False)
 
     actions: list[PolicyAction] = []
-    if s.decoder_status != "dead":
+    trigger = _trigger(s, cfg, now)
+    if trigger is None:
         actions.extend(logs)
-        return actions, replace(s, skip_reason=None)
+        return actions, replace(s, skip_reason=None, trigger=None)
 
-    reason = _skip_reason(obs, s, cfg, now, recent)
+    # The dead-decoder path also gives readsb's own retry loop its grace; a
+    # reappearance restart only waits for the flap burst to end.
+    settle = cfg.settle_s + (cfg.decoder_grace_s if trigger == "not_live" else 0)
+    reason = _skip_reason(obs, s, cfg, now, recent, settle)
     if reason is not None:
-        if reason != s.skip_reason:
-            logs.append(
-                Log(
-                    "decoder_restart_skipped",
-                    {"reason": reason, "stats_error": _err(s.stats_error)},
-                )
-            )
+        if (reason, trigger) != (s.skip_reason, s.trigger):
+            logs.append(Log("decoder_restart_skipped", _skip_fields(s, reason, trigger)))
         if reason == "budget" and not s.budget_exhausted_logged:
             until = recent[0].mono + HOUR_S - now
             logs.append(Log("budget_exhausted", {"until_s": round(until, 1)}))
             s = replace(s, budget_exhausted_logged=True)
         actions.extend(logs)
-        return actions, replace(s, skip_reason=reason)
+        return actions, replace(s, skip_reason=reason, trigger=trigger)
 
+    # One restart serves both triggers (it re-runs the container init either way), so
+    # it clears a pending reappearance. Same budget/backoff/verify accounting for both.
     attempt = persisted.failures + 1
     backoff = backoff_for_attempt(attempt, cfg)
     target = cfg.decoder_container
     persisted = Persisted(
-        actions=(*recent, ActionRecord(mono=now, target=target, reason=RESTART_REASON)),
+        actions=(*recent, ActionRecord(mono=now, target=target, reason=trigger)),
         failures=attempt,
         backoff_s=backoff,
         next_allowed_mono=now + cfg.restart_verify_s + backoff,
+        reappearance_pending=False,
     )
     logs.append(
         Log(
             "decoder_restart",
             {
-                "reason": RESTART_REASON,
+                "reason": trigger,
                 "attempt": attempt,
                 "backoff_s": backoff,
                 "dry_run": cfg.dry_run,
@@ -392,15 +433,38 @@ def decide(
     actions.extend(logs)
     if not cfg.dry_run:
         actions.append(Restart(target=target, attempt=attempt))
-    last = LastAction(
-        mono=now, target=target, reason=RESTART_REASON, attempt=attempt, dry_run=cfg.dry_run
+    last = LastAction(mono=now, target=target, reason=trigger, attempt=attempt, dry_run=cfg.dry_run)
+    return actions, replace(
+        s, persisted=persisted, skip_reason=None, trigger=trigger, last_action=last
     )
-    return actions, replace(s, persisted=persisted, skip_reason=None, last_action=last)
+
+
+def _skip_fields(state: State, reason: SkipReason, trigger: RestartReason) -> dict[str, FieldValue]:
+    return {"reason": reason, "trigger": trigger, "stats_error": _err(state.stats_error)}
 
 
 def skip_fields(state: State, reason: SkipReason) -> dict[str, FieldValue]:
-    """The fields of a ``decoder_restart_skipped`` line decided outside :func:`decide`."""
-    return {"reason": reason, "stats_error": _err(state.stats_error)}
+    """The fields of a ``decoder_restart_skipped`` line decided outside :func:`decide`.
+
+    ``state`` is the state :func:`decide` returned with the restart that was dropped.
+    """
+    return _skip_fields(state, reason, state.trigger or "not_live")
+
+
+def cancel_restart(before: State, after: State, reason: SkipReason) -> State:
+    """Undo the restart ``after`` decided (``before`` = the state it was decided from).
+
+    The attempt never happened: budget, backoff and ``last_action`` stay as they were.
+    A dropped reappearance restart stays pending, so it is issued later (or by the
+    next watchdog process, from ``state.json``).
+    """
+    pending = before.persisted.reappearance_pending or after.trigger == "reappeared"
+    return replace(
+        after,
+        persisted=replace(before.persisted, reappearance_pending=pending),
+        last_action=before.last_action,
+        skip_reason=reason,
+    )
 
 
 def record_restart_result(state: State, ok: bool, rc: int) -> State:

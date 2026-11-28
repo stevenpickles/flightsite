@@ -25,6 +25,7 @@ def test_defaults_match_the_design_table() -> None:
         "SDRWD_BACKOFF_MAX_S": "1800",
         "SDRWD_BACKOFF_RESET_LIVE_S": "600",
         "SDRWD_BUDGET_PER_HOUR": "6",
+        "SDRWD_RESTART_ON_REAPPEARANCE": "1",
         "SDRWD_DRY_RUN": "0",
         "SDRWD_STATE_DIR": "/run/flightsite-sdr-watchdog",
         "SDRWD_SYSFS_ROOT": "/sys",
@@ -70,6 +71,17 @@ def test_empty_feeder_list_and_serial_are_allowed() -> None:
     cfg = load_config({"SDRWD_FEEDER_CONTAINERS": "", "SDRWD_USB_SERIAL": ""})
     assert cfg.feeder_containers == ()
     assert cfg.usb_serial == ""
+
+
+@pytest.mark.parametrize(("raw", "expected"), [("0", False), ("1", True)])
+def test_restart_on_reappearance_accepts_0_and_1(raw: str, expected: bool) -> None:
+    cfg = load_config({"SDRWD_RESTART_ON_REAPPEARANCE": raw})
+    assert cfg.restart_on_reappearance is expected
+    assert cfg.env_items()["SDRWD_RESTART_ON_REAPPEARANCE"] == raw
+
+
+def test_restart_on_reappearance_defaults_on() -> None:
+    assert load_config({}).restart_on_reappearance is True
 
 
 def test_dry_run_override_beats_env() -> None:
@@ -119,6 +131,10 @@ def test_unknown_key_is_an_error() -> None:
         ("SDRWD_BUDGET_PER_HOUR", "61"),
         ("SDRWD_DRY_RUN", "yes"),
         ("SDRWD_DRY_RUN", "true"),
+        ("SDRWD_RESTART_ON_REAPPEARANCE", "2"),
+        ("SDRWD_RESTART_ON_REAPPEARANCE", "yes"),
+        ("SDRWD_RESTART_ON_REAPPEARANCE", "true"),
+        ("SDRWD_RESTART_ON_REAPPEARANCE", ""),
         ("SDRWD_STATE_DIR", "relative/dir"),
         ("SDRWD_SYSFS_ROOT", "sys"),
         ("SDRWD_DOCKER", "docker"),

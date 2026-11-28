@@ -339,6 +339,7 @@ def test_status_and_journal_contain_only_effective_config(tmp_path: Path) -> Non
         "count",
         "since_s",
         "reason",
+        "trigger",
         "attempt",
         "backoff_s",
         "rc",

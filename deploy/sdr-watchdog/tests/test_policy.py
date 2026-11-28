@@ -72,6 +72,29 @@ def record_restarts(h: Harness) -> list[float]:
     return times
 
 
+def no_reappear(cfg: Config = CFG) -> Config:
+    """``cfg`` with SDRWD_RESTART_ON_REAPPEARANCE=0 (pure layer-0 self-recovery)."""
+    return replace(cfg, restart_on_reappearance=False)
+
+
+def pending(h: Harness) -> bool:
+    """Whether a reappearance restart is pending after the latest tick."""
+    return h.results[-1].state.persisted.reappearance_pending
+
+
+def reappear(h: Harness, devnum: int = 7) -> float:
+    """Re-enumerate the dongle (new devnum) between two ticks; return the tick that saw it."""
+    before = len(h.named("dongle_reappeared"))
+    h.sysfs.plug(devnum=devnum)
+    h.step()
+    assert len(h.named("dongle_reappeared")) == before + 1
+    return h.clock.now
+
+
+def restart_reasons(h: Harness) -> list[str]:
+    return [e["reason"] for e in h.named("decoder_restart")]
+
+
 # --- liveness ----------------------------------------------------------------
 
 
@@ -141,8 +164,10 @@ def test_first_tick_liveness_is_unknown_not_dead(tmp_path: Path) -> None:
 # --- dongle ------------------------------------------------------------------
 
 
-def test_reappearance_restarts_once_after_settle_and_grace(tmp_path: Path) -> None:
-    h = started(tmp_path)
+def test_reappearance_with_setting_0_restarts_a_dead_decoder_after_settle_and_grace(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path, no_reappear())
     times = revive_on_restart(h)
     h.sysfs.unplug()
     h.stats.alive = False
@@ -174,22 +199,16 @@ def test_reappearance_restarts_once_after_settle_and_grace(tmp_path: Path) -> No
     ]
 
 
-def test_layer0_self_recovery_with_reset_counters_is_not_restarted(tmp_path: Path) -> None:
-    """The fermi hardware timeline (2026-11-28, port disable with layer 0 applied).
-
-    The dongle vanishes, stats.json 404s while readsb's loop waits, the dongle
-    re-enumerates 2 s after re-enable, readsb reopens it by itself ~13 s later and
-    its first document carries reset (smaller) counters ~28 s after re-enable. The
-    watchdog must read that as live and leave the container alone.
-    """
-    h = started(tmp_path)
-    restarts = record_restarts(h)
+def _layer0_port_disable_timeline(h: Harness) -> float:
+    """Port disable with layer 0 applied; return the tick that saw the reappearance."""
     h.sysfs.unplug()
     h.stats.alive = False
     h.stats.mode = "404"
     h.run_for(10)  # 3 s disabled + the last stats write up to 10 s before the drop
     h.sysfs.plug(devnum=28)
-    h.run_for(25)  # readsb reopened ~13 s in; first document lands ~28 s after re-enable
+    h.step()
+    seen = h.clock.now
+    h.run_for(20)  # readsb reopened ~13 s in; first document lands ~28 s after re-enable
     assert decoder(h) == "dead"
     h.stats.reset_counters()
     h.stats.alive = True
@@ -199,8 +218,36 @@ def test_layer0_self_recovery_with_reset_counters_is_not_restarted(tmp_path: Pat
     # evidence: live at once, not one stats period later.
     assert decoder(h) == "live"
     h.run_for(600)
-    assert restarts == []
     assert decoder(h) == "live"
+    return seen
+
+
+def test_layer0_self_recovery_with_setting_0_is_not_restarted(tmp_path: Path) -> None:
+    """The fermi hardware timeline (2026-11-28, port disable with layer 0 applied).
+
+    The dongle vanishes, stats.json 404s while readsb's loop waits, the dongle
+    re-enumerates 2 s after re-enable, readsb reopens it by itself ~13 s later and
+    its first document carries reset (smaller) counters ~28 s after re-enable. With
+    SDRWD_RESTART_ON_REAPPEARANCE=0 the watchdog must read that as live and leave the
+    container alone.
+    """
+    h = started(tmp_path, no_reappear())
+    restarts = record_restarts(h)
+    _layer0_port_disable_timeline(h)
+    assert restarts == []
+    assert h.named("decoder_restart") == []
+
+
+def test_layer0_self_recovery_restarts_once_for_the_reappearance_by_default(
+    tmp_path: Path,
+) -> None:
+    """Same timeline, default settings: one restart so the container's init re-runs."""
+    h = started(tmp_path)
+    restarts = record_restarts(h)
+    seen = _layer0_port_disable_timeline(h)
+    assert len(restarts) == 1
+    assert CFG.settle_s <= restarts[0] - seen < CFG.settle_s + CFG.tick_s
+    assert [e["reason"] for e in h.named("decoder_restart")] == ["reappeared"]
 
 
 def test_reset_counters_count_as_live_even_with_a_tight_grace(tmp_path: Path) -> None:
@@ -265,10 +312,8 @@ def test_devnum_change_between_ticks_is_a_reappearance(tmp_path: Path) -> None:
     assert len(h.named("dongle_reappeared")) == 2
 
 
-def test_twenty_event_flap_burst_causes_at_most_one_restart(tmp_path: Path) -> None:
-    h = started(tmp_path)
-    times = revive_on_restart(h)
-    h.stats.alive = False
+def _flap_burst(h: Harness) -> None:
+    """20 bus events, several of them between two ticks, then the dongle settles."""
     devnum = 2
     for event in range(20):
         if event % 2 == 0:
@@ -280,8 +325,33 @@ def test_twenty_event_flap_burst_causes_at_most_one_restart(tmp_path: Path) -> N
         if event % 3 != 2:
             h.step()
     h.sysfs.plug(devnum=devnum + 1)  # burst over: settles
+
+
+@pytest.mark.parametrize(("on", "reason"), [(True, "reappeared"), (False, "not_live")])
+def test_twenty_event_flap_burst_causes_at_most_one_restart(
+    tmp_path: Path, on: bool, reason: str
+) -> None:
+    h = started(tmp_path, replace(CFG, restart_on_reappearance=on))
+    times = revive_on_restart(h)
+    h.stats.alive = False
+    _flap_burst(h)
     h.run_for(600)
     assert len(times) == 1
+    assert [e["reason"] for e in h.named("decoder_restart")] == [reason]
+    assert decoder(h) == "live"
+
+
+@pytest.mark.parametrize(("on", "expected"), [(True, ["reappeared"]), (False, [])])
+def test_flap_burst_with_layer0_self_recovery(
+    tmp_path: Path, on: bool, expected: list[str]
+) -> None:
+    """readsb keeps reopening the dongle by itself (samples advance throughout)."""
+    h = started(tmp_path, replace(CFG, restart_on_reappearance=on))
+    times = record_restarts(h)
+    _flap_burst(h)
+    h.run_for(3600)
+    assert [e["reason"] for e in h.named("decoder_restart")] == expected
+    assert len(times) == len(expected)
     assert decoder(h) == "live"
 
 
@@ -309,7 +379,12 @@ def test_absent_dongle_never_restarts_and_logs_once_per_change(tmp_path: Path) -
     assert len(h.lines) == lines_after_settling_in  # nothing per tick
     assert len(h.named("dongle_absent")) == 1
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "absent", "stats_error": "http_404"}
+        {
+            "event": "decoder_restart_skipped",
+            "reason": "absent",
+            "trigger": "not_live",
+            "stats_error": "http_404",
+        }
     ]
     assert len(h.named("decoder_dead")) == 1
 
@@ -344,6 +419,7 @@ def test_ambiguous_dongle_takes_no_action(tmp_path: Path) -> None:
     assert {
         "event": "decoder_restart_skipped",
         "reason": "ambiguous",
+        "trigger": "not_live",
         "stats_error": "none",
     } in h.events
 
@@ -378,7 +454,12 @@ def test_stopped_container_is_never_started_or_restarted(tmp_path: Path) -> None
     assert h.restarts() == 0
     assert not any(call[1] in ("start", "restart") for call in h.docker.calls)
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "not_running", "stats_error": "http_404"}
+        {
+            "event": "decoder_restart_skipped",
+            "reason": "not_running",
+            "trigger": "not_live",
+            "stats_error": "http_404",
+        }
     ]
 
 
@@ -391,7 +472,12 @@ def test_paused_or_restarting_container_is_never_restarted(tmp_path: Path, flag:
     assert h.restarts() == 0
     assert not any(call[1] in ("start", "restart", "unpause") for call in h.docker.calls)
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": flag, "stats_error": "http_404"}
+        {
+            "event": "decoder_restart_skipped",
+            "reason": flag,
+            "trigger": "not_live",
+            "stats_error": "http_404",
+        }
     ]
 
 
@@ -402,7 +488,12 @@ def test_missing_container_is_never_acted_on(tmp_path: Path) -> None:
     h.run_for(3600)
     assert h.restarts() == 0
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "missing", "stats_error": "http_404"}
+        {
+            "event": "decoder_restart_skipped",
+            "reason": "missing",
+            "trigger": "not_live",
+            "stats_error": "http_404",
+        }
     ]
 
 
@@ -419,6 +510,7 @@ def test_startup_grace_from_watchdog_start(tmp_path: Path) -> None:
     assert {
         "event": "decoder_restart_skipped",
         "reason": "startup_grace",
+        "trigger": "not_live",
         "stats_error": "none",
     } in h.events
     h.run_for(2 * CFG.tick_s)
@@ -451,7 +543,12 @@ def test_docker_unreachable_takes_no_action(tmp_path: Path, mode: str) -> None:
     assert h.restarts() == 0
     assert len(h.named("docker_unreachable")) == 1
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "docker_unreachable", "stats_error": "none"}
+        {
+            "event": "decoder_restart_skipped",
+            "reason": "docker_unreachable",
+            "trigger": "not_live",
+            "stats_error": "none",
+        }
     ]
 
 
@@ -527,6 +624,7 @@ def test_stop_requested_during_observe_prevents_the_restart(tmp_path: Path) -> N
     assert {
         "event": "decoder_restart_skipped",
         "reason": "stopping",
+        "trigger": "not_live",
         "stats_error": "none",
     } in h.events
     # The skipped attempt consumed no budget and recorded no action.
@@ -554,6 +652,7 @@ def test_stop_landing_during_the_restart_log_write_still_prevents_it(
     assert {
         "event": "decoder_restart_skipped",
         "reason": "stopping",
+        "trigger": "not_live",
         "stats_error": "none",
     } in h.events
     assert h.results[-1].state.persisted.actions == ()
@@ -749,6 +848,7 @@ def test_verify_window_holds_off_a_retry_after_a_failed_restart(tmp_path: Path) 
     assert h.named("decoder_restart_skipped")[-1] == {
         "event": "decoder_restart_skipped",
         "reason": "verify_window",
+        "trigger": "not_live",
         "stats_error": "none",
     }
     h.run_for(cfg.restart_verify_s)
@@ -758,7 +858,7 @@ def test_verify_window_holds_off_a_retry_after_a_failed_restart(tmp_path: Path) 
 
 
 def test_skip_reason_logged_once_per_change(tmp_path: Path) -> None:
-    h = started(tmp_path, replace(CFG, decoder_grace_s=120))
+    h = started(tmp_path, no_reappear(replace(CFG, decoder_grace_s=120)))
     h.stats.alive = False
     h.sysfs.plug(devnum=40)
     h.run_for(45)
@@ -785,6 +885,359 @@ def test_dry_run_decides_and_logs_but_never_acts(tmp_path: Path) -> None:
     assert not (h.state_dir / "state.json").exists()
     status = json.loads((h.state_dir / "status.json").read_text())
     assert status["dry_run"] is True
+
+
+# --- restart after a reappearance (bias tee) ---------------------------------
+#
+# ultrafeeder enables the RTL-SDR bias tee (LNA power over the coax) only in a
+# container-start init script. A power-losing replug resets it to off; with layer 0
+# readsb reopens the dongle without a container restart, so samples advance (live)
+# but there is no signal (fermi, 2026-11-28: 0 messages for 49 min). By default the
+# watchdog restarts the decoder once after each reappearance so the init re-runs.
+
+REAPPEARED_SKIP = {"event": "decoder_restart_skipped", "trigger": "reappeared"}
+
+
+def _physical_move(h: Harness) -> float:
+    """Unplug, absent 10 s, plug into another controller (3-2, bus 3); layer 0 recovers."""
+    h.sysfs.unplug()
+    h.stats.alive = False
+    h.stats.mode = "404"
+    h.run_for(10)
+    h.sysfs.plug(name="3-2", busnum=3, devnum=2)
+    h.step()
+    seen = h.clock.now
+    assert h.named("dongle_reappeared") == [
+        {"event": "dongle_reappeared", "old": "001/002@1-1", "new": "003/002@3-2"}
+    ]
+    # Layer 0: readsb reopens the dongle by itself; samples advance again.
+    h.stats.reset_counters()
+    h.stats.alive = True
+    h.stats.mode = "ok"
+    return seen
+
+
+def test_physical_move_restarts_the_decoder_once_after_settle(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    times = revive_on_restart(h)
+    seen = _physical_move(h)
+    h.run_for(3600)
+    assert len(times) == 1
+    assert CFG.settle_s <= times[0] - seen < CFG.settle_s + CFG.tick_s
+    assert h.named("decoder_restart") == [
+        {
+            "event": "decoder_restart",
+            "reason": "reappeared",
+            "attempt": "1",
+            "backoff_s": "30.0",
+            "dry_run": "false",
+            "stats_error": "none",
+        }
+    ]
+    assert decoder(h) == "live"
+    assert pending(h) is False
+    # The watchdog's own restart does not re-enumerate the dongle: no restart loop.
+    assert len(h.named("dongle_reappeared")) == 1
+    assert h.results[-1].state.reappearances == 1
+
+
+def test_physical_move_with_setting_0_is_pure_layer0_self_recovery(tmp_path: Path) -> None:
+    h = started(tmp_path, no_reappear())
+    times = record_restarts(h)
+    _physical_move(h)
+    h.run_for(3600)
+    assert times == []
+    assert h.named("decoder_restart") == []
+    assert h.named("decoder_restart_skipped") == []
+    assert pending(h) is False
+    assert decoder(h) == "live"
+
+
+def test_first_sighting_at_start_is_not_a_reappearance_restart(tmp_path: Path) -> None:
+    h = Harness(tmp_path, replace(CFG, startup_grace_s=0))
+    h.sysfs.plug()
+    h.start()
+    h.tick()
+    assert pending(h) is False
+    h.run_for(3600)
+    assert h.restarts() == 0
+    assert pending(h) is False
+
+
+def test_dry_run_simulates_the_reappearance_restart_once(tmp_path: Path) -> None:
+    h = started(tmp_path, replace(CFG, dry_run=True))
+    reappear(h)
+    h.run_for(3600)
+    assert h.restarts() == 0
+    assert not any(call[1] == "restart" for call in h.docker.calls)
+    assert [(e["reason"], e["dry_run"]) for e in h.named("decoder_restart")] == [
+        ("reappeared", "true")
+    ]
+
+
+def test_reappearance_during_startup_grace_restarts_when_it_ends(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    times = record_restarts(h)
+    h.sysfs.plug(devnum=2)
+    h.start()
+    start = h.clock.now
+    h.tick()
+    h.run_for(30)
+    reappear(h, devnum=3)
+    h.run_for(30)  # settled, still inside the 120 s startup grace
+    assert times == []
+    assert pending(h) is True
+    assert h.named("decoder_restart_skipped") == [
+        {**REAPPEARED_SKIP, "reason": "startup_grace", "stats_error": "none"}
+    ]
+    h.run_for(CFG.startup_grace_s)
+    assert len(times) == 1
+    assert CFG.startup_grace_s <= times[0] - start < CFG.startup_grace_s + CFG.tick_s
+    h.run_for(3600)
+    assert len(times) == 1
+    assert restart_reasons(h) == ["reappeared"]
+    assert pending(h) is False
+
+
+def _dead_decoder_restarted(h: Harness) -> float:
+    """Let the decoder die and be restarted (it revives); return the restart time."""
+    times = revive_on_restart(h)
+    h.stats.alive = False
+    while not times:
+        h.step()
+    assert restart_reasons(h) == ["not_live"]
+    return times[0]
+
+
+def test_reappearance_inside_verify_window_and_backoff_waits_for_both(tmp_path: Path) -> None:
+    cfg = replace(CFG, startup_grace_s=0)
+    h = started(tmp_path, cfg)
+    first = _dead_decoder_restarted(h)
+    reappear(h)
+    h.run_for(cfg.restart_verify_s + cfg.backoff_initial_s + 2 * cfg.tick_s)
+    reasons = [
+        e["reason"] for e in h.named("decoder_restart_skipped") if e["trigger"] == "reappeared"
+    ]
+    assert reasons == ["verify_window", "backoff"]
+    restarts = h.results[-1].state.persisted.actions
+    assert [a.reason for a in restarts] == ["not_live", "reappeared"]
+    gap = cfg.restart_verify_s + backoff_for_attempt(1, cfg)
+    assert gap <= restarts[1].mono - first < gap + cfg.tick_s
+    # Same failure accounting as a dead-decoder restart: the first attempt was not
+    # followed by BACKOFF_RESET_LIVE_S of continuous liveness yet.
+    assert h.named("decoder_restart")[-1]["attempt"] == "2"
+    assert pending(h) is False
+
+
+def test_reappearance_with_the_budget_exhausted_waits_for_the_hour(tmp_path: Path) -> None:
+    cfg = replace(CFG, startup_grace_s=0, budget_per_hour=1)
+    h = started(tmp_path, cfg)
+    first = _dead_decoder_restarted(h)
+    h.run_for(120)
+    reappear(h)
+    h.run_for(60)
+    assert pending(h) is True
+    assert {**REAPPEARED_SKIP, "reason": "budget", "stats_error": "none"} in h.events
+    assert len(h.named("budget_exhausted")) == 1
+    h.run_for(3600)
+    restarts = h.results[-1].state.persisted.actions
+    assert [a.reason for a in restarts] == ["reappeared"]  # the first one left the hour
+    assert 3600 <= restarts[0].mono - first < 3600 + cfg.tick_s
+    assert restart_reasons(h) == ["not_live", "reappeared"]
+    assert pending(h) is False
+
+
+def _close_gate(h: Harness, gate: str) -> None:
+    c = h.docker.containers["ultrafeeder"]
+    if gate == "not_running":
+        c.running = False
+    elif gate == "missing":
+        del h.docker.containers["ultrafeeder"]
+    elif gate == "paused":
+        c.paused = True
+    elif gate == "restarting":
+        c.restarting = True
+    else:
+        h.docker.mode = "unreachable"
+
+
+def _open_gate(h: Harness, gate: str) -> None:
+    if gate == "not_running":  # someone starts it again: a new StartedAt
+        c = h.docker.containers["ultrafeeder"]
+        c.running = True
+        c.started_at = "2026-11-28T14:00:00.000000000Z"
+    elif gate == "missing":
+        h.docker.containers["ultrafeeder"] = FakeContainer(
+            started_at="2026-11-28T14:00:00.000000000Z"
+        )
+    elif gate == "paused":
+        h.docker.containers["ultrafeeder"].paused = False
+    elif gate == "restarting":
+        h.docker.containers["ultrafeeder"].restarting = False
+    else:
+        h.docker.mode = "ok"
+
+
+@pytest.mark.parametrize(
+    "gate", ["not_running", "missing", "paused", "restarting", "docker_unreachable"]
+)
+def test_reappearance_while_the_container_cannot_be_restarted_stays_pending(
+    tmp_path: Path, gate: str
+) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    _close_gate(h, gate)
+    reappear(h)
+    h.run_for(3600)
+    assert times == []
+    assert not any(call[1] in ("start", "unpause") for call in h.docker.calls)
+    assert pending(h) is True
+    assert h.named("decoder_restart_skipped") == [
+        {**REAPPEARED_SKIP, "reason": gate, "stats_error": "none"}
+    ]
+    _open_gate(h, gate)
+    h.step()
+    opened = h.clock.now
+    h.run_for(CFG.startup_grace_s + 30)
+    assert len(times) == 1
+    # A container that was started again gets its startup grace first.
+    wait = CFG.startup_grace_s if gate in ("not_running", "missing") else 0
+    assert wait <= times[0] - opened < wait + CFG.tick_s
+    assert restart_reasons(h) == ["reappeared"]
+    assert pending(h) is False
+
+
+def test_further_reappearances_while_pending_rearm_settle_and_restart_once(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    h.docker.containers["ultrafeeder"].paused = True
+    reappear(h, devnum=7)
+    h.run_for(60)
+    h.docker.containers["ultrafeeder"].paused = False
+    seen = reappear(h, devnum=8)  # unpaused in the same tick: settle is re-armed
+    h.run_for(3600)
+    assert len(times) == 1
+    assert CFG.settle_s <= times[0] - seen < CFG.settle_s + CFG.tick_s
+    assert restart_reasons(h) == ["reappeared"]
+
+
+def test_dead_decoder_and_reappearance_due_together_restart_once_as_reappeared(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    times = revive_on_restart(h)
+    h.docker.containers["ultrafeeder"].paused = True
+    h.stats.alive = False
+    reappear(h)
+    h.run_for(120)  # both triggers due, both held by the pause
+    assert decoder(h) == "dead"
+    assert times == []
+    h.docker.containers["ultrafeeder"].paused = False
+    h.step()
+    assert len(times) == 1
+    h.run_for(3600)
+    assert len(times) == 1
+    assert restart_reasons(h) == ["reappeared"]
+    assert decoder(h) == "live"
+
+
+@pytest.mark.parametrize("where", ["plan", "act"])
+def test_stop_before_a_reappearance_restart_keeps_it_pending(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str
+) -> None:
+    h = started(tmp_path)
+    seen = reappear(h)
+    while h.clock.now + CFG.tick_s - seen < CFG.settle_s:
+        h.step()  # stop on the tick the restart is due
+    if where == "plan":
+        h.stop_requested = True  # SIGTERM while observing/deciding
+    else:
+        logger = h.deps.logger
+        original = logger.event
+
+        def event_then_stop(name: str, fields: Mapping[str, FieldValue] | None = None) -> None:
+            original(name, fields)
+            if name == "decoder_restart":
+                h.stop_requested = True  # SIGTERM while the decision is being logged
+
+        monkeypatch.setattr(logger, "event", event_then_stop)
+    h.step()
+    assert h.restarts() == 0
+    assert h.named("decoder_restart_skipped") == [
+        {**REAPPEARED_SKIP, "reason": "stopping", "stats_error": "none"}
+    ]
+    assert pending(h) is True
+    assert h.results[-1].state.persisted.actions == ()
+    assert json.loads((h.state_dir / "state.json").read_text())["reappearance_pending"] is True
+    # The stop did not happen after all (or the next watchdog process): restart once.
+    h.stop_requested = False
+    monkeypatch.undo()
+    h.step()
+    assert h.restarts() == 1
+    assert pending(h) is False
+
+
+def test_pending_reappearance_survives_a_watchdog_restart(tmp_path: Path) -> None:
+    h1 = started(tmp_path)
+    times = record_restarts(h1)
+    reappear(h1)  # the watchdog restarts before the dongle settled
+    assert json.loads((h1.state_dir / "state.json").read_text())["reappearance_pending"] is True
+    h2 = Harness(tmp_path, clock=h1.clock, docker=h1.docker, state_dir=h1.state_dir, sysfs=h1.sysfs)
+    h2.start()
+    start = h2.clock.now
+    h2.tick()
+    assert h2.named("dongle_reappeared") == []  # its first sighting
+    assert pending(h2) is True
+    h2.run_for(3600)
+    assert len(times) == 1
+    assert CFG.startup_grace_s <= times[0] - start < CFG.startup_grace_s + CFG.tick_s
+    assert restart_reasons(h2) == ["reappeared"]
+    assert pending(h2) is False
+
+
+def test_pending_reappearance_from_another_boot_is_dropped(tmp_path: Path) -> None:
+    h1 = started(tmp_path)
+    times = record_restarts(h1)
+    reappear(h1)
+    h2 = Harness(
+        tmp_path,
+        boot_id=BOOT_B,
+        clock=h1.clock,
+        docker=h1.docker,
+        state_dir=h1.state_dir,
+        sysfs=h1.sysfs,
+    )
+    h2.start()
+    h2.tick()
+    assert pending(h2) is False
+    h2.run_for(3600)
+    assert times == []
+
+
+def test_setting_0_drops_a_loaded_pending_reappearance_when_the_dongle_goes(
+    tmp_path: Path,
+) -> None:
+    h1 = started(tmp_path)
+    times = record_restarts(h1)
+    reappear(h1)
+    h2 = Harness(
+        tmp_path,
+        no_reappear(),
+        clock=h1.clock,
+        docker=h1.docker,
+        state_dir=h1.state_dir,
+        sysfs=h1.sysfs,
+    )
+    h2.start()
+    h2.tick()
+    h2.run_for(600)
+    assert times == []  # setting 0: never acted on
+    h2.sysfs.unplug()
+    h2.step()
+    assert pending(h2) is False
+    assert json.loads((h2.state_dir / "state.json").read_text())["reappearance_pending"] is False
 
 
 # --- status.json -------------------------------------------------------------

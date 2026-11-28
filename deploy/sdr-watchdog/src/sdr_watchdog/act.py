@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass
 from typing import Any
 
 from sdr_watchdog import __version__
@@ -23,6 +23,7 @@ from sdr_watchdog.policy import (
     Restart,
     State,
     budget_left,
+    cancel_restart,
     decide,
     initial_state,
     record_restart_result,
@@ -111,6 +112,7 @@ class TickResult:
                 "decoder": self.state.decoder_status,
                 "dongle": self.state.dongle_status,
                 "skip_reason": self.state.skip_reason,
+                "trigger": self.state.trigger,
                 "actions": [action_to_json(a) for a in self.actions],
             },
         }
@@ -144,20 +146,15 @@ def _never() -> bool:
 def _skip_for_stop(
     actions: list[PolicyAction], before: State, after: State
 ) -> tuple[list[PolicyAction], State]:
-    """Drop the restart a stop request overtook; keep budget and backoff as ``before``."""
+    """Drop the restart a stop request overtook; keep budget and backoff as ``before``
+    (and a reappearance restart pending)."""
     kept: list[PolicyAction] = [
         a
         for a in actions
         if not isinstance(a, Restart) and not (isinstance(a, Log) and a.event == "decoder_restart")
     ]
     kept.append(Log("decoder_restart_skipped", skip_fields(after, "stopping")))
-    state = replace(
-        after,
-        persisted=before.persisted,
-        last_action=before.last_action,
-        skip_reason="stopping",
-    )
-    return kept, state
+    return kept, cancel_restart(before, after, "stopping")
 
 
 class Watchdog:
@@ -249,14 +246,9 @@ class Watchdog:
         if self.should_stop() and self.state is not None:
             # Last check right before acting: a stop that landed after _plan (during
             # the log writes) still wins. The attempt never happened, so keep the
-            # previous budget and backoff.
+            # previous budget and backoff (and a reappearance restart pending).
             self.deps.logger.event("decoder_restart_skipped", skip_fields(state, "stopping"))
-            return replace(
-                state,
-                persisted=self.state.persisted,
-                last_action=self.state.last_action,
-                skip_reason="stopping",
-            )
+            return cancel_restart(self.state, state, "stopping")
         # Persist the attempt BEFORE acting, so a crash cannot reset the budget.
         self._save_state(state)
         # A restart may block for up to SDRWD_DOCKER_TIMEOUT_S; pet systemd's watchdog

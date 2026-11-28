@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -31,10 +32,43 @@ def test_round_trip_and_schema(tmp_path: Path) -> None:
         "failures": 1,
         "backoff_s": 30.0,
         "next_allowed_mono": 190.0,
+        "reappearance_pending": False,
     }
     loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
     assert loaded.discarded is None
     assert loaded.persisted == P
+
+
+def test_reappearance_pending_round_trips(tmp_path: Path) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(replace(P, reappearance_pending=True), BOOT_A)
+    assert json.loads((tmp_path / "state.json").read_text())["reappearance_pending"] is True
+    loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
+    assert loaded.discarded is None
+    assert loaded.persisted.reappearance_pending is True
+
+
+def test_v1_state_without_reappearance_pending_loads_as_not_pending(tmp_path: Path) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(replace(P, reappearance_pending=True), BOOT_A)
+    data = json.loads((tmp_path / "state.json").read_text())
+    del data["reappearance_pending"]  # a state file written before the key existed
+    (tmp_path / "state.json").write_text(json.dumps(data))
+    loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
+    assert loaded.discarded is None
+    assert loaded.persisted == P
+    assert loaded.persisted.reappearance_pending is False
+
+
+@pytest.mark.parametrize("value", [1, 0, "yes", None, []])
+def test_non_boolean_reappearance_pending_is_invalid(tmp_path: Path, value: object) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(P, BOOT_A)
+    data = json.loads((tmp_path / "state.json").read_text())
+    data["reappearance_pending"] = value
+    (tmp_path / "state.json").write_text(json.dumps(data))
+    loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
+    assert (loaded.persisted, loaded.discarded) == (Persisted(), "invalid")
 
 
 def test_missing_file_is_fresh_not_discarded(tmp_path: Path) -> None:

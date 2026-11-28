@@ -77,6 +77,7 @@ def persisted_to_json(persisted: Persisted, boot_id: str) -> dict[str, Any]:
         "failures": persisted.failures,
         "backoff_s": persisted.backoff_s,
         "next_allowed_mono": persisted.next_allowed_mono,
+        "reappearance_pending": persisted.reappearance_pending,
     }
 
 
@@ -105,12 +106,17 @@ def persisted_from_json(data: Any) -> tuple[str, Persisted]:
     next_allowed = _finite(data.get("next_allowed_mono"))
     if backoff < 0:
         raise ValueError("backoff_s")
+    # Optional (added after v1 shipped): a file without it is a v1 file, not pending.
+    pending = data.get("reappearance_pending", False)
+    if not isinstance(pending, bool):
+        raise ValueError("reappearance_pending")
     actions.sort(key=lambda a: a.mono)
     return boot_id, Persisted(
         actions=tuple(actions),
         failures=failures,
         backoff_s=backoff,
         next_allowed_mono=next_allowed,
+        reappearance_pending=pending,
     )
 
 
