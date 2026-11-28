@@ -5,6 +5,75 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.14.0] — 2026-11-28
+
+A dongle that drops off USB now costs seconds of decoder downtime instead of hours. On
+2026-11-27 the receiver's RTL-SDR re-enumerated after a USB flap and the decoder stayed
+dead for 18 h 41 m, because ultrafeeder's `devices:` mapping only exposes the USB nodes
+present when the container starts. FlightSite itself is unchanged — no schema change, no
+configuration change; everything new is optional, for the decoder stack beside it.
+
+### Added
+- **Ultrafeeder hot-plug configuration** (`deploy/sdr-watchdog/compose.ultrafeeder.example.yaml`,
+  docs/INSTALL.md "SDR dongle resilience"): replace the ultrafeeder `devices:` line with a
+  `/dev/bus/usb` bind mount and `device_cgroup_rules: ["c 189:* rwm"]` (upstream's own
+  recommendation), so readsb reopens a re-enumerated dongle by itself (≈ 18–26 s after it
+  settles, measured on a Pi 5). Read docs/SECURITY.md §11 first: the rule lets the
+  container open any USB device node.
+- **Host SDR watchdog** (`deploy/sdr-watchdog/`, optional, ADR-0018): a small Python 3.11+
+  systemd service (standard library only, hardened unit) whose only action is
+  `docker restart` of the decoder container:
+  - when readsb stops processing samples while the dongle is present and settled
+    (the incident's failure mode; recovered ≈ 30 s after settle on hardware);
+  - once after every settled dongle reappearance (`SDRWD_RESTART_ON_REAPPEARANCE`, default
+    on), because ultrafeeder turns an RTL-SDR **bias tee** back on only at container start —
+    without it, a power-cutting replug leaves a bias-tee-powered LNA dark while samples keep
+    flowing (found on hardware: 0 messages for 49 min; with the watchdog, reception was back
+    ≈ 29 s after a physical replug).
+  - Guarded: startup grace, settle, verify window, backoff counted from each attempt, an
+    hourly restart budget kept across watchdog restarts, never `docker start` on a stopped
+    container, skips for paused/restarting/missing containers, every decision line names
+    the stats error, and the installer refuses a stats URL it cannot read (`--force` to
+    override). Feeders are only observed — they reconnect by themselves.
+  - Install from a tagged checkout: `sudo deploy/sdr-watchdog/install.sh` (README there).
+    Its version follows FlightSite's.
+- `host-tools` CI workflow (ruff, mypy --strict, pytest on Python 3.11 and 3.13, shellcheck)
+  and a Dependabot entry for the watchdog.
+
+### Security
+- `certifi` 2026.7.22 → 2026.11.20 in the backend lockfile for GHSA-6q48-6c7w-9gw2 /
+  PYSEC-2026-4320 (bundled emSign root CAs; CRITICAL in the image scan) — shipped in the
+  backend image.
+- Frontend lockfile `npm audit fix` for high advisories in development and test tooling
+  (vitest GHSA-qxg6-89mg-rqv8 and GHSA-xp26-3454-mjgp, undici, minimatch, launch-editor);
+  none of it is shipped to the browser. Three moderate advisories remain below the gate.
+
+### Documentation
+- ADR-0018 (host-side SDR watchdog) and a SPEC §11 amendment: FlightSite still does not
+  decode or manage the decoder; the repository may ship optional, separately installed
+  helpers for it. SECURITY §11, RISKS R-13, INSTALL, and the design note
+  `docs/design/103-sdr-watchdog.md` with the hardware results.
+
+### Upgrade notes
+- FlightSite: no migration and no configuration change —
+  `docker compose pull && docker compose up -d`.
+- The hot-plug compose change and the watchdog are opt-in and apply to the **decoder
+  stack**, not to FlightSite's compose file. Apply the compose change with
+  `docker compose up -d ultrafeeder` (a recreate; `restart` is not enough). If your
+  ultrafeeder uses `READSB_ENABLE_BIASTEE`, install the watchdog too — the compose change
+  alone cannot re-enable the bias tee after a power-cutting replug.
+- If ultrafeeder's web UI is not on host port 8080, set `SDRWD_STATS_URL` in
+  `/etc/flightsite/sdr-watchdog.env` before installing.
+
+### Known issues
+- Watchdog follow-ups: #294 (arming gate against a misconfigured stats URL), #296 (a
+  killed `docker restart` client), #295 (CPU of per-tick `docker inspect`, ≈ 1.5 % of a Pi 5
+  core), #297, #298, #299, #292; FlightSite does not yet mark piaware/OpenSky "not sending"
+  while the decoder is down (#290) or show the watchdog status (#291); out-of-browser
+  `decoder_down` notification is an open decision (#293).
+- Carried over: #305 (backend CI duration), #272, #267, #260, #255, #244, #241, #153
+  (deferred), #209–#212.
+
 ## [0.13.1] — 2026-10-06
 
 A patch for the Feeders page: ADS-B Exchange and AeroDataBox could be shown offline for
