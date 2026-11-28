@@ -66,7 +66,7 @@ refinement, not in this slice.
 ### Layer 2 — the watchdog (backstop)
 Python **3.11+ stdlib only** (Debian 12 system python; CI also runs 3.13 for trixie),
 package `sdr_watchdog`, run as `python3 -s -m sdr_watchdog` by
-`flightsite-sdr-watchdog.service` (root; `Type=notify`, `WatchdogSec=60`). A pure policy
+`flightsite-sdr-watchdog.service` (root; `Type=notify`, `WatchdogSec=90`, pinged before a restart too). A pure policy
 function `decide(obs, state, cfg, now_mono) -> (actions, state')` with thin adapters
 (sysfs, HTTP, docker CLI, clock, state store) injected, so all policy is tested with fakes.
 
@@ -82,8 +82,12 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      `dongle_seen_mono`. Matching is by VID/PID/serial, **never by port path**.
      More than one match with no serial configured → `dongle_ambiguous`; no action.
    - *Decoder liveness*: `GET $SDRWD_STATS_URL` (readsb `stats.json`, rewritten ~10 s).
-     An observation **advances** when both `now` and `total.local.samples_processed`
-     are greater than at the previous *distinct* document. The decoder is **live**
+     An observation **advances** when, against the previous *distinct* document,
+     `now` grew and `total.local.samples_processed` is non-zero and changed — grew,
+     or was reset by a readsb restart that is already processing again (amended
+     after the fermi hardware test, §6: readsb's own loop reopened the dongle and
+     its first document carried fresh counters, 70.1M → 24.7M; the v2 rule "both
+     grew" would have restarted a decoder that had just recovered). The decoder is **live**
      while the last advance is within `SDRWD_LIVENESS_WINDOW_S` (≥ 25, default 30).
      Traffic-independent: quiet airspace keeps samples advancing. HTTP error,
      timeout, malformed JSON, missing keys = no advance. A network-only (no local SDR)
@@ -97,7 +101,8 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    - decoder container exists and `State.Running` is true (never starts a stopped one);
    - decoder not live (no advance for `LIVENESS_WINDOW_S`);
    - dongle present, unambiguous, and `now - dongle_seen_mono ≥ SETTLE_S + DECODER_GRACE_S`
-     (8 + 20 s: the burst is over and readsb's own 15 s loop had its chance);
+     (8 + 40 s: the burst is over and readsb's own 15 s loop plus its first ~10 s
+     stats write had their chance — measured 26 s from settle on fermi, §6);
    - `now - max(watchdog_start_mono, container_started_mono) ≥ STARTUP_GRACE_S` (120 s);
    - backoff elapsed and hourly budget not exhausted.
 
@@ -140,10 +145,10 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
 | `SDRWD_USB_VID` | `0bda` | `^[0-9a-f]{4}$` (lower-cased on read) |
 | `SDRWD_USB_PID` | `2838` | `^[0-9a-f]{4}$` |
 | `SDRWD_USB_SERIAL` | *(empty)* | ≤ 64 printable chars; empty = match any |
-| `SDRWD_TICK_S` | `5` | s, 1–60 |
+| `SDRWD_TICK_S` | `5` | s, 1–30 |
 | `SDRWD_LIVENESS_WINDOW_S` | `30` | s, 25–600 |
 | `SDRWD_SETTLE_S` | `8` | s, 0–120 |
-| `SDRWD_DECODER_GRACE_S` | `20` | s, 0–600 |
+| `SDRWD_DECODER_GRACE_S` | `40` | s, 0–600 (was 20 in plan v2; raised after §6) |
 | `SDRWD_STARTUP_GRACE_S` | `120` | s, 0–3600 |
 | `SDRWD_RESTART_VERIFY_S` | `60` | s, 10–600 |
 | `SDRWD_BACKOFF_INITIAL_S` | `30` | s, 1–3600 |
@@ -155,7 +160,7 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
 | `SDRWD_SYSFS_ROOT` | `/sys` | absolute path (tests) |
 | `SDRWD_DOCKER` | `/usr/bin/docker` | absolute path |
 | `SDRWD_HTTP_TIMEOUT_S` | `3` | s, 1–30 |
-| `SDRWD_DOCKER_TIMEOUT_S` | `60` | s, 5–300 (restart call; inspect uses 10) |
+| `SDRWD_DOCKER_TIMEOUT_S` | `60` | s, 5–80 (restart call; inspect uses 10; under `WatchdogSec=90`) |
 
 Unknown `SDRWD_*` variables are a config error (catches typos).
 

@@ -14,9 +14,11 @@
 #                             The persisted state.json keeps the restart budget
 #                             across watchdog restarts, so looping cannot reset it.
 #   Type=notify / WatchdogSec The process sends READY=1 once and WATCHDOG=1 after
-#                             every completed tick (default 5 s). A tick wedged for
-#                             60 s (hung docker or HTTP call past its timeout) gets
-#                             the process killed and restarted.
+#                             every completed tick (default 5 s), and again just
+#                             before a docker restart (which may block for up to
+#                             SDRWD_DOCKER_TIMEOUT_S, default 60 s). 90 s covers that
+#                             plus a tick; a process wedged past it (hung call
+#                             beyond its timeout) is killed and restarted.
 #   NotifyAccess=main         Only the python process may notify; the docker CLI
 #                             children it spawns cannot.
 #   PYTHONPATH                The package lives in /opt/flightsite-sdr-watchdog and
@@ -57,7 +59,7 @@ StartLimitIntervalSec=0
 [Service]
 Type=notify
 NotifyAccess=main
-WatchdogSec=60
+WatchdogSec=90
 EnvironmentFile=/etc/flightsite/sdr-watchdog.env
 Environment=PYTHONPATH=/opt/flightsite-sdr-watchdog
 Environment=PYTHONDONTWRITEBYTECODE=1

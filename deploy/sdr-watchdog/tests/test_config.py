@@ -18,7 +18,7 @@ def test_defaults_match_the_design_table() -> None:
         "SDRWD_TICK_S": "5",
         "SDRWD_LIVENESS_WINDOW_S": "30",
         "SDRWD_SETTLE_S": "8",
-        "SDRWD_DECODER_GRACE_S": "20",
+        "SDRWD_DECODER_GRACE_S": "40",
         "SDRWD_STARTUP_GRACE_S": "120",
         "SDRWD_RESTART_VERIFY_S": "60",
         "SDRWD_BACKOFF_INITIAL_S": "30",
@@ -92,7 +92,7 @@ def test_unknown_key_is_an_error() -> None:
         ("SDRWD_USB_SERIAL", "x" * 65),
         ("SDRWD_USB_SERIAL", "ab\ncd"),
         ("SDRWD_TICK_S", "0"),
-        ("SDRWD_TICK_S", "61"),
+        ("SDRWD_TICK_S", "31"),
         ("SDRWD_TICK_S", "5.5"),
         ("SDRWD_TICK_S", "-1"),
         ("SDRWD_TICK_S", "five"),
@@ -116,7 +116,7 @@ def test_unknown_key_is_an_error() -> None:
         ("SDRWD_DOCKER", "docker"),
         ("SDRWD_HTTP_TIMEOUT_S", "31"),
         ("SDRWD_DOCKER_TIMEOUT_S", "4"),
-        ("SDRWD_DOCKER_TIMEOUT_S", "301"),
+        ("SDRWD_DOCKER_TIMEOUT_S", "81"),
     ],
 )
 def test_invalid_values_are_errors(key: str, value: str) -> None:
@@ -135,7 +135,7 @@ def test_all_problems_are_reported_together() -> None:
 def test_range_boundaries_are_inclusive() -> None:
     cfg = load_config(
         {
-            "SDRWD_TICK_S": "60",
+            "SDRWD_TICK_S": "30",
             "SDRWD_LIVENESS_WINDOW_S": "25",
             "SDRWD_SETTLE_S": "0",
             "SDRWD_RESTART_VERIFY_S": "10",
@@ -145,4 +145,4 @@ def test_range_boundaries_are_inclusive() -> None:
             "SDRWD_DOCKER_TIMEOUT_S": "5",
         }
     )
-    assert (cfg.tick_s, cfg.liveness_window_s, cfg.settle_s) == (60, 25, 0)
+    assert (cfg.tick_s, cfg.liveness_window_s, cfg.settle_s) == (30, 25, 0)

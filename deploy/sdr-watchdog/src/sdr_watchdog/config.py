@@ -41,7 +41,7 @@ class Config:
     tick_s: int = 5
     liveness_window_s: int = 30
     settle_s: int = 8
-    decoder_grace_s: int = 20
+    decoder_grace_s: int = 40
     startup_grace_s: int = 120
     restart_verify_s: int = 60
     backoff_initial_s: int = 30
@@ -145,7 +145,7 @@ _PARSERS: dict[str, Callable[[str], Any]] = {
     "usb_vid": _hex4,
     "usb_pid": _hex4,
     "usb_serial": _serial,
-    "tick_s": _int_range(1, 60),
+    "tick_s": _int_range(1, 30),
     "liveness_window_s": _int_range(25, 600),
     "settle_s": _int_range(0, 120),
     "decoder_grace_s": _int_range(0, 600),
@@ -160,7 +160,7 @@ _PARSERS: dict[str, Callable[[str], Any]] = {
     "sysfs_root": _abs_path,
     "docker": _abs_path,
     "http_timeout_s": _int_range(1, 30),
-    "docker_timeout_s": _int_range(5, 300),
+    "docker_timeout_s": _int_range(5, 80),
 }
 
 # Variables where an empty value is meaningful (not "invalid").

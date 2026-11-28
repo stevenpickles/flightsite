@@ -124,13 +124,19 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
     last_advance = s.last_advance_mono
     doc = stats.doc
     if doc is not None and (doc.now, doc.samples_processed) != (prev_now, prev_samples):
-        # A new distinct document. It advances only if both counters grew; either
-        # way it becomes the reference (a restarted decoder resets its counters).
+        # A new distinct document advances when its clock moved on and the decoder
+        # processed samples: the counter either grew, or was reset by a readsb
+        # restart that is already processing again. The reset case matters: readsb's
+        # own retry loop reopens a re-enumerated dongle (layer 0) and its first
+        # document carries fresh, smaller counters (fermi hardware test,
+        # 2026-11-28: 70.1M -> 24.7M). Treating that as "not an advance" would
+        # restart a decoder that had just recovered by itself.
         if (
             prev_now is not None
             and prev_samples is not None
             and doc.now > prev_now
-            and doc.samples_processed > prev_samples
+            and doc.samples_processed > 0
+            and doc.samples_processed != prev_samples
         ):
             last_advance = now
         prev_now, prev_samples = doc.now, doc.samples_processed

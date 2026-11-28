@@ -173,6 +173,9 @@ class Watchdog:
             return state  # belt and braces: the policy emits no Restart in dry-run
         # Persist the attempt BEFORE acting, so a crash cannot reset the budget.
         self._save_state(state)
+        # A restart may block for up to SDRWD_DOCKER_TIMEOUT_S; pet systemd's watchdog
+        # first so a slow but healthy restart cannot get this process killed.
+        self.deps.notify("WATCHDOG=1")
         outcome = restart_container(
             self.deps.run, self.cfg.docker, action.target, float(self.cfg.docker_timeout_s)
         )

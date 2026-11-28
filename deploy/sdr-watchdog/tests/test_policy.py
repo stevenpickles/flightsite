@@ -166,6 +166,64 @@ def test_reappearance_restarts_once_after_settle_and_grace(tmp_path: Path) -> No
     ]
 
 
+def test_layer0_self_recovery_with_reset_counters_is_not_restarted(tmp_path: Path) -> None:
+    """The fermi hardware timeline (2026-11-28, port disable with layer 0 applied).
+
+    The dongle vanishes, stats.json 404s while readsb's loop waits, the dongle
+    re-enumerates 2 s after re-enable, readsb reopens it by itself ~13 s later and
+    its first document carries reset (smaller) counters ~28 s after re-enable. The
+    watchdog must read that as live and leave the container alone.
+    """
+    h = started(tmp_path)
+    restarts = record_restarts(h)
+    h.sysfs.unplug()
+    h.stats.alive = False
+    h.stats.mode = "404"
+    h.run_for(10)  # 3 s disabled + the last stats write up to 10 s before the drop
+    h.sysfs.plug(devnum=28)
+    h.run_for(25)  # readsb reopened ~13 s in; first document lands ~28 s after re-enable
+    assert decoder(h) == "dead"
+    h.stats.reset_counters()
+    h.stats.alive = True
+    h.stats.mode = "ok"
+    h.step()
+    # The first document of the restarted readsb (smaller counters) is itself the
+    # evidence: live at once, not one stats period later.
+    assert decoder(h) == "live"
+    h.run_for(600)
+    assert restarts == []
+    assert decoder(h) == "live"
+
+
+def test_reset_counters_count_as_live_even_with_a_tight_grace(tmp_path: Path) -> None:
+    """With grace shorter than readsb's retry + first write, a reset still means live."""
+    cfg = replace(CFG, settle_s=0, decoder_grace_s=0, liveness_window_s=25)
+    h = started(tmp_path, cfg)
+    restarts = record_restarts(h)
+    h.stats.alive = False
+    h.stats.mode = "404"
+    h.run_for(cfg.liveness_window_s + 2 * cfg.tick_s)
+    assert decoder(h) == "dead"
+    # readsb came back by itself in the tick the restart gate would open.
+    h.stats.reset_counters()
+    h.stats.alive = True
+    h.stats.mode = "ok"
+    h.step()
+    assert decoder(h) == "live"
+    before = len(restarts)
+    h.run_for(300)
+    assert len(restarts) == before
+
+
+def test_counter_reset_with_zero_samples_is_not_an_advance(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    h.stats.reset_counters()
+    h.stats.alive = False
+    h.stats._samples = 0  # a document from a readsb that has processed nothing
+    h.run_for(CFG.liveness_window_s + 3 * CFG.tick_s)
+    assert decoder(h) == "dead"
+
+
 def test_devnum_change_between_ticks_is_a_reappearance(tmp_path: Path) -> None:
     h = started(tmp_path)
     h.sysfs.plug(devnum=27)  # re-enumerated entirely between two ticks

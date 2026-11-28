@@ -143,7 +143,7 @@ Every 5 s it observes the dongle (sysfs), the decoder's liveness (readsb
 `stats.json`: `now` and `total.local.samples_processed` both advancing — quiet
 airspace is not a dead decoder) and the containers (`docker inspect`). It runs
 `docker restart` on the decoder only when the decoder container is running, has
-been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 20 s
+been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 40 s
 grace for readsb's own retry loop), the watchdog and container are past a 120 s
 startup grace, and backoff (30 s doubling to 30 min) and the hourly budget (6)
 allow it. Budget and backoff survive watchdog restarts within a boot.
