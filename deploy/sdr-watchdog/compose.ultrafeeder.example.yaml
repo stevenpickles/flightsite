@@ -47,6 +47,15 @@
 # Residual case (why the watchdog still exists as a backstop): if the whole USB
 # controller is torn down and rebound, the host's /dev/bus/usb tree is replaced
 # and this bind mount can go stale. The watchdog restarts the decoder then.
+#
+# Bias tee / LNA warning: ultrafeeder switches the RTL-SDR bias tee on
+# (READSB_ENABLE_BIASTEE=true, powering an LNA over the coax) only in an init
+# script when the container starts. A replug that cuts the dongle's power switches
+# it off, and with this hot-plug configuration the container is NOT restarted:
+# readsb processes samples again but the LNA stays unpowered and almost nothing is
+# decoded. With the bias tee enabled, layer 0 alone is not enough — install the
+# watchdog (deploy/sdr-watchdog/README.md), which restarts the container once after
+# each dongle reappearance by default, or restart ultrafeeder after every replug.
 
 services:
   ultrafeeder:

@@ -9,7 +9,8 @@ containers:
   ([`compose.ultrafeeder.example.yaml`](compose.ultrafeeder.example.yaml)).
 - **The watchdog — the backstop:** a small host service that restarts the
   decoder container when it has stopped processing samples while the dongle is
-  present and settled.
+  present and settled, and (by default) once after the dongle reappears, so the
+  container's start-up init — the bias tee that powers an LNA — runs again.
 
 Decision record: [ADR-0018](../../docs/adr/0018-host-sdr-watchdog.md).
 Design and the incident that prompted it:
@@ -47,7 +48,7 @@ The usual suspects, roughly in order:
 | Layer | What | Effect |
 |---|---|---|
 | 0 | Bind-mount `/dev/bus/usb` + `device_cgroup_rules: ["c 189:* rwm"]` instead of `devices:` | readsb reopens a re-enumerated dongle on its own, seconds after it settles |
-| watchdog | Host systemd service, restarts the decoder container when it is dead | Recovers the cases layer 0 cannot (layer 0 not applied, or a stale bind after a USB controller rebind), within about 90 s |
+| watchdog | Host systemd service, restarts the decoder container when it is dead, and once after each dongle reappearance | Recovers the cases layer 0 cannot (layer 0 not applied, a stale bind after a USB controller rebind, a bias tee switched off by a replug), within about 90 s |
 
 Why layer 0 matters: with `devices: - /dev/bus/usb:/dev/bus/usb`, Docker copies
 only the device nodes that exist when the container starts. A re-enumerated
@@ -56,6 +57,17 @@ forever. The snippet's comments explain the change, how to apply it
 (`docker compose up -d ultrafeeder` — a recreate, not a restart), its security
 implication (the container can open any present or future USB device) and how
 to verify it.
+
+**Bias tee / LNA: layer 0 alone is not enough.** ultrafeeder switches the
+RTL-SDR bias tee on (`READSB_ENABLE_BIASTEE=true`, which powers an LNA such as a
+SAWbird+ over the coax) only in an init script that runs when the container
+starts. A replug that cuts the dongle's power switches the bias tee off again.
+With layer 0, readsb reopens the dongle by itself — no container restart, so the
+init never runs: readsb processes samples (it looks healthy) but the LNA is
+unpowered and almost nothing is decoded. On fermi (2026-11-28) that was 0
+messages for 49 min until a manual `docker compose restart ultrafeeder`. The
+watchdog therefore restarts the decoder once after every reappearance by default
+(see *After a reappearance* below).
 
 A udev-rule "kick" layer was considered and cut: it would save at most one 5 s
 tick while the settle and grace waits dominate, and a flap burst trips its start
@@ -121,8 +133,8 @@ action:
 | `start`, `config`, `stop` | lifecycle; `config` shows the effective settings |
 | `dongle_present`, `dongle_reappeared`, `dongle_absent`, `dongle_ambiguous` | what sysfs shows (by vendor/product/serial, never by port) |
 | `decoder_live`, `decoder_dead` | readsb `stats.json` advancing or not (`now` grew and `samples_processed` is non-zero and changed); `decoder_dead` has `since_s` and `stats_error` |
-| `decoder_restart` | the watchdog restarted the decoder (reason, attempt, backoff, dry_run, stats_error) |
-| `decoder_restart_skipped` | it is dead but no restart now (`stats_error=` too); `reason=` one of `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
+| `decoder_restart` | the watchdog restarted the decoder: `reason=not_live` (it was dead) or `reason=reappeared` (after a dongle reappearance); also attempt, backoff, dry_run, stats_error |
+| `decoder_restart_skipped` | a restart is due but not now; `trigger=` the restart that was due (`not_live` or `reappeared`), `stats_error=` too; `reason=` one of `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
 | `restart_failed` | `docker restart` failed (exit code, stderr excerpt) |
 | `budget_exhausted` | hourly restart budget used up; observing only |
 | `docker_unreachable` | Docker did not answer for the decoder; no action this tick |
@@ -173,6 +185,27 @@ grace: successive attempts on a decoder that stays dead are the grace plus the
 restart's own duration apart, ≥ ~145 s (observed: 120, 270, 420 … s after the
 watchdog started), not "verify 60 s + backoff 30 s"; once the doubling backoff
 grows past that, it dominates.
+
+### After a reappearance
+
+With `SDRWD_RESTART_ON_REAPPEARANCE=1` (the default), a dongle **reappearance**
+— it was absent and is back, or it re-enumerated with a new device number or
+on another port; not the first sighting when the watchdog starts — makes the
+watchdog restart the decoder container **once**, as soon as the dongle has
+stayed present and unambiguous for `SDRWD_SETTLE_S` (8 s), even if the decoder
+reads live: the journal shows `decoder_restart reason=reappeared`. That re-runs
+everything ultrafeeder does at start, the bias tee included. A flap burst still
+costs one restart. All the other rules hold: it never starts a stopped container
+or unpauses one, waits out the startup grace, the verify window and backoff, and
+counts against the same hourly budget. While one of them blocks it, it logs
+`decoder_restart_skipped reason=… trigger=reappeared` once and keeps the restart
+pending (across watchdog restarts too) until it can run; a stopped container is
+restarted once it is running again and past its startup grace. Its own restart
+does not re-enumerate the dongle, so it cannot loop.
+
+**When to set it to 0:** you have no bias tee/LNA (`READSB_ENABLE_BIASTEE` unset)
+and prefer pure layer-0 self-recovery — no restart while readsb keeps processing
+samples after a replug. A dead decoder is still restarted as described above.
 
 ## What it never does
 

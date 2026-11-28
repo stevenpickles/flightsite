@@ -2,7 +2,8 @@
 
 **Status:** Accepted (2026-11-28; owner decision recorded in the SPEC §11 amendment of
 the same date, implemented in slice 103, issue
-[#289](https://github.com/stevenpickles/flightsite/issues/289).)
+[#289](https://github.com/stevenpickles/flightsite/issues/289); amended the same day
+with the restart after a dongle reappearance, decision 5, after the bias-tee finding.)
 
 ## Context
 
@@ -33,7 +34,7 @@ containers any power over the host. The full analysis, budgets and hardware test
 
 | Option | Verdict |
 |---|---|
-| **Layer 0:** bind-mount `/dev/bus/usb` with `device_cgroup_rules: ["c 189:* rwm"]` instead of `devices:` | **Chosen, documented** — upstream's own recommendation; readsb reopens the new node by itself |
+| **Layer 0:** bind-mount `/dev/bus/usb` with `device_cgroup_rules: ["c 189:* rwm"]` instead of `devices:` | **Chosen, documented** — upstream's own recommendation; readsb reopens the new node by itself (but the container's start-up init, e.g. the bias tee, does not re-run) |
 | **Layer 1:** a udev rule that "kicks" a oneshot unit on re-enumeration | Rejected: saves at most one 5 s tick while settle and grace dominate; a 9-event flap burst trips the oneshot's start limit; `power/control` is already `on` |
 | **Layer 2:** a host watchdog that restarts the decoder container when it stops processing samples | **Chosen, optional** — the backstop for a missing or stale layer 0 |
 | USB escalations (dongle `authorized` toggle, port `disable` cycle, root-hub rescan) | Rejected for this slice: no evidence a container restart is ever insufficient, and they act on the host's USB tree; an opt-in follow-up if that evidence appears (issue [#292](https://github.com/stevenpickles/flightsite/issues/292)) |
@@ -80,9 +81,21 @@ containers any power over the host. The full analysis, budgets and hardware test
    uses the monotonic clock. Backoff and budget are persisted to
    `/run/flightsite-sdr-watchdog/state.json` **before** acting, tagged with the kernel
    `boot_id`, so a crash-looping watchdog cannot reset them.
-5. **Feeders are observed, never acted on.** Feeder containers
+5. **After a dongle reappearance it restarts once, by default** (owner decision
+   2026-11-28). ultrafeeder enables the RTL-SDR bias tee, which powers an LNA over
+   the coax, only in a container-start init script; a power-losing replug resets it
+   and layer 0 lets readsb reopen the dongle without that init re-running, so samples
+   advance with the LNA unpowered (fermi: 0 messages for 49 min). With
+   `SDRWD_RESTART_ON_REAPPEARANCE=1` (default), a reappearance (absent→present or a
+   changed sysfs path/bus/device number; never the first sighting at start) that
+   stays present and unambiguous for `SDRWD_SETTLE_S` restarts the decoder once
+   (`reason=reappeared`), whether or not it reads live. Every gate of decision 4
+   except liveness and the decoder grace applies, with the same budget and backoff;
+   a blocked restart stays pending (persisted in `state.json`) until the gate opens.
+   `0` keeps pure layer-0 self-recovery.
+6. **Feeders are observed, never acted on.** Feeder containers
    (`SDRWD_FEEDER_CONTAINERS`) are inspected and their health transitions logged.
-6. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
+7. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
    image changes; FlightSite does not read the watchdog's state (a Health card for it is
    issue [#291](https://github.com/stevenpickles/flightsite/issues/291)).
 
@@ -94,6 +107,14 @@ containers any power over the host. The full analysis, budgets and hardware test
   knowingly when applying the snippet; `docs/SECURITY.md` §11 says so. A residual case
   remains: if the USB controller itself is torn down and rebound, the bind mount can go
   stale — the watchdog's restart covers it.
+- **Layer 0 alone does not re-run the container's init.** Bias-tee setups
+  (`READSB_ENABLE_BIASTEE`) lose their LNA after a power-losing replug: samples
+  advance, so liveness looks fine, but almost nothing is decoded. The watchdog
+  therefore restarts the decoder after a reappearance by default, at the cost of one
+  container restart (≈ 20 s of decoding) per settled reappearance, inside the same
+  hourly budget. A layer-0-only install with a bias tee needs a manual restart after
+  every such replug; INSTALL.md and the compose snippet say so. Setups without a
+  bias tee can set `SDRWD_RESTART_ON_REAPPEARANCE=0`.
 - **The watchdog holds root-equivalent power.** It runs as root and talks to the Docker
   socket, which on most hosts is equivalent to root (ADR-0017). It uses that power for
   two commands only — `docker inspect` and `docker restart` on names from its own

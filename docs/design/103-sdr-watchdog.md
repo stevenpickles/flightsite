@@ -1,8 +1,8 @@
 # Slice 103 — SDR dongle disconnect/reconnect hardening (host watchdog)
 
 Status: **implemented design** — plan v2 + Fable review (APPROVE WITH CHANGES, 14
-required changes), amended after the §6.1 hardware results, the two code reviews and
-the adversarial review, 2026-11-28. This document is design rationale and is **not canonical**: slice scope
+required changes), amended after the §6.1 hardware results, the two code reviews, the
+adversarial review and the bias-tee finding (§3 "Reappearance restart"), 2026-11-28. This document is design rationale and is **not canonical**: slice scope
 and status live in `planning/roadmap.yaml` (SPEC §92), the decision in ADR-0018.
 
 ## 1. Incident (fermi.local, 2026-11-27/28)
@@ -101,7 +101,9 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      decoder → `docker_unreachable`, no action this tick; a feeder that cannot be
      inspected is health `unknown` and does not affect the decoder decision.
 
-2. **Decide** — `decoder_restart` only when **all** hold:
+2. **Decide** — a restart has one of two triggers, its `reason`: `not_live` (the
+   dead-decoder rule below) and `reappeared` ("Reappearance restart" at the end of
+   this step). `not_live` is due only when **all** hold:
    - decoder container exists and `State.Running` is true (never starts a stopped one);
    - decoder not live (no advance for `LIVENESS_WINDOW_S`);
    - dongle present, unambiguous, and `now - dongle_seen_mono ≥ SETTLE_S + DECODER_GRACE_S`
@@ -110,7 +112,8 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    - `now - max(watchdog_start_mono, container_started_mono) ≥ STARTUP_GRACE_S` (120 s);
    - backoff elapsed and hourly budget not exhausted.
 
-   Otherwise log *why not* once per state change (`decoder_restart_skipped reason=…`).
+   Otherwise log *why not* once per change of reason or trigger
+   (`decoder_restart_skipped reason=… trigger=not_live|reappeared`).
    Dongle absent → nothing to restart; one `dongle_absent` line, keep observing.
    After a restart, `RESTART_VERIFY_S` (60 s) must pass before the next attempt is even
    considered; repeated failures double backoff `BACKOFF_INITIAL_S` (30 s) → cap
@@ -127,6 +130,42 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    **Feeders: observe and log health transitions only; never restarted** (their
    healthchecks are 600 s / 2 h start periods — acting on them would have needlessly
    restarted feeders that recovered in 20 s).
+
+   **Reappearance restart** (`SDRWD_RESTART_ON_REAPPEARANCE`, default `1`; owner
+   decision 2026-11-28 after a hardware finding on fermi). ultrafeeder enables the
+   RTL-SDR bias tee — which powers an LNA such as a SAWbird+ over the coax — only in
+   a container-start init script (`/etc/s6-overlay/scripts/09-rtlsdr-biastee-init` →
+   `rtl_biast -b 1`); readsb itself never touches it. A physical unplug, or any re-enumeration that loses power, resets the bias tee to
+   off. With layer 0, readsb reopens the re-enumerated dongle *without* a container
+   restart, so the init never re-runs: samples keep advancing (the watchdog reads
+   live) but there is no signal — fermi decoded 0 messages for 49 min (RSSI −40 dB,
+   the noise floor) until a manual `docker compose restart ultrafeeder`. (A port
+   `disable` does not cut VBUS on the Pi 5, which is why cases (a)–(c) in §6.1 did
+   not show it.) Therefore:
+   - A **reappearance** — absent→present, or a changed (sysfs, busnum, devnum); never
+     the first sighting at watchdog start — sets a **pending** flag (persisted in
+     `state.json`, §4.4). A further reappearance while pending re-arms the settle
+     and stays one restart.
+   - Once the dongle has stayed present and unambiguous for `SETTLE_S` (8 s; no
+     decoder grace — this is not about readsb's retry loop), the decoder is
+     restarted **once** for it (`decoder_restart reason=reappeared`), whatever its
+     liveness.
+   - Every other gate applies unchanged: container running (never started), not
+     paused or restarting, Docker reachable, startup grace, verify window, backoff,
+     budget, no stop request. While one blocks, the skip is logged with
+     `trigger=reappeared` and the flag stays pending until the gate opens (a
+     stopped or missing container: until it is running again, then its startup
+     grace).
+   - The flag clears when the restart is issued (in dry-run: simulated), or — with
+     the setting `0` — when the dongle goes absent; with `0` it is never set.
+   - It shares `actions`, `failures` and backoff with `not_live`: an attempt not
+     followed by `BACKOFF_RESET_LIVE_S` of continuous liveness counts as failed.
+     When both triggers are due in one tick there is one restart, `reason=reappeared`.
+   - The watchdog's own `docker restart` does not re-enumerate the USB device (same
+     devnum), so it can never trigger another.
+
+   With `0` the behaviour is pure layer-0 self-recovery, as before: for setups
+   without a bias tee/LNA that prefer no restart while samples advance.
 
 3. **Act / persist / report**
    - `docker restart -t 20 <decoder>` via argv, subprocess timeout 60 s. Every
@@ -175,6 +214,7 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
 | `SDRWD_BACKOFF_MAX_S` | `1800` | s, ≥ initial, ≤ 86400 |
 | `SDRWD_BACKOFF_RESET_LIVE_S` | `600` | s, 60–86400 |
 | `SDRWD_BUDGET_PER_HOUR` | `6` | count, 1–60 |
+| `SDRWD_RESTART_ON_REAPPEARANCE` | `1` | `0`/`1` — restart the decoder once after each settled dongle reappearance, so the container's init (bias tee) re-runs (§3) |
 | `SDRWD_DRY_RUN` | `0` | `0`/`1` — decide and log, never act |
 | `SDRWD_STATE_DIR` | `/run/flightsite-sdr-watchdog` | absolute path |
 | `SDRWD_SYSFS_ROOT` | `/sys` | absolute path (tests) |
@@ -193,8 +233,10 @@ exist in it), exit. Exit codes: `0` ok, `2` config error, `1` unexpected runtime
 ### 4.3 Journal events (logfmt: `event=<name> key=value …`)
 `start` · `config` · `stop` · `dongle_present` (sysfs, bus, dev) · `dongle_reappeared`
 (old, new) · `dongle_absent` · `dongle_ambiguous` (count) · `decoder_live` ·
-`decoder_dead` (since_s, stats_error) · `decoder_restart` (reason, attempt, backoff_s,
-dry_run, stats_error) · `decoder_restart_skipped` (stats_error, reason ∈ `not_running|paused|restarting|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable|stopping`) ·
+`decoder_dead` (since_s, stats_error) · `decoder_restart` (reason ∈
+`not_live|reappeared`, attempt, backoff_s, dry_run, stats_error) ·
+`decoder_restart_skipped` (trigger ∈ `not_live|reappeared` — the restart that was due,
+stats_error, reason ∈ `not_running|paused|restarting|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable|stopping`) ·
 `restart_failed` (rc, stderr excerpt ≤ 200 chars) · `budget_exhausted` (until_s) ·
 `docker_unreachable` · `feeder_health` (name, old, new; new = `unknown` when that
 feeder's inspect failed) · `state_discarded` (reason ∈ `boot_id_mismatch|invalid|unreadable`) ·
@@ -207,7 +249,11 @@ points at a wrong `SDRWD_STATS_URL`; `install.sh` probes it once with `--once`
 before enabling and aborts unless `--force`.
 
 ### 4.4 Files
-`state.json`: `{"version":1,"boot_id":str,"actions":[{"mono":float,"target":str,"reason":str}],"failures":int,"backoff_s":float,"next_allowed_mono":float}`.
+`state.json`: `{"version":1,"boot_id":str,"actions":[{"mono":float,"target":str,"reason":str}],"failures":int,"backoff_s":float,"next_allowed_mono":float,"reappearance_pending":bool}`.
+`reappearance_pending` (§3 "Reappearance restart") was added without a version bump:
+it is optional, a v1 file without it loads as not pending, and a non-boolean value
+makes the file `invalid` (discarded). An action's `reason` is `not_live` or
+`reappeared`.
 On load (same boot), an action `mono` later than now is clamped to now (it still
 counts against the budget) and `next_allowed_mono` is clamped to now +
 `RESTART_VERIFY_S` + `BACKOFF_MAX_S`. `state.json` is mode 0600, `status.json` 0644.

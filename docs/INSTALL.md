@@ -405,9 +405,17 @@ docker compose config --quiet && docker compose up -d ultrafeeder
 docker exec ultrafeeder ls /dev/bus/usb/*    # matches `ls /dev/bus/usb/*` on the host
 ```
 
+**With the bias tee (`READSB_ENABLE_BIASTEE`), step 1 alone is not enough.**
+ultrafeeder switches the bias tee — the power for an LNA on the coax — on only when the
+container starts. A replug that cuts the dongle's power switches it off, and with
+hot-plug readsb reopens the dongle without a container restart: it processes samples
+but decodes almost nothing until someone restarts ultrafeeder. Install the watchdog
+(step 2): by default it restarts the decoder once after every dongle reappearance.
+
 **2. Optionally install the watchdog.** A small root systemd service on the host that
 restarts the decoder container if it stops processing samples while the dongle is
-present — the backstop for the cases step 1 cannot cover. It needs `/usr/bin/python3`
+present, and once after the dongle reappears — the backstop for the cases step 1
+cannot cover. It needs `/usr/bin/python3`
 3.11+ (Debian 12 / Raspberry Pi OS bookworm or newer) and installs nothing from PyPI.
 Install it from a **tagged checkout** of the release you run:
 

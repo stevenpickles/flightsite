@@ -144,12 +144,18 @@ documented ultrafeeder hot-plug configuration (bind-mounted `/dev/bus/usb` plus
 `device_cgroup_rules: ["c 189:* rwm"]`), so readsb reopens a re-enumerated dongle by
 itself; an optional host watchdog (`deploy/sdr-watchdog/`) that restarts the decoder
 container when it has stopped processing samples while the dongle is present and
-settled, bounded by backoff and an hourly budget; and the watchdog README's hardware
+settled, and by default once after every settled dongle reappearance (so the
+container's start-up init, the bias tee, runs again), bounded by backoff and an hourly
+budget; and the watchdog README's hardware
 checks (`dmesg` for `error -71`, `vcgencmd get_throttled`, cable, port, powered hub,
 heat, ferrite), because software makes a flap cheap but does not stop it. Budgets:
 decoding again ≤ 30 s after the dongle settles with layer 0, ≤ 90 s with the watchdog
 alone. **Residual:** a USB controller teardown and rebind can leave even layer 0's bind
-mount stale (the watchdog's restart covers it, if installed); a dongle that stays
+mount stale (the watchdog's restart covers it, if installed); with a bias-tee-powered
+LNA (`READSB_ENABLE_BIASTEE`), layer 0 alone is not enough — ultrafeeder enables the
+bias tee only at container start, so a power-losing replug leaves samples flowing
+with the LNA off (fermi, 2026-11-28: 0 messages for 49 min) until the watchdog's
+reappearance restart (default on) or a manual restart; a dongle that stays
 absent, or two indistinguishable dongles without `SDRWD_USB_SERIAL`, is not
 recoverable in software and remains a visible `decoder_down`; both layers are owner
 actions on the decoder stack, so an install that applies neither keeps the original
