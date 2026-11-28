@@ -1,0 +1,85 @@
+name: host-tools
+
+# Quality gates for the optional host-side tools under deploy/ (slice 103, ADR-0018):
+# the SDR watchdog package (ruff lint + format, mypy strict, pytest) and its
+# install/uninstall scripts (shellcheck, bash -n).
+#
+# The watchdog runs on the host's *system* python, not the backend's pinned 3.12, so
+# it is checked on the oldest supported (3.11, Debian 12 bookworm) and on 3.13
+# (Debian 13 trixie). uv is development tooling only; nothing uv installs reaches a host.
+#
+# Trigger note: like backend.yml, the `pull_request` trigger has no path filter, so
+# these jobs report on every PR and can be made required checks without blocking PRs
+# that do not touch deploy/. The suite is a few seconds; always running it is cheap.
+
+on:
+  pull_request:
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  sdr-watchdog:
+    name: sdr-watchdog (python ${{ matrix.python }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+    env:
+      UV_PYTHON: ${{ matrix.python }}
+    defaults:
+      run:
+        working-directory: deploy/sdr-watchdog
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.8"
+          enable-cache: true
+          cache-dependency-glob: "deploy/sdr-watchdog/uv.lock"
+
+      # uv fetches the matrix Python (UV_PYTHON) automatically.
+      - name: Install dev tools
+        run: uv sync --locked --python ${{ matrix.python }} --group dev
+
+      - name: Ruff lint
+        run: uv run --python ${{ matrix.python }} --group dev ruff check .
+
+      - name: Ruff format check
+        run: uv run --python ${{ matrix.python }} --group dev ruff format --check .
+
+      - name: mypy (strict)
+        run: uv run --python ${{ matrix.python }} --group dev mypy
+
+      - name: pytest
+        run: uv run --python ${{ matrix.python }} --group dev pytest -q
+
+  shellcheck:
+    name: shellcheck (install scripts)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # ubuntu runners ship shellcheck.
+      - name: shellcheck
+        run: |
+          shellcheck --version
+          shellcheck deploy/sdr-watchdog/*.sh
+
+      - name: bash -n
+        run: |
+          for f in deploy/sdr-watchdog/*.sh; do
+            echo "bash -n $f"
+            bash -n "$f"
+          done
