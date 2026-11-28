@@ -171,6 +171,12 @@ releases:
     theme: "Patch: false feeder outages from a silent ultrafeeder log (#276), the
       ADS-B-out chip wording, and the source-map-js advisory (slices 101-102; no
       migration). Recorded 2026-10-06."
+  - version: "v0.14.0"
+    after_phase: 9
+    theme: "SDR dongle re-enumeration hardening: ultrafeeder hot-plug configuration and an
+      optional host watchdog that restarts the decoder after a dead decoder or a dongle
+      reappearance (bias tee), plus certifi and frontend audit fixes (slices 103-104; no
+      migration). Recorded 2026-11-28."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
