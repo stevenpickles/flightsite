@@ -1,0 +1,257 @@
+# Slice 103 — SDR dongle disconnect/reconnect hardening (host watchdog)
+
+Status: **plan v2 — Fable review applied (APPROVE WITH CHANGES, 14 required changes),
+2026-11-28.** This document is design rationale and is **not canonical**: slice scope
+and status live in `planning/roadmap.yaml` (SPEC §92), the decision in ADR-0018.
+
+## 1. Incident (fermi.local, 2026-11-27/28)
+
+| UTC | Event |
+|---|---|
+| 11-27 17:52:08 | RTL2838 on `usb 1-1` drops off the bus; ~17 s of flapping with `error -71`, re-enumerates as device #16 |
+| 11-27 17:52:15 | FlightSite `receiver_offline` (aircraft.json HTTP 404); 17:57:22 `decoder_down` self-alert |
+| 11-27 17:52:37 → 11-28 12:34:18 | Message rate 0 for **18 h 41 m** |
+| 11-28 12:31:04 | Second flap burst, settles as device #27 |
+| 11-28 12:33:55 | Ultrafeeder container restarted by hand → readsb opens the dongle in seconds |
+| 11-28 12:34:14 | fr24 / piaware / opensky recover on their own (no restart needed) |
+
+Root cause of the *duration*: ultrafeeder runs with `devices: - /dev/bus/usb:/dev/bus/usb`.
+Docker resolves that to the nodes present at container start, creates only those in the
+container's private `/dev`, and allows only them in the device cgroup. The re-enumerated
+dongle's new node (`001/016`, later `001/027`) never appeared, so readsb's 15 s restart
+loop failed forever with `rtlsdr: error querying device #0`. In the container: only
+`001/001` and the stale `001/002`.
+
+Root cause of the *flap* is electrical (`-71` = EPROTO); `get_throttled=0x0` rules out
+supply undervoltage. Cable / port / heat / hub are the suspects (README leads with them).
+Software makes each flap cost seconds instead of hours; it does not stop flaps.
+
+## 2. Goal and budgets
+
+Decoder producing again **≤ 30 s after the dongle settles** with layer 0, **≤ 90 s** with
+the watchdog alone (layer 0 absent or stale). Feeders follow the decoder unaided (observed,
+not enforced). No host reboots, no restart storms, no action on a deliberately stopped
+container.
+
+## 3. Design
+
+### Layer 0 — prevention (compose change; the real fix)
+Upstream's own recommendation (docker-adsb-ultrafeeder README and sample compose, which
+state it "will automatically recover if you 'hot plug' your dongle"); fermi's `devices:`
+line is the deviation:
+
+```yaml
+  ultrafeeder:
+    # devices: …            # REMOVE — snapshots device nodes at container start
+    device_cgroup_rules:
+      - "c 189:* rwm"       # USB character devices (major 189), any minor
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+```
+Applying needs `docker compose up -d ultrafeeder` (a recreate; `restart` is not enough).
+No `/run/udev` is needed (readsb enumerates via the host sysfs the container already sees).
+Security note (ADR-0018, SECURITY.md): the rule grants the container every present and
+future USB device node. Residual case for the watchdog: a teardown of the whole
+`/dev/bus/usb` tree (controller rebind) can leave the bind stale.
+
+**Gate:** layer 0 is applied and measured on fermi (owner-approved, §6) before the
+watchdog's thresholds are frozen; results recorded in §6.
+
+### Layer 1 — cut
+No udev rule, no kick unit (review: a kick saves ≤ one tick while settle + grace dominate;
+a 9-event burst trips the oneshot's start limit; `power/control` is already `on`). The
+watchdog ticks every 5 s instead. In-process netlink uevents are a possible later
+refinement, not in this slice.
+
+### Layer 2 — the watchdog (backstop)
+Python **3.11+ stdlib only** (Debian 12 system python; CI also runs 3.13 for trixie),
+package `sdr_watchdog`, run as `python3 -s -m sdr_watchdog` by
+`flightsite-sdr-watchdog.service` (root; `Type=notify`, `WatchdogSec=60`). A pure policy
+function `decide(obs, state, cfg, now_mono) -> (actions, state')` with thin adapters
+(sysfs, HTTP, docker CLI, clock, state store) injected, so all policy is tested with fakes.
+
+**All policy timers use `time.monotonic()`** (CLOCK_MONOTONIC: system-wide, survives
+service restarts within a boot). No wall-clock age comparisons anywhere.
+
+Each tick (`SDRWD_TICK_S`, default 5 s):
+
+1. **Observe**
+   - *Dongle*: scan `$SDRWD_SYSFS_ROOT/bus/usb/devices/*` for `idVendor`/`idProduct`
+     (and `serial` if configured). Record sysfs name, busnum, devnum. A changed
+     (busnum, devnum) or absent→present is a **(re)appearance** and stamps
+     `dongle_seen_mono`. Matching is by VID/PID/serial, **never by port path**.
+     More than one match with no serial configured → `dongle_ambiguous`; no action.
+   - *Decoder liveness*: `GET $SDRWD_STATS_URL` (readsb `stats.json`, rewritten ~10 s).
+     An observation **advances** when both `now` and `total.local.samples_processed`
+     are greater than at the previous *distinct* document. The decoder is **live**
+     while the last advance is within `SDRWD_LIVENESS_WINDOW_S` (≥ 25, default 30).
+     Traffic-independent: quiet airspace keeps samples advancing. HTTP error,
+     timeout, malformed JSON, missing keys = no advance. A network-only (no local SDR)
+     decoder is unsupported (documented).
+   - *Containers*: `docker inspect` (argv only, timeout) of the decoder and each
+     feeder: exists, `State.Running`, `State.StartedAt`, health status. A changed
+     `StartedAt` stamps `container_started_mono` (monotonic, observed). Docker
+     unreachable → `docker_unreachable`, no action this tick.
+
+2. **Decide** — `decoder_restart` only when **all** hold:
+   - decoder container exists and `State.Running` is true (never starts a stopped one);
+   - decoder not live (no advance for `LIVENESS_WINDOW_S`);
+   - dongle present, unambiguous, and `now - dongle_seen_mono ≥ SETTLE_S + DECODER_GRACE_S`
+     (8 + 20 s: the burst is over and readsb's own 15 s loop had its chance);
+   - `now - max(watchdog_start_mono, container_started_mono) ≥ STARTUP_GRACE_S` (120 s);
+   - backoff elapsed and hourly budget not exhausted.
+
+   Otherwise log *why not* once per state change (`decoder_restart_skipped reason=…`).
+   Dongle absent → nothing to restart; one `dongle_absent` line, keep observing.
+   After a restart, `RESTART_VERIFY_S` (60 s) must pass before the next attempt is even
+   considered; repeated failures double backoff `BACKOFF_INITIAL_S` (30 s) → cap
+   `BACKOFF_MAX_S` (1800 s). Backoff and failure count reset only after the decoder has
+   been **continuously live** for `BACKOFF_RESET_LIVE_S` (600 s). Hourly budget
+   `BUDGET_PER_HOUR` (6) over a sliding monotonic hour; exhausted → `budget_exhausted`
+   once, keep observing.
+   **No USB escalations** (dongle `authorized`, port `disable`, root-hub rescans): cut;
+   follow-up issue, opt-in, only if a restart is ever shown insufficient.
+   **Feeders: observe and log health transitions only; never restarted** (their
+   healthchecks are 600 s / 2 h start periods — acting on them would have needlessly
+   restarted feeders that recovered in 20 s).
+
+3. **Act / persist / report**
+   - `docker restart -t 20 <decoder>` via argv, subprocess timeout 60 s. Every
+     subprocess and HTTP call has a timeout.
+   - Action history + backoff persisted atomically (write temp, `os.replace`) to
+     `$SDRWD_STATE_DIR/state.json` **before** acting, tagged with the kernel `boot_id`
+     (state from another boot is discarded). Loaded at start, so a crash-looping
+     watchdog cannot reset its budget. Unit has `RuntimeDirectoryPreserve=yes`,
+     `RestartSec=10`.
+   - `status.json` (same dir) for humans: last observation summary, last action, budget left.
+   - Journal: one logfmt line per state change / action on stdout.
+   - `sd_notify` READY=1 at start, WATCHDOG=1 each completed tick (stdlib `AF_UNIX`
+     datagram to `$NOTIFY_SOCKET`; no-op when unset).
+
+## 4. Interfaces (fixed before fan-out)
+
+### 4.1 Environment (`/etc/flightsite/sdr-watchdog.env`, systemd `EnvironmentFile`)
+
+| Variable | Default | Unit / validation |
+|---|---|---|
+| `SDRWD_DECODER_CONTAINER` | `ultrafeeder` | `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$` |
+| `SDRWD_FEEDER_CONTAINERS` | `piaware,fr24,opensky` | comma list, each as above; empty allowed |
+| `SDRWD_STATS_URL` | `http://127.0.0.1:8080/data/stats.json` | `http://` or `https://` URL |
+| `SDRWD_USB_VID` | `0bda` | `^[0-9a-f]{4}$` (lower-cased on read) |
+| `SDRWD_USB_PID` | `2838` | `^[0-9a-f]{4}$` |
+| `SDRWD_USB_SERIAL` | *(empty)* | ≤ 64 printable chars; empty = match any |
+| `SDRWD_TICK_S` | `5` | s, 1–60 |
+| `SDRWD_LIVENESS_WINDOW_S` | `30` | s, 25–600 |
+| `SDRWD_SETTLE_S` | `8` | s, 0–120 |
+| `SDRWD_DECODER_GRACE_S` | `20` | s, 0–600 |
+| `SDRWD_STARTUP_GRACE_S` | `120` | s, 0–3600 |
+| `SDRWD_RESTART_VERIFY_S` | `60` | s, 10–600 |
+| `SDRWD_BACKOFF_INITIAL_S` | `30` | s, 1–3600 |
+| `SDRWD_BACKOFF_MAX_S` | `1800` | s, ≥ initial, ≤ 86400 |
+| `SDRWD_BACKOFF_RESET_LIVE_S` | `600` | s, 60–86400 |
+| `SDRWD_BUDGET_PER_HOUR` | `6` | count, 1–60 |
+| `SDRWD_DRY_RUN` | `0` | `0`/`1` — decide and log, never act |
+| `SDRWD_STATE_DIR` | `/run/flightsite-sdr-watchdog` | absolute path |
+| `SDRWD_SYSFS_ROOT` | `/sys` | absolute path (tests) |
+| `SDRWD_DOCKER` | `/usr/bin/docker` | absolute path |
+| `SDRWD_HTTP_TIMEOUT_S` | `3` | s, 1–30 |
+| `SDRWD_DOCKER_TIMEOUT_S` | `60` | s, 5–300 (restart call; inspect uses 10) |
+
+Unknown `SDRWD_*` variables are a config error (catches typos).
+
+### 4.2 CLI (`python3 -m sdr_watchdog [flags]`)
+`--once` one tick, print the observation and decision as JSON, exit · `--dry-run`
+(overrides env) · `--check-config` validate and print the effective config (no secrets
+exist in it), exit. Exit codes: `0` ok, `2` config error, `1` unexpected runtime error
+(systemd restarts it).
+
+### 4.3 Journal events (logfmt: `event=<name> key=value …`)
+`start` · `config` · `stop` · `dongle_present` (sysfs, bus, dev) · `dongle_reappeared`
+(old, new) · `dongle_absent` · `dongle_ambiguous` (count) · `decoder_live` ·
+`decoder_dead` (since_s) · `decoder_restart` (reason, attempt, backoff_s, dry_run) ·
+`decoder_restart_skipped` (reason ∈ `not_running|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable`) ·
+`restart_failed` (rc, stderr excerpt ≤ 200 chars) · `budget_exhausted` (until_s) ·
+`docker_unreachable` · `feeder_health` (name, old, new) · `state_discarded` (reason).
+
+### 4.4 Files
+`state.json`: `{"version":1,"boot_id":str,"actions":[{"mono":float,"target":str,"reason":str}],"failures":int,"backoff_s":float,"next_allowed_mono":float}`.
+`status.json`: `{"version":1,"updated_mono":float,"dongle":{"present":bool,"sysfs":str|null,"busnum":int|null,"devnum":int|null,"reappearances":int},"decoder":{"live":bool,"last_advance_age_s":float|null},"last_action":{…}|null,"budget_left":int,"dry_run":bool}`.
+
+### 4.5 Layout and installed paths
+```
+deploy/sdr-watchdog/
+  pyproject.toml                       # ruff, mypy --strict, pytest config; no runtime deps
+  src/sdr_watchdog/{__init__,__main__,config,observe,policy,act,state,logfmt,notify}.py
+  tests/                               # pytest; fakes for clock/http/docker/sysfs
+  systemd/flightsite-sdr-watchdog.service
+  sdr-watchdog.env.example
+  compose.ultrafeeder.example.yaml     # layer 0 snippet
+  install.sh  uninstall.sh             # idempotent, --dry-run, shellcheck-clean
+  README.md                            # hardware suspects first; pause = systemctl stop
+```
+Installed: package → `/opt/flightsite-sdr-watchdog/sdr_watchdog/`; env →
+`/etc/flightsite/sdr-watchdog.env` (never overwritten if present); unit →
+`/etc/systemd/system/flightsite-sdr-watchdog.service` with
+`Environment=PYTHONPATH=/opt/flightsite-sdr-watchdog`, `DOCKER_CONFIG=$RUNTIME_DIRECTORY/docker`,
+`NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
+`RuntimeDirectory=flightsite-sdr-watchdog`, `RuntimeDirectoryPreserve=yes`,
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ProtectKernelTunables`,
+`ProtectControlGroups`, `Restart=always`, `RestartSec=10`. Delivered to a host from a
+**tagged checkout** (`git clone --depth 1 --branch vX.Y.Z`, then `sudo deploy/sdr-watchdog/install.sh`).
+The watchdog never reads the decoder stack's `.env` (feeder secrets).
+
+## 5. Work packages
+
+| WP | When | Files (disjoint) |
+|---|---|---|
+| A — code | parallel, own worktree | `pyproject.toml`, `src/`, `tests/` |
+| B — host integration | parallel, own worktree | `systemd/`, `install.sh`, `uninstall.sh`, `*.example*`, `README.md` |
+| C — docs/CI | after A+B (ADR may start early) | ADR-0018, SPEC §11 note, SECURITY.md, RISKS.md, INSTALL.md, `.github/workflows/host-tools.yml` |
+| Review | after integration | one integration review of the whole PR (seams: ExecStart↔entrypoint, env names↔parser) |
+
+Roadmap entry + issues are done by Fable before fan-out. No concurrent test runs on the
+owner's machine; agents run only the tiny `deploy/sdr-watchdog` suite.
+
+## 6. Verification
+
+- **CI** (`host-tools.yml`, always runs on PRs like `backend.yml`; Python 3.11 + 3.13):
+  ruff, mypy --strict, pytest, shellcheck. Not added to dev's required checks in this
+  slice (branch protection is the owner's setting; proposed in the PR).
+- **Unit** (CI-verifiable ACs): flap-burst settle, quiet airspace (messages flat,
+  samples advancing = live), unchanged document on consecutive ticks, 404/timeout/
+  malformed, stopped/missing container, startup grace, docker unreachable, budget +
+  backoff + reset-after-live, persistence across a simulated restart and a different
+  `boot_id`, ambiguous dongle, dry-run acts on nothing, config validation.
+- **Hardware-in-the-loop on fermi** (owner approved software disable + physical move,
+  2026-11-28; layer-0 compose apply asked separately). Disconnect = port `disable`
+  (`echo 1 > /sys/bus/usb/devices/usb1/1-0:1.0/usb1-port1/disable; sleep 3; echo 0 > …`),
+  asserting devnum changed. **Not** `authorized` (same devnum and node; would prove nothing).
+  Cases: (a) layer 0 only — new node visible in the container, time-to-first-advance;
+  (b) watchdog only (layer 0 reverted) — time-to-restart and recovery;
+  (c) both; (d) physical move to another port (bus/sysfs path change) in (c).
+  Feeders' reconnection observed in each. Results table recorded here and in the PR;
+  **the PR does not merge without them.**
+
+## 7. Acceptance criteria
+
+CI-verifiable:
+1. A 20-event flap burst causes at most one decoder restart.
+2. Dongle absent: zero restarts; one log line per state change.
+3. Budget and backoff hold under a permanently broken decoder, including across watchdog restarts.
+4. Never acts on a stopped or missing container, during startup grace, or when Docker is unreachable.
+5. Quiet airspace is not a dead decoder.
+6. Dry-run acts on nothing; config typos and invalid values exit 2; no secrets in journal or status.
+7. ruff, mypy --strict, pytest (3.11, 3.13), shellcheck green; FlightSite suites unaffected.
+
+Hardware evidence (fermi, recorded numbers):
+8. Port-disable re-enumeration: decoder advancing ≤ 30 s after settle with layer 0; ≤ 90 s watchdog alone.
+9. Physical port move recovers with no manual action.
+10. Feeders reconnect without action (observed).
+
+## 8. Out of scope → follow-up issues
+
+- FlightSite: mark piaware/OpenSky "not sending" while the decoder is down.
+- FlightSite Health card reading the watchdog `status.json`.
+- Opt-in USB escalation (port `disable` cycle) if a restart is ever shown insufficient.
+- Out-of-browser `decoder_down` notification (native push is a SPEC §79 non-goal → owner decision).
+- Hardware remediation (owner action; README).
