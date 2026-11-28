@@ -1,0 +1,179 @@
+# FlightSite SDR watchdog
+
+Make an RTL-SDR dongle disconnect/reconnect cost seconds of decoder downtime
+instead of hours. Two parts, both optional and both outside the FlightSite
+containers:
+
+- **Layer 0 — the real fix:** a compose change to your decoder stack so the
+  ultrafeeder container sees a re-enumerated dongle by itself
+  ([`compose.ultrafeeder.example.yaml`](compose.ultrafeeder.example.yaml)).
+- **The watchdog — the backstop:** a small host service that restarts the
+  decoder container when it has stopped processing samples while the dongle is
+  present and settled.
+
+Decision record: [ADR-0018](../../docs/adr/0018-host-sdr-watchdog.md).
+Design and the incident that prompted it:
+[docs/design/103-sdr-watchdog.md](../../docs/design/103-sdr-watchdog.md).
+
+## If your dongle keeps disconnecting
+
+Software makes each disconnect cheap; it does not stop them. Fix the cause first.
+
+See what the kernel says:
+
+```sh
+dmesg | grep 'usb 1-1'        # or: journalctl -k | grep -i usb
+vcgencmd get_throttled         # Raspberry Pi: 0x0 = no undervoltage/throttling ever
+```
+
+`usb 1-1: ... error -71` is **EPROTO, a USB protocol error**: the signal on the
+wire went bad. A burst of these followed by `new high-speed USB device number N`
+is the dongle dropping off the bus and coming back with a new device number.
+The usual suspects, roughly in order:
+
+1. **Cable / extension.** Long or thin USB extensions are the most common cause.
+   Use a short, good-quality cable, or plug the dongle in directly.
+2. **Port.** Try another port (on a Pi, a USB 2.0 port often behaves better than
+   USB 3.0 next to it; USB 3.0 also radiates noise around 2.4 GHz).
+3. **Power.** If `get_throttled` is not `0x0`, fix the supply. Even with a clean
+   supply, a **powered USB hub** isolates the dongle from the Pi's port budget.
+4. **Heat.** RTL-SDR dongles run hot; a dongle that drops out after warming up
+   wants airflow, a heatsink, or an aluminium-cased model.
+5. **Interference.** A **ferrite** clip on the USB cable near the dongle can help
+   with marginal links.
+
+## The two layers
+
+| Layer | What | Effect |
+|---|---|---|
+| 0 | Bind-mount `/dev/bus/usb` + `device_cgroup_rules: ["c 189:* rwm"]` instead of `devices:` | readsb reopens a re-enumerated dongle on its own, seconds after it settles |
+| watchdog | Host systemd service, restarts the decoder container when it is dead | Recovers the cases layer 0 cannot (layer 0 not applied, or a stale bind after a USB controller rebind), within about 90 s |
+
+Why layer 0 matters: with `devices: - /dev/bus/usb:/dev/bus/usb`, Docker copies
+only the device nodes that exist when the container starts. A re-enumerated
+dongle gets a new node that never appears inside the container, and readsb fails
+forever. The snippet's comments explain the change, how to apply it
+(`docker compose up -d ultrafeeder` — a recreate, not a restart), its security
+implication (the container can open any present or future USB device) and how
+to verify it.
+
+A udev-rule "kick" layer was considered and cut: it would save at most one 5 s
+tick while the settle and grace waits dominate, and a flap burst trips its start
+limit.
+
+## Install
+
+Requirements: a systemd host (Debian 12 / Raspberry Pi OS bookworm or newer),
+`/usr/bin/python3` 3.11+, the docker CLI, and the decoder stack running under
+Docker. No Python packages are installed; the watchdog is stdlib-only.
+
+Install from a **tagged checkout** (replace `vX.Y.Z` with a FlightSite release):
+
+```sh
+git clone --depth 1 --branch vX.Y.Z https://github.com/stevenpickles/flightsite
+sudo flightsite/deploy/sdr-watchdog/install.sh --dry-run   # preview, changes nothing
+sudo flightsite/deploy/sdr-watchdog/install.sh
+```
+
+The installer copies the package to `/opt/flightsite-sdr-watchdog/sdr_watchdog/`,
+installs `/etc/flightsite/sdr-watchdog.env` only if it does not exist, installs
+`/etc/systemd/system/flightsite-sdr-watchdog.service`, validates the
+configuration with `--check-config` (and stops before enabling anything if that
+fails), then enables and starts the service. Re-running it upgrades in place and
+restarts the service. `--no-start` installs and enables without starting.
+
+It never reads or edits the decoder stack's compose file or `.env`.
+
+## Configuration
+
+`/etc/flightsite/sdr-watchdog.env` — every setting, its default, unit and
+meaning are in [`sdr-watchdog.env.example`](sdr-watchdog.env.example). The
+defaults match a stock ultrafeeder stack (container `ultrafeeder`, web UI on
+port 8080, RTL2838 dongle, feeders `piaware`, `fr24`, `opensky`), so the file
+works unmodified.
+
+Recommended: set `SDRWD_USB_SERIAL` to your dongle's serial; without it, two
+matching dongles make the watchdog refuse to act. Unknown `SDRWD_*` names and
+out-of-range values are rejected (the service exits with code 2 and says why).
+
+After editing: `sudo systemctl restart flightsite-sdr-watchdog`.
+
+## Operating it
+
+```sh
+journalctl -u flightsite-sdr-watchdog -f            # live log
+cat /run/flightsite-sdr-watchdog/status.json        # last observation, last action, budget left
+systemctl status flightsite-sdr-watchdog
+```
+
+The journal has one logfmt line (`event=<name> key=value …`) per state change or
+action:
+
+| Event | Meaning |
+|---|---|
+| `start`, `config`, `stop` | lifecycle; `config` shows the effective settings |
+| `dongle_present`, `dongle_reappeared`, `dongle_absent`, `dongle_ambiguous` | what sysfs shows (by vendor/product/serial, never by port) |
+| `decoder_live`, `decoder_dead` | readsb `stats.json` sample counter advancing or not |
+| `decoder_restart` | the watchdog restarted the decoder (reason, attempt, backoff, dry_run) |
+| `decoder_restart_skipped` | it is dead but no restart now; `reason=` one of `not_running`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable` |
+| `restart_failed` | `docker restart` failed (exit code, stderr excerpt) |
+| `budget_exhausted` | hourly restart budget used up; observing only |
+| `docker_unreachable` | Docker did not answer; no action this tick |
+| `feeder_health` | a feeder container's health changed (logged only) |
+| `state_discarded` | saved state ignored (for example, from a previous boot) |
+
+Smoke test without acting on anything — one tick, printed as JSON:
+
+```sh
+sudo env $(grep -Ev '^[[:space:]]*([#;]|$)' /etc/flightsite/sdr-watchdog.env) \
+  PYTHONPATH=/opt/flightsite-sdr-watchdog \
+  /usr/bin/python3 -s -m sdr_watchdog --once --dry-run
+```
+
+To run the whole service in observe-only mode, set `SDRWD_DRY_RUN=1` and restart it.
+
+**Maintenance pause:** `sudo systemctl stop flightsite-sdr-watchdog` before
+working on the decoder stack or the dongle; `sudo systemctl start
+flightsite-sdr-watchdog` afterwards. (It never starts a container you stopped
+deliberately, but a pause keeps it from restarting one you are debugging.)
+
+### Behaviour in brief
+
+Every 5 s it observes the dongle (sysfs), the decoder's liveness (readsb
+`stats.json`: `now` and `total.local.samples_processed` both advancing — quiet
+airspace is not a dead decoder) and the containers (`docker inspect`). It runs
+`docker restart` on the decoder only when the decoder container is running, has
+been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 20 s
+grace for readsb's own retry loop), the watchdog and container are past a 120 s
+startup grace, and backoff (30 s doubling to 30 min) and the hourly budget (6)
+allow it. Budget and backoff survive watchdog restarts within a boot.
+
+## What it never does
+
+- Start a stopped container, or act on a missing one.
+- Restart feeders (piaware, fr24, opensky, …) — they reconnect to the decoder on
+  their own; it only logs their health.
+- Reboot the host.
+- Touch USB devices (no `authorized` toggles, port disables or hub resets).
+- Read the decoder stack's `.env` or any feeder secret.
+
+## Limitations
+
+- **Network-only decoders are unsupported.** Liveness is the local SDR sample
+  counter; a decoder fed only over the network has no local dongle to watch.
+- **Residual stale bind:** if the USB controller itself is torn down and rebound,
+  even layer 0's bind mount can go stale; the watchdog's restart covers that
+  case.
+- One decoder container per host.
+
+## Uninstall
+
+```sh
+sudo flightsite/deploy/sdr-watchdog/uninstall.sh --dry-run   # preview
+sudo flightsite/deploy/sdr-watchdog/uninstall.sh             # keeps /etc/flightsite/sdr-watchdog.env
+sudo flightsite/deploy/sdr-watchdog/uninstall.sh --purge     # also removes it
+```
+
+It stops and disables the service and removes the unit,
+`/opt/flightsite-sdr-watchdog` and the runtime state. Layer 0 is part of your
+decoder stack's compose file; revert it there if you want to.
