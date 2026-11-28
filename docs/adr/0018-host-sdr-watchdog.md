@@ -52,7 +52,7 @@ containers any power over the host. The full analysis, budgets and hardware test
    it.
 2. **The watchdog is optional and separately installed.** `deploy/sdr-watchdog/` is a
    Python package, `sdr_watchdog`, that uses the **standard library only** and runs on
-   the host's **system python 3.11+** (Debian 12 / 13) as `python3 -s -m sdr_watchdog`,
+   the host's **system python 3.11+** (Debian 12 / 13) as `python3 -P -s -m sdr_watchdog`,
    with `PYTHONPATH=/opt/flightsite-sdr-watchdog`. It sits deliberately outside the
    pinned backend stack (Python 3.12 + uv, FastAPI, SQLAlchemy): it is not part of any
    FlightSite image, has no runtime dependencies to install, and uv is used only for its

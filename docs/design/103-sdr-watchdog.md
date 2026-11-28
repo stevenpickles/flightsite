@@ -65,7 +65,7 @@ refinement, not in this slice.
 
 ### Layer 2 — the watchdog (backstop)
 Python **3.11+ stdlib only** (Debian 12 system python; CI also runs 3.13 for trixie),
-package `sdr_watchdog`, run as `python3 -s -m sdr_watchdog` by
+package `sdr_watchdog`, run as `python3 -P -s -m sdr_watchdog` by
 `flightsite-sdr-watchdog.service` (root; `Type=notify`, `WatchdogSec=90`, pinged before a restart too). A pure policy
 function `decide(obs, state, cfg, now_mono) -> (actions, state')` with thin adapters
 (sysfs, HTTP, docker CLI, clock, state store) injected, so all policy is tested with fakes.
@@ -92,10 +92,12 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      Traffic-independent: quiet airspace keeps samples advancing. HTTP error,
      timeout, malformed JSON, missing keys = no advance. A network-only (no local SDR)
      decoder is unsupported (documented).
-   - *Containers*: `docker inspect` (argv only, timeout) of the decoder and each
-     feeder: exists, `State.Running`, `State.StartedAt`, health status. A changed
-     `StartedAt` stamps `container_started_mono` (monotonic, observed). Docker
-     unreachable → `docker_unreachable`, no action this tick.
+   - *Containers*: `docker inspect` (argv only, timeout) of the decoder first, then
+     each feeder: exists, `State.Running`, `State.Paused`, `State.Restarting`,
+     `State.StartedAt`, health status. A changed `StartedAt` stamps
+     `container_started_mono` (monotonic, observed). Docker unreachable for the
+     decoder → `docker_unreachable`, no action this tick; a feeder that cannot be
+     inspected is health `unknown` and does not affect the decoder decision.
 
 2. **Decide** — `decoder_restart` only when **all** hold:
    - decoder container exists and `State.Running` is true (never starts a stopped one);
@@ -130,8 +132,16 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
      `RestartSec=10`.
    - `status.json` (same dir) for humans: last observation summary, last action, budget left.
    - Journal: one logfmt line per state change / action on stdout.
-   - `sd_notify` READY=1 at start, WATCHDOG=1 each completed tick (stdlib `AF_UNIX`
-     datagram to `$NOTIFY_SOCKET`; no-op when unset).
+   - `sd_notify` READY=1 at start, WATCHDOG=1 after each observe, after each completed
+     tick and before a restart (stdlib `AF_UNIX` datagram to `$NOTIFY_SOCKET`; no-op
+     when unset). The longest gap is one observe (HTTP timeout ≤ 30 s + 10 s × (decoder
+     + ≤ 4 feeders) ≤ 80 s) or one restart (≤ 80 s), under `WatchdogSec=90`.
+   - A stop request (SIGTERM/SIGINT) is a plain flag plus `signal.set_wakeup_fd`; it is
+     checked before the first tick and before every restart, so a stop that lands
+     during observe/decide never starts a `docker restart` (`reason=stopping`).
+   - An unexpected exception while observing/deciding is logged as `tick_error` and
+     the loop continues; failing to read `boot_id` or to write `state.json` /
+     `status.json` stays fatal (exit 1).
 
 ## 4. Interfaces (fixed before fan-out)
 
@@ -140,8 +150,8 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
 | Variable | Default | Unit / validation |
 |---|---|---|
 | `SDRWD_DECODER_CONTAINER` | `ultrafeeder` | `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$` |
-| `SDRWD_FEEDER_CONTAINERS` | `piaware,fr24,opensky` | comma list, each as above; empty allowed |
-| `SDRWD_STATS_URL` | `http://127.0.0.1:8080/data/stats.json` | `http://` or `https://` URL |
+| `SDRWD_FEEDER_CONTAINERS` | `piaware,fr24,opensky` | comma list, each as above, ≤ 4 names; empty allowed |
+| `SDRWD_STATS_URL` | `http://127.0.0.1:8080/data/stats.json` | `http://` or `https://` URL, no userinfo; redirects not followed |
 | `SDRWD_USB_VID` | `0bda` | `^[0-9a-f]{4}$` (lower-cased on read) |
 | `SDRWD_USB_PID` | `2838` | `^[0-9a-f]{4}$` |
 | `SDRWD_USB_SERIAL` | *(empty)* | ≤ 64 printable chars; empty = match any |
@@ -174,12 +184,17 @@ exist in it), exit. Exit codes: `0` ok, `2` config error, `1` unexpected runtime
 `start` · `config` · `stop` · `dongle_present` (sysfs, bus, dev) · `dongle_reappeared`
 (old, new) · `dongle_absent` · `dongle_ambiguous` (count) · `decoder_live` ·
 `decoder_dead` (since_s) · `decoder_restart` (reason, attempt, backoff_s, dry_run) ·
-`decoder_restart_skipped` (reason ∈ `not_running|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable`) ·
+`decoder_restart_skipped` (reason ∈ `not_running|paused|restarting|missing|startup_grace|settling|absent|ambiguous|backoff|budget|verify_window|docker_unreachable|stopping`) ·
 `restart_failed` (rc, stderr excerpt ≤ 200 chars) · `budget_exhausted` (until_s) ·
-`docker_unreachable` · `feeder_health` (name, old, new) · `state_discarded` (reason).
+`docker_unreachable` · `feeder_health` (name, old, new; new = `unknown` when that
+feeder's inspect failed) · `state_discarded` (reason ∈ `boot_id_mismatch|invalid|unreadable`) ·
+`tick_error` (error = exception type; once per change of type).
 
 ### 4.4 Files
 `state.json`: `{"version":1,"boot_id":str,"actions":[{"mono":float,"target":str,"reason":str}],"failures":int,"backoff_s":float,"next_allowed_mono":float}`.
+On load (same boot), an action `mono` later than now is clamped to now (it still
+counts against the budget) and `next_allowed_mono` is clamped to now +
+`RESTART_VERIFY_S` + `BACKOFF_MAX_S`. `state.json` is mode 0600, `status.json` 0644.
 `status.json`: `{"version":1,"updated_mono":float,"dongle":{"present":bool,"sysfs":str|null,"busnum":int|null,"devnum":int|null,"reappearances":int},"decoder":{"live":bool,"last_advance_age_s":float|null},"last_action":{…}|null,"budget_left":int,"dry_run":bool}`.
 
 ### 4.5 Layout and installed paths
@@ -201,7 +216,9 @@ Installed: package → `/opt/flightsite-sdr-watchdog/sdr_watchdog/`; env →
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`,
 `RuntimeDirectory=flightsite-sdr-watchdog`, `RuntimeDirectoryPreserve=yes`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `ProtectKernelTunables`,
-`ProtectControlGroups`, `Restart=always`, `RestartSec=10`. Delivered to a host from a
+`ProtectControlGroups`, `Restart=always`, `RestartSec=10`, `RestartPreventExitStatus=2`
+(a config error leaves the unit `failed`), `KillMode=mixed` (an in-flight `docker
+restart` child is not SIGTERMed). Delivered to a host from a
 **tagged checkout** (`git clone --depth 1 --branch vX.Y.Z`, then `sudo deploy/sdr-watchdog/install.sh`).
 The watchdog never reads the decoder stack's `.env` (feeder secrets).
 

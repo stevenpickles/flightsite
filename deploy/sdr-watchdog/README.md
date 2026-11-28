@@ -94,7 +94,9 @@ works unmodified.
 
 Recommended: set `SDRWD_USB_SERIAL` to your dongle's serial; without it, two
 matching dongles make the watchdog refuse to act. Unknown `SDRWD_*` names and
-out-of-range values are rejected (the service exits with code 2 and says why).
+out-of-range values are rejected: the service exits with code 2 and the journal
+says why. A configuration error leaves the unit `failed` (it is not retried every
+10 s); fix the file and `sudo systemctl restart flightsite-sdr-watchdog`.
 
 After editing: `sudo systemctl restart flightsite-sdr-watchdog`.
 
@@ -113,22 +115,28 @@ action:
 |---|---|
 | `start`, `config`, `stop` | lifecycle; `config` shows the effective settings |
 | `dongle_present`, `dongle_reappeared`, `dongle_absent`, `dongle_ambiguous` | what sysfs shows (by vendor/product/serial, never by port) |
-| `decoder_live`, `decoder_dead` | readsb `stats.json` sample counter advancing or not |
+| `decoder_live`, `decoder_dead` | readsb `stats.json` advancing or not (`now` grew and `samples_processed` is non-zero and changed) |
 | `decoder_restart` | the watchdog restarted the decoder (reason, attempt, backoff, dry_run) |
-| `decoder_restart_skipped` | it is dead but no restart now; `reason=` one of `not_running`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable` |
+| `decoder_restart_skipped` | it is dead but no restart now; `reason=` one of `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
 | `restart_failed` | `docker restart` failed (exit code, stderr excerpt) |
 | `budget_exhausted` | hourly restart budget used up; observing only |
-| `docker_unreachable` | Docker did not answer; no action this tick |
-| `feeder_health` | a feeder container's health changed (logged only) |
-| `state_discarded` | saved state ignored (for example, from a previous boot) |
+| `docker_unreachable` | Docker did not answer for the decoder; no action this tick |
+| `feeder_health` | a feeder container's health changed (logged only; `unknown` if it could not be inspected) |
+| `state_discarded` | saved state ignored; `reason=` `boot_id_mismatch` (a previous boot), `invalid` or `unreadable` |
+| `tick_error` | unexpected error while observing or deciding (`error=` exception type, once per change); that tick is skipped, the loop carries on. Failing to read the boot id or to write `state.json`/`status.json` still stops the service (exit 1; systemd restarts it) |
 
-Smoke test without acting on anything — one tick, printed as JSON:
+Smoke test without acting on anything — one tick, printed as JSON, with the
+service's own environment file:
 
 ```sh
-sudo env $(grep -Ev '^[[:space:]]*([#;]|$)' /etc/flightsite/sdr-watchdog.env) \
-  PYTHONPATH=/opt/flightsite-sdr-watchdog \
-  /usr/bin/python3 -s -m sdr_watchdog --once --dry-run
+sudo systemd-run --pipe --wait --collect \
+  -p EnvironmentFile=/etc/flightsite/sdr-watchdog.env \
+  -E PYTHONPATH=/opt/flightsite-sdr-watchdog -E PYTHONDONTWRITEBYTECODE=1 \
+  /usr/bin/python3 -P -s -m sdr_watchdog --once --dry-run
 ```
+
+It is a wiring check (config, sysfs, stats URL, docker): one tick cannot see an
+advance, so `--once` always reports the decoder as `unknown`.
 
 To run the whole service in observe-only mode, set `SDRWD_DRY_RUN=1` and restart it.
 
@@ -140,9 +148,11 @@ deliberately, but a pause keeps it from restarting one you are debugging.)
 ### Behaviour in brief
 
 Every 5 s it observes the dongle (sysfs), the decoder's liveness (readsb
-`stats.json`: `now` and `total.local.samples_processed` both advancing — quiet
-airspace is not a dead decoder) and the containers (`docker inspect`). It runs
-`docker restart` on the decoder only when the decoder container is running, has
+`stats.json`: a new document advances when `now` grew and
+`total.local.samples_processed` is non-zero and changed — grew, or was reset by a
+readsb restart that is already processing again; quiet airspace is not a dead
+decoder) and the containers (`docker inspect`). It runs `docker restart` on the
+decoder only when the decoder container is running (not paused or restarting), has
 been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 40 s
 grace for readsb's own retry loop), the watchdog and container are past a 120 s
 startup grace, and backoff (30 s doubling to 30 min) and the hourly budget (6)
@@ -150,7 +160,7 @@ allow it. Budget and backoff survive watchdog restarts within a boot.
 
 ## What it never does
 
-- Start a stopped container, or act on a missing one.
+- Start a stopped container, unpause a paused one, or act on a missing one.
 - Restart feeders (piaware, fr24, opensky, …) — they reconnect to the decoder on
   their own; it only logs their health.
 - Reboot the host.
