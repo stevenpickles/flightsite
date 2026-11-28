@@ -150,6 +150,15 @@ Design ingestion using an adapter abstraction. Initial adapter: `ReadsbJsonAdapt
 Future adapters may include `BeastAdapter`, `SbsAdapter`, `RemoteReceiverAdapter`. Do
 not allow readsb-specific assumptions to leak throughout the domain model.
 
+> **Amendment (2026-11-28, owner decision recorded by Fable):** FlightSite still does
+> not decode RF and does not manage the decoder; its containers gain no power over the
+> decoder stack. The repository may, however, ship an *optional, separately installed*
+> host-side helper for the decoder stack — documentation of ultrafeeder's USB hot-plug
+> configuration and a host watchdog that restarts the owner's configured decoder
+> container when it stops processing samples after an SDR dongle re-enumerates. The
+> helper acts only on that one container, never on feeders, FlightSite or the host, and
+> is not part of any FlightSite image. Recorded in ADR-0018; implemented in slice 103.
+
 # 12. Receiver Scope
 
 v1 supports one receiver per FlightSite deployment. Do not implement multi-receiver

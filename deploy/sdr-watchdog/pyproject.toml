@@ -1,0 +1,63 @@
+[project]
+name = "flightsite-sdr-watchdog"
+version = "0.14.0"
+description = "Host watchdog that restarts the ADS-B decoder container after an RTL-SDR dongle re-enumerates."
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# Runs on the host's system python (Debian 12 / 13): standard library only.
+dependencies = []
+
+[dependency-groups]
+dev = [
+    "ruff>=0.7.0",
+    "mypy>=1.13.0",
+    "pytest>=8.3.0",
+]
+
+[tool.uv]
+# Not installed as a package: the host runs `python3 -m sdr_watchdog` with PYTHONPATH.
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = [
+    "E",   # pycodestyle errors
+    "W",   # pycodestyle warnings
+    "F",   # pyflakes
+    "I",   # isort
+    "UP",  # pyupgrade
+    "B",   # flake8-bugbear
+    "C4",  # flake8-comprehensions
+    "SIM", # flake8-simplify
+    "RUF", # ruff-specific rules
+    "S",   # flake8-bandit (subprocess / urllib use is reviewed)
+    "PTH", # prefer pathlib
+]
+ignore = []
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101", "S105", "S108"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["sdr_watchdog"]
+
+[tool.ruff.format]
+quote-style = "double"
+indent-style = "space"
+
+[tool.mypy]
+python_version = "3.11"
+# The watchdog only ever runs on Linux; check it as such on any dev machine.
+platform = "linux"
+strict = true
+mypy_path = "src"
+files = ["src", "tests"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"

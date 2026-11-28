@@ -32,6 +32,26 @@ updates:
           - "minor"
           - "patch"
 
+  # The host SDR watchdog (slice 103, ADR-0018) is stdlib-only at runtime; its uv
+  # lock carries the dev tools (ruff, mypy, pytest) that CI runs.
+  - package-ecosystem: "uv"
+    directory: "/deploy/sdr-watchdog"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+    groups:
+      sdr-watchdog-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
   - package-ecosystem: "npm"
     directory: "/frontend"
     schedule:

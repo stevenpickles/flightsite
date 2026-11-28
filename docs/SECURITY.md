@@ -126,6 +126,8 @@ Two consequences of that first rule, as implemented (slice 040):
 - The frontend proxies API traffic to the backend; only intended ports are published.
 - The Docker Engine socket is **not** mounted by default. Mounting it is an explicit,
   documented owner choice with the consequences set out in §10.
+- No FlightSite container is given USB devices. The optional SDR hot-plug rule and host
+  watchdog act on the decoder stack only; their grants are set out in §11.
 - Images are scanned (Trivy) in CI; scan gates block releases on material findings.
 
 ## 8. Dependency and Supply-Chain Controls
@@ -161,6 +163,7 @@ FlightSite is local-first. The complete list of optional outbound traffic:
 | Metadata updates | Only on the manual "Update Aircraft Metadata" action | Plain HTTP(S) downloads from Mictronics/tar1090, FAA, airport-data and route-directory sources; nothing about your receiver is uploaded |
 | Feeder status polls | Only while `feeders.entries` is non-empty; one poll per entry per `feeders.poll_interval_s` | **Nothing leaves your network.** Every poll is a plain HTTP `GET` to a LAN address you configured (your own piaware, fr24feed and ultrafeeder status pages), and the optional Docker socket is local to the host. The per-network stats pages are opened by your browser when you click a link, never fetched by FlightSite. |
 | Route directory download | Only on the manual "Update Aircraft Metadata" action | One `GET https://github.com/vradarserver/standing-data/archive/refs/heads/main.zip` — a ~7 MB public archive of Virtual Radar Server standing data (CC0). No headers of yours, no key, no query string, no body: the request says nothing except which file is wanted. Nothing is uploaded, and the file is read into the local `route_directory` table and discarded ([ADR-0016](adr/0016-offline-route-directory.md)). |
+| SDR watchdog stats poll (optional host service, not FlightSite) | Only if you install `flightsite-sdr-watchdog`; once per tick (default 5 s) | **Nothing leaves your network.** One HTTP `GET` to the readsb `stats.json` URL you configured (default `127.0.0.1:8080`, on the host itself); see §11. |
 
 ### The Docker socket (feeder monitoring, opt-in)
 
@@ -243,7 +246,53 @@ stays on your host. FlightSite has no telemetry, no phone-home, and no account s
 Core functionality works with all outbound traffic blocked (offline basemap
 degradation is a tested path).
 
-## 11. Reporting
+## 11. Host-Side SDR Watchdog and USB Hot-Plug (Optional)
+
+Slice 103 ships two optional pieces for the **decoder stack**, not for FlightSite
+([ADR-0018](adr/0018-host-sdr-watchdog.md), SPEC §11 amendment): a compose snippet that
+lets ultrafeeder see a re-enumerated RTL-SDR dongle ("layer 0"), and a host systemd
+service that restarts the decoder container when it has stopped processing samples
+(`deploy/sdr-watchdog/`). Neither is installed by FlightSite's `compose.yaml`, and
+neither changes a FlightSite container, image or API.
+
+### Layer 0: the decoder container can open every USB device
+
+The snippet (`deploy/sdr-watchdog/compose.ultrafeeder.example.yaml`) replaces
+`devices: - /dev/bus/usb:/dev/bus/usb` with a bind mount of the host's `/dev/bus/usb`
+and the device cgroup rule `c 189:* rwm`. Major 189 is every USB character device, so
+the ultrafeeder container may open **any USB device present now or plugged in later** —
+a keyboard, a storage adapter, a UPS, a second SDR — not just the dongle. That is what
+makes hot-plug work, and it is upstream's recommended configuration, but it is a wider
+grant than a fixed `devices:` list. Apply it only if you trust the decoder image with
+the host's USB devices; otherwise keep `devices:` and rely on the watchdog alone.
+
+### The watchdog runs as root with the Docker socket
+
+| | |
+|---|---|
+| Runs as | `root`, as `flightsite-sdr-watchdog.service`, on the host's system python (standard library only, nothing installed from PyPI) |
+| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers and `docker restart -t 20` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. It never starts a stopped container, never restarts feeders, never reboots the host and never touches USB devices. |
+| Reads | `/etc/flightsite/sdr-watchdog.env` (its own settings; holds no secrets), `/sys/bus/usb/devices/*` (vendor, product, serial, bus and device numbers), `/proc/sys/kernel/random/boot_id`, the readsb `stats.json` URL, and its own state file |
+| Never reads | The decoder stack's compose file or `.env` (feeder keys), or any feeder secret |
+| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there. Journal lines go to stdout. |
+| Network | One HTTP `GET` to the configured `SDRWD_STATS_URL` per tick (default `http://127.0.0.1:8080/data/stats.json`, on the host), with a timeout and environment proxies ignored. **No outbound traffic.** |
+
+The unit is hardened so that a bug can touch little besides the socket:
+`ProtectSystem=strict` (the whole filesystem read-only except its runtime directory),
+`ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`,
+`RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces`,
+`RestrictSUIDSGID`, and the kernel-tunables, kernel-modules, kernel-logs,
+control-groups, clock and hostname protections. Every subprocess and HTTP call has a
+timeout, and `WatchdogSec=90` kills a wedged process. Restarts are bounded by backoff
+and an hourly budget (default 6) that survive a crash loop. The installer never
+overwrites an existing env file and validates it before enabling the service.
+
+Running it is a trust decision of the same kind as the opt-in socket in §10: a
+compromise of the watchdog process would be a compromise of the host. To pause it for
+maintenance, `sudo systemctl stop flightsite-sdr-watchdog`; to remove it,
+`deploy/sdr-watchdog/uninstall.sh`.
+
+## 12. Reporting
 
 Security issues in FlightSite may be reported via GitHub issues (or GitHub private
 vulnerability reporting once enabled for the repository).

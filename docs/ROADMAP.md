@@ -48,6 +48,7 @@ Releases are prepared on `release/vX.Y.Z` branches from qualified `dev`; the mer
 | v0.12.0 | 9 | Aircraft silhouettes: twenty-one bespoke live-map icons chosen by type designator, category or emitter category, a military/government tint as a secondary cue, and demo airframes that exercise every shape (slice 094; no migration; recorded 2026-10-02) |
 | v0.13.0 | 9 | Analytics and Sightings, reworked from the owner's review: the Top and Locally rare cards as ranked tables with type names and operators, a Today view drawn hour by hour, the Sightings page by time window and grouped by sighting, aircraft or type with sortable headers, and the scrolling fixes (slices 095–100; no migration; recorded 2026-10-05) |
 | v0.13.1 | 9 | Patch: false feeder outages from a silent ultrafeeder log (#276), the ADS-B-out chip wording, and the source-map-js advisory (slices 101–102; no migration; recorded 2026-10-06) |
+| v0.14.0 | 9 | SDR dongle re-enumeration hardening: ultrafeeder hot-plug configuration and an optional host watchdog (dead decoder, dongle reappearance / bias tee), plus certifi and frontend audit fixes (slices 103–104; no migration; recorded 2026-11-28) |
 | v1.0.0 | 8 | Qualified stable release per SPEC §114 definition of done |
 
 ## Slices
@@ -205,6 +206,8 @@ owner decision and are not scheduled.
 | 100 | Sortable Sightings headers and a single page scrollbar | 098, 099 | opus | low | Every column of the Sightings page's three lists sorts its list both ways (`sort`/`order` on `analytics/aircraft` and `analytics/types`, seven more keys on `/sightings`), and `<main>` is again the only page scrollbar; no migration |
 | 101 | Feeders: a silent ultrafeeder log is not evidence | 077 | opus | low | The ultrafeeder probe stops treating a months-old transition line in a log that logs nothing as the state of ADS-B out (#276): a silent log reads 'not observed' and the feeder is judged on MLAT; every transition acted on is logged |
 | 102 | Frontend audit: source-map-js GHSA-68fv-2mgg-jv7q | — | opus | low | Lockfile bump of a transitive dev dependency (source-map-js 1.2.1 → 1.2.2) for a high advisory published 2026-10-06 that failed the audit on every PR |
+| 103 | SDR dongle re-enumeration: ultrafeeder hot-plug and a host watchdog | 077 | opus | medium | Documents ultrafeeder's hot-plug compose (device cgroup rule + `/dev/bus/usb` bind) and ships an optional host systemd watchdog that restarts the decoder when it stops processing samples, after an 18 h 41 m outage on fermi (#289); no FlightSite runtime change |
+| 104 | Dependency audits: certifi GHSA-6q48-6c7w-9gw2 and frontend npm audit (vitest, undici) | — | opus | low | Lockfile-only bumps: certifi 2026.7.22 → 2026.11.20 (bundled-root-CA advisory failing security/audit and the docker Trivy gate) and `npm audit fix` in the frontend for the high advisories the failing pip-audit step had masked |
 
 ## Parallelization Guide
 
