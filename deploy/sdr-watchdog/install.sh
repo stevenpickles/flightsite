@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install (or upgrade) the FlightSite SDR watchdog on a systemd host.
 #
-#   sudo deploy/sdr-watchdog/install.sh [--dry-run] [--no-start]
+#   sudo deploy/sdr-watchdog/install.sh [--dry-run] [--no-start] [--force]
 #
 # Idempotent: re-running it upgrades the package in place and restarts the
 # service. It never touches the decoder stack's compose file or .env, and never
@@ -16,6 +16,7 @@ readonly ENV_DIR="/etc/flightsite"
 readonly ENV_FILE="${ENV_DIR}/sdr-watchdog.env"
 readonly UNIT_DIR="/etc/systemd/system"
 readonly DEFAULT_DOCKER="/usr/bin/docker"
+readonly DEFAULT_STATS_URL="http://127.0.0.1:8080/data/stats.json"
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
 readonly SCRIPT_DIR
@@ -25,11 +26,12 @@ readonly SRC_UNIT="${SCRIPT_DIR}/systemd/${UNIT_NAME}"
 
 DRY_RUN=0
 NO_START=0
+FORCE=0
 STAGING=""
 
 usage() {
     cat <<EOF
-Usage: sudo $(basename -- "$0") [--dry-run] [--no-start] [--help]
+Usage: sudo $(basename -- "$0") [--dry-run] [--no-start] [--force] [--help]
 
 Install or upgrade the FlightSite SDR watchdog:
   package  ${SRC_PACKAGE}
@@ -38,13 +40,16 @@ Install or upgrade the FlightSite SDR watchdog:
         -> ${ENV_FILE}  (only if absent; never overwritten)
   unit     ${SRC_UNIT}
         -> ${UNIT_DIR}/${UNIT_NAME}
-then validate the configuration (--check-config), enable the service and
-(re)start it, so an upgrade takes effect.
+then validate the configuration (--check-config), probe the decoder's stats
+URL once (--once), enable the service and (re)start it, so an upgrade takes
+effect. If the probe cannot read stats.json, the installer stops: the watchdog
+would treat the decoder as dead and keep restarting it.
 
 Options:
   --dry-run   print every action and change nothing (does not need root)
   --no-start  install and enable, but do not start or restart the service
               (a running service keeps the previous version until restarted)
+  --force     install even if the one-off stats probe fails
   --help      show this help
 
 Requires root, ${PYTHON} >= 3.11, the docker CLI and systemd.
@@ -77,6 +82,7 @@ parse_args() {
         case "$1" in
             --dry-run) DRY_RUN=1 ;;
             --no-start) NO_START=1 ;;
+            --force) FORCE=1 ;;
             -h | --help) usage; exit 0 ;;
             *) usage >&2; die "unknown argument: $1" ;;
         esac
@@ -203,6 +209,47 @@ check_config() {
     fi
 }
 
+# One read-only --once tick (same environment and invocation as check_config):
+# a stats URL that cannot be read (wrong host port, a 404, a redirect) would make
+# the watchdog treat a healthy decoder as dead and restart it again and again.
+# Aborts unless --force; in --dry-run it only warns.
+probe_stats() {
+    local pythonpath="${STAGING}" url output error
+    [[ "${DRY_RUN}" -eq 0 ]] || pythonpath="${SCRIPT_DIR}/src"
+    url="$(env_value SDRWD_STATS_URL "${DEFAULT_STATS_URL}")"
+    log "+ env -i PYTHONPATH=${pythonpath} <env> ${PYTHON} -B -P -s -m ${PACKAGE_NAME} --once"
+    if output="$(env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH="${pythonpath}"         "${ENV_ASSIGNMENTS[@]+"${ENV_ASSIGNMENTS[@]}"}"         "${PYTHON}" -B -P -s -m "${PACKAGE_NAME}" --once 2>/dev/null)"; then
+        error="$(printf '%s' "${output}" | "${PYTHON}" -I -c '
+import json, sys
+error = json.load(sys.stdin)["observation"]["stats"]["error"]
+print("" if error is None else error)
+')" || error="unparsable --once output"
+    else
+        error="--once failed"
+    fi
+    if [[ -z "${error}" ]]; then
+        log "Stats probe OK: ${url}"
+        return
+    fi
+    printf '
+' >&2
+    printf 'install.sh: WARNING: cannot read the decoder stats at %s (%s).
+' "${url}" "${error}" >&2
+    printf '  The watchdog would treat the decoder as dead and restart it every few minutes.
+' >&2
+    printf '  If the decoder UI is not on host port 8080, set SDRWD_STATS_URL in %s.
+' "${ENV_FILE}" >&2
+    printf '
+' >&2
+    if [[ "${DRY_RUN}" -eq 1 ]]; then
+        return
+    fi
+    if [[ "${FORCE}" -eq 0 ]]; then
+        die "stats probe failed; fix SDRWD_STATS_URL and re-run, or pass --force (nothing was enabled or restarted)"
+    fi
+    log "Continuing anyway (--force)."
+}
+
 # Two renames (old aside, new in), not one atomic swap: for a brief window there
 # is no package at the final path. A failure there is recoverable by re-running
 # the installer; the previous copy stays at .sdr_watchdog.old until then.
@@ -248,6 +295,7 @@ main() {
     install_env_file
     stage_package
     check_config
+    probe_stats
     swap_package
     install_unit
     enable_and_start
