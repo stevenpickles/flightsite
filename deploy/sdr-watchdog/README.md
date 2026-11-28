@@ -179,12 +179,14 @@ decoder only when the decoder container is running (not paused or restarting), h
 been dead for 30 s, the dongle is present, unambiguous and settled (8 s + 40 s
 grace for readsb's own retry loop), the watchdog and container are past a 120 s
 startup grace, and backoff (30 s doubling to 30 min) and the hourly budget (6)
-allow it. Budget and backoff survive watchdog restarts within a boot. Its own
-restart changes the container's start time and so re-arms the 120 s startup
-grace: successive attempts on a decoder that stays dead are the grace plus the
-restart's own duration apart, ≥ ~145 s (observed: 120, 270, 420 … s after the
-watchdog started), not "verify 60 s + backoff 30 s"; once the doubling backoff
-grows past that, it dominates.
+allow it. Backoff resets only after the decoder has been live for 10 min
+(`SDRWD_BACKOFF_RESET_LIVE_S`) counted from the latest restart at the earliest,
+and not while a reappearance restart is pending. Budget and backoff survive
+watchdog restarts within a boot. Its own restart changes the container's start
+time and so re-arms the 120 s startup grace: successive attempts on a decoder
+that stays dead are the grace plus the restart's own duration apart, ≥ ~145 s
+(observed: 120, 270, 420 … s after the watchdog started), not "verify 60 s +
+backoff 30 s"; once the doubling backoff grows past that, it dominates.
 
 ### After a reappearance
 
@@ -199,13 +201,28 @@ costs one restart. All the other rules hold: it never starts a stopped container
 or unpauses one, waits out the startup grace, the verify window and backoff, and
 counts against the same hourly budget. While one of them blocks it, it logs
 `decoder_restart_skipped reason=… trigger=reappeared` once and keeps the restart
-pending (across watchdog restarts too) until it can run; a stopped container is
-restarted once it is running again and past its startup grace. Its own restart
-does not re-enumerate the dongle, so it cannot loop.
+pending (across watchdog restarts too) until it can run; it never `docker start`s
+a container for it. A container start the watchdog observes (a new start time)
+while the dongle is present already re-ran the init, so it clears the pending
+restart: if you restart ultrafeeder yourself after a replug, or `docker start` it
+again after stopping it, the watchdog does not restart it a second time. A start
+while the dongle is absent or ambiguous keeps the restart pending; any later
+re-enumeration sets it again.
+
+It shares the backoff with dead-decoder restarts, and liveness is counted from the
+restart: a dongle that keeps re-enumerating every minute escalates the backoff to
+30 min, about two restarts an hour, instead of using up the hourly budget. The cost:
+failures accumulated this way can delay a later restart of a genuinely dead decoder
+by up to the verify window plus the current backoff (at most 60 s + 30 min). On
+fermi none of four ultrafeeder restarts re-enumerated the dongle (kernel log,
+2026-11-28); if a restart ever did, startup grace, backoff and the hourly budget
+bound it.
 
 **When to set it to 0:** you have no bias tee/LNA (`READSB_ENABLE_BIASTEE` unset)
 and prefer pure layer-0 self-recovery — no restart while readsb keeps processing
-samples after a replug. A dead decoder is still restarted as described above.
+samples after a replug. A dead decoder is still restarted as described above. A
+pending restart saved before you switched to `0` is dropped when the watchdog
+starts.
 
 ## What it never does
 

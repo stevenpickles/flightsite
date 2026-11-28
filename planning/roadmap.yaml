@@ -3117,8 +3117,8 @@ slices:
       - "budget and backoff hold under a permanently broken decoder, across watchdog restarts within a boot"
       - "never acts on a stopped or missing container, during startup grace, or with Docker unreachable; quiet airspace is not a dead decoder"
       - "dry-run acts on nothing; invalid configuration exits 2; no secrets in the journal or status file"
-      - "hardware evidence on fermi, recorded in the design note and PR: port-disable re-enumeration recovers <= 30 s after settle with layer 0 and <= 90 s with the watchdog alone; a physical port move recovers unaided; feeders reconnect unaided"
-      - "a power-losing replug with a bias-tee LNA restores reception (messages, not just samples) without manual action"
+      - "hardware evidence on fermi, recorded in the design note and PR: port-disable re-enumeration recovers <= 30 s after settle with layer 0 alone (no bias tee), <= 90 s with the watchdog's reappearance restart and <= 90 s with the watchdog alone; a physical port move recovers unaided; feeders reconnect unaided"
+      - "with the watchdog installed and `SDRWD_RESTART_ON_REAPPEARANCE=1`: after a physical replug of a bias-tee-powered setup, `decoder_restart reason=reappeared` is logged and stats.json messages advance again <= 90 s after the dongle settles, without manual action (hardware evidence)"
       - "host-tools green on 3.11 and 3.13; FlightSite suites unaffected"
     required_tests: [flap-burst settle, quiet airspace, unchanged stats document, decoder http failures, stopped and missing container, startup grace, docker unreachable, budget and backoff and reset-after-live, state persistence and boot_id discard, ambiguous dongle, dry-run, config validation, install script shellcheck, "reappearance restart: once per reappearance, pending through every gate, persisted, setting 0"]
     expected_artifacts:

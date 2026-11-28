@@ -29,8 +29,9 @@ Software makes each flap cost seconds instead of hours; it does not stop flaps.
 
 ## 2. Goal and budgets
 
-Decoder producing again **≤ 30 s after the dongle settles** with layer 0, **≤ 90 s** with
-the watchdog alone (layer 0 absent or stale). Feeders follow the decoder unaided (observed,
+Decoder producing again **≤ 30 s after the dongle settles** with layer 0 alone (no bias
+tee), **≤ 90 s** with the watchdog's reappearance restart, **≤ 90 s** with the watchdog
+alone (layer 0 absent or stale). Feeders follow the decoder unaided (observed,
 not enforced). No host reboots, no restart storms, no action on a deliberately stopped
 container.
 
@@ -122,7 +123,8 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    that stays dead are ≥ ~145 s apart (grace + the restart's duration; observed by
    probe at 120, 270, 420 … s), not "verify 60 s + backoff 30 s", until the doubling
    backoff exceeds that and dominates. Backoff and failure count reset only after the decoder has
-   been **continuously live** for `BACKOFF_RESET_LIVE_S` (600 s). Hourly budget
+   been **continuously live** for `BACKOFF_RESET_LIVE_S` (600 s), counted from the latest
+   attempt at the earliest, and never while a reappearance restart is pending (below). Hourly budget
    `BUDGET_PER_HOUR` (6) over a sliding monotonic hour; exhausted → `budget_exhausted`
    once, keep observing.
    **No USB escalations** (dongle `authorized`, port `disable`, root-hub rescans): cut;
@@ -153,16 +155,29 @@ Each tick (`SDRWD_TICK_S`, default 5 s):
    - Every other gate applies unchanged: container running (never started), not
      paused or restarting, Docker reachable, startup grace, verify window, backoff,
      budget, no stop request. While one blocks, the skip is logged with
-     `trigger=reappeared` and the flag stays pending until the gate opens (a
-     stopped or missing container: until it is running again, then its startup
-     grace).
-   - The flag clears when the restart is issued (in dry-run: simulated), or — with
-     the setting `0` — when the dongle goes absent; with `0` it is never set.
-   - It shares `actions`, `failures` and backoff with `not_live`: an attempt not
-     followed by `BACKOFF_RESET_LIVE_S` of continuous liveness counts as failed.
+     `trigger=reappeared` and the flag stays pending until the gate opens; the
+     watchdog never `docker start`s a container to serve it.
+   - The flag clears when the restart is issued (in dry-run: simulated), or when a
+     container start is observed (a new `StartedAt`) while the dongle is present and
+     unambiguous, in a tick without a further reappearance: that start re-ran the
+     init (an owner's `docker compose restart ultrafeeder`, a `docker start` after a
+     stop), so no watchdog restart follows. A start while the dongle is absent or
+     ambiguous keeps it pending; any later re-enumeration sets it again. With the
+     setting `0` it is never set, and a flag loaded from `state.json` is dropped on
+     the first tick.
+   - It shares `actions`, `failures` and backoff with `not_live`. Failures and backoff
+     reset only once the decoder has been live for `BACKOFF_RESET_LIVE_S`, counted
+     from the later of its becoming live and the latest attempt (a decoder that
+     stayed live across a short restart was live before it, which proves nothing
+     about the attempt), and only while no reappearance restart is pending. A dongle
+     re-enumerating every minute therefore escalates 30 s → 1800 s and settles at
+     about two restarts an hour instead of the hourly budget. The cost: failures
+     accumulated this way can delay a later genuine `not_live` restart by up to
+     `RESTART_VERIFY_S` + the current backoff (≤ 60 + 1800 s).
      When both triggers are due in one tick there is one restart, `reason=reappeared`.
-   - The watchdog's own `docker restart` does not re-enumerate the USB device (same
-     devnum), so it can never trigger another.
+   - On fermi none of four ultrafeeder restarts re-enumerated the dongle (kernel log,
+     2026-11-28); if a restart ever did, startup grace, backoff and the hourly budget
+     bound it.
 
    With `0` the behaviour is pure layer-0 self-recovery, as before: for setups
    without a bias tee/LNA that prefer no restart while samples advance.
@@ -330,6 +345,8 @@ readsb's own "using device" line by up to 10 s). Watchdog build: 4aca6a1.
 | (b) | watchdog only (original `devices:` compose) | 001/029 → 001/030, `1-1` | never by itself (`error querying device #0` every 16 s, the incident's failure); after the restart: +55 s | `decoder_live` +71 s (≈ 70 s after settle) | `decoder_dead` +21 s, skip `settling`, **one** `decoder_restart` +51 s (reappearance + 50 s), skip `verify_window`, `decoder_live` |
 | (d) | layer 0 + watchdog, **physical move** | 001/030 `1-1` → **003/002 `3-2`** (other controller) | by itself | 13 s after plug-in | `dongle_absent`, `dongle_reappeared old=001/030@1-1 new=003/002@3-2`; **no restart** |
 
+Rows (c) and (d) were measured on build 4aca6a1, before the reappearance restart; with `SDRWD_RESTART_ON_REAPPEARANCE=1` each now ends in one `reason=reappeared` restart — see §6.2.
+
 Acceptance: AC8 met (layer 0 ≤ 30 s after settle: 26 s / 18 s; watchdog alone ≤ 90 s:
 70 s); AC9 met (physical move, matched by VID/PID across bus and path, no action
 needed); AC10 met (fr24, piaware, opensky stayed/returned healthy with no action in
@@ -351,7 +368,7 @@ CI-verifiable:
 7. ruff, mypy --strict, pytest (3.11, 3.13), shellcheck green; FlightSite suites unaffected.
 
 Hardware evidence (fermi, recorded numbers):
-8. Port-disable re-enumeration: decoder advancing ≤ 30 s after settle with layer 0; ≤ 90 s watchdog alone.
+8. Port-disable re-enumeration: decoder advancing ≤ 30 s after settle with layer 0 alone (no bias tee); ≤ 90 s with the watchdog's reappearance restart; ≤ 90 s watchdog alone.
 9. Physical port move recovers with no manual action.
 10. Feeders reconnect without action (observed).
 

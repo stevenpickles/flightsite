@@ -149,8 +149,8 @@ container's start-up init, the bias tee, runs again), bounded by backoff and an 
 budget; and the watchdog README's hardware
 checks (`dmesg` for `error -71`, `vcgencmd get_throttled`, cable, port, powered hub,
 heat, ferrite), because software makes a flap cheap but does not stop it. Budgets:
-decoding again ≤ 30 s after the dongle settles with layer 0, ≤ 90 s with the watchdog
-alone. **Residual:** a USB controller teardown and rebind can leave even layer 0's bind
+decoding again ≤ 30 s after the dongle settles with layer 0 alone (no bias tee),
+≤ 90 s with the watchdog's reappearance restart, ≤ 90 s with the watchdog alone. **Residual:** a USB controller teardown and rebind can leave even layer 0's bind
 mount stale (the watchdog's restart covers it, if installed); with a bias-tee-powered
 LNA (`READSB_ENABLE_BIASTEE`), layer 0 alone is not enough — ultrafeeder enables the
 bias tee only at container start, so a power-losing replug leaves samples flowing

@@ -77,7 +77,9 @@ containers any power over the host. The full analysis, budgets and hardware test
    (8 s + 40 s, giving readsb's own retry loop its chance first); the watchdog and the
    container are past a 120 s startup grace; the 60 s verify window after the
    previous attempt has passed; backoff (30 s doubling to 30 min, reset
-   only after 10 min continuously live) and an hourly budget (6) allow it. Every timer
+   only after 10 min continuously live counted from the latest attempt at the
+   earliest, and not while a reappearance restart is pending) and an hourly budget
+   (6) allow it. Every timer
    uses the monotonic clock. Backoff and budget are persisted to
    `/run/flightsite-sdr-watchdog/state.json` **before** acting, tagged with the kernel
    `boot_id`, so a crash-looping watchdog cannot reset them.
@@ -90,9 +92,17 @@ containers any power over the host. The full analysis, budgets and hardware test
    changed sysfs path/bus/device number; never the first sighting at start) that
    stays present and unambiguous for `SDRWD_SETTLE_S` restarts the decoder once
    (`reason=reappeared`), whether or not it reads live. Every gate of decision 4
-   except liveness and the decoder grace applies, with the same budget and backoff;
-   a blocked restart stays pending (persisted in `state.json`) until the gate opens.
-   `0` keeps pure layer-0 self-recovery.
+   except liveness and the decoder grace applies, sharing the budget and backoff
+   (liveness for the backoff reset counted from the attempt, so a dongle
+   re-enumerating every minute escalates to the 30 min cap; the cost is that such
+   failures can delay a later `not_live` restart by up to verify + backoff). A
+   pending restart is cleared by an observed container start with the dongle present
+   (that start re-ran the init); otherwise it stays pending (persisted in
+   `state.json`) and is retried when the gate opens; the watchdog never
+   `docker start`s a container for it. On fermi none of four ultrafeeder restarts
+   re-enumerated the dongle (kernel log, 2026-11-28); if a restart ever did, startup
+   grace, backoff and the hourly budget bound it. `0` keeps pure layer-0
+   self-recovery and drops a saved pending restart.
 6. **Feeders are observed, never acted on.** Feeder containers
    (`SDRWD_FEEDER_CONTAINERS`) are inspected and their health transitions logged.
 7. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
