@@ -20,6 +20,7 @@ impact, mitigation, status, and related roadmap slices. Statuses: `open`,
 | R-10 | Single-maintainer / agent-drift process risk | Medium | Medium | open | all |
 | R-11 | WebSocket fan-out with multiple browser clients | Low | Medium | open | 010, 049 |
 | R-12 | Timezone/DST correctness errors | Medium | Medium | open | 031, 036 |
+| R-13 | RTL-SDR USB flap / re-enumeration leaves the decoder dead | Medium | High | open | 103 |
 
 ## Detail
 
@@ -129,6 +130,36 @@ calculations are classic DST bug territory.
 **Mitigation:** UTC-only storage and APIs (SPEC §15); single timezone-conversion
 utility path on each side; explicit DST-transition fixtures in analytics bucketing
 tests (slice 031) and day-boundary tests (slice 036).
+
+### R-13 — RTL-SDR USB flap / re-enumeration
+A marginal USB link (cable, port, heat, hub) makes the dongle drop off the bus and come
+back with a new device number. With the common `devices: - /dev/bus/usb:/dev/bus/usb`
+mapping the decoder container never sees the new node, and readsb retries forever: on
+the owner's receiver (2026-11-27) one flap cost 18 h 41 m of zero messages, with
+FlightSite and every feeder starved, until the container was restarted by hand. The
+decoder stack is outside FlightSite (SPEC §11), so FlightSite can only report it
+(`receiver_offline`, `decoder_down`).
+**Mitigation (slice 103, [ADR-0018](adr/0018-host-sdr-watchdog.md)):** layer 0 — the
+documented ultrafeeder hot-plug configuration (bind-mounted `/dev/bus/usb` plus
+`device_cgroup_rules: ["c 189:* rwm"]`), so readsb reopens a re-enumerated dongle by
+itself; an optional host watchdog (`deploy/sdr-watchdog/`) that restarts the decoder
+container when it has stopped processing samples while the dongle is present and
+settled, and by default once after every settled dongle reappearance (so the
+container's start-up init, the bias tee, runs again), bounded by backoff and an hourly
+budget; and the watchdog README's hardware
+checks (`dmesg` for `error -71`, `vcgencmd get_throttled`, cable, port, powered hub,
+heat, ferrite), because software makes a flap cheap but does not stop it. Budgets:
+decoding again ≤ 30 s after the dongle settles with layer 0 alone (no bias tee),
+≤ 90 s with the watchdog's reappearance restart, ≤ 90 s with the watchdog alone. **Residual:** a USB controller teardown and rebind can leave even layer 0's bind
+mount stale (the watchdog's restart covers it, if installed); with a bias-tee-powered
+LNA (`READSB_ENABLE_BIASTEE`), layer 0 alone is not enough — ultrafeeder enables the
+bias tee only at container start, so a power-losing replug leaves samples flowing
+with the LNA off (fermi, 2026-11-28: 0 messages for 49 min) until the watchdog's
+reappearance restart (default on) or a manual restart; a dongle that stays
+absent, or two indistinguishable dongles without `SDRWD_USB_SERIAL`, is not
+recoverable in software and remains a visible `decoder_down`; both layers are owner
+actions on the decoder stack, so an install that applies neither keeps the original
+exposure, so this risk stays `open`.
 
 ## Maintenance Rules
 

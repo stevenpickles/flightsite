@@ -15,6 +15,7 @@ thirty seconds and between them account for most first-install failures.
 - [6. First-run setup](#6-first-run-setup)
 - [7. Verify the install](#7-verify-the-install)
 - [Feeders (optional)](#feeders)
+- [SDR dongle resilience (optional)](#sdr-dongle-resilience)
 - [8. Upgrading](#8-upgrading)
 - [9. Troubleshooting](#9-troubleshooting)
 
@@ -376,6 +377,60 @@ Without it, those rows read `unknown` — everything else on the page still work
 Per-network **stats links** are secrets: paste each full URL into the stats-URL field
 of its entry in Settings → Feeders (or `feeders.stats_urls` in `secrets.yaml`). They
 are never shown back, only linked through FlightSite.
+
+---
+
+## SDR dongle resilience
+
+Optional (slice 103), and about your **decoder stack**, not FlightSite. When an RTL-SDR
+dongle drops off the USB bus and comes back (`usb … error -71` in `dmesg`), it gets a
+new device number. With the common `devices: - /dev/bus/usb:/dev/bus/usb` line,
+ultrafeeder never sees the new node and decodes nothing until someone restarts it —
+FlightSite shows the receiver offline and raises `decoder_down`, but cannot fix it. The
+full manual is [`deploy/sdr-watchdog/README.md`](../deploy/sdr-watchdog/README.md),
+which starts with the hardware causes worth fixing first; the decision is
+[ADR-0018](adr/0018-host-sdr-watchdog.md).
+
+**1. Apply ultrafeeder's hot-plug configuration (recommended).** Merge
+[`deploy/sdr-watchdog/compose.ultrafeeder.example.yaml`](../deploy/sdr-watchdog/compose.ultrafeeder.example.yaml)
+into the `ultrafeeder` service of your decoder stack's compose file: remove the
+`devices:` block, add the `device_cgroup_rules` line and the `/dev/bus/usb` volume. Read
+[SECURITY.md §11](SECURITY.md#11-host-side-sdr-watchdog-and-usb-hot-plug-optional)
+first: the rule lets the container open any USB device on the host. Then recreate the
+container (`restart` is not enough) and check it:
+
+```bash
+cd /opt/adsb                       # wherever your decoder stack's compose file lives
+docker compose config --quiet && docker compose up -d ultrafeeder
+docker exec ultrafeeder ls /dev/bus/usb/*    # matches `ls /dev/bus/usb/*` on the host
+```
+
+**With the bias tee (`READSB_ENABLE_BIASTEE`), step 1 alone is not enough.**
+ultrafeeder switches the bias tee — the power for an LNA on the coax — on only when the
+container starts. A replug that cuts the dongle's power switches it off, and with
+hot-plug readsb reopens the dongle without a container restart: it processes samples
+but decodes almost nothing until someone restarts ultrafeeder. Install the watchdog
+(step 2): by default it restarts the decoder once after every dongle reappearance.
+
+**2. Optionally install the watchdog.** A small root systemd service on the host that
+restarts the decoder container if it stops processing samples while the dongle is
+present, and once after the dongle reappears — the backstop for the cases step 1
+cannot cover. It needs `/usr/bin/python3`
+3.11+ (Debian 12 / Raspberry Pi OS bookworm or newer) and installs nothing from PyPI.
+Install it from a **tagged checkout** of the release you run:
+
+```bash
+git clone --depth 1 --branch vX.Y.Z https://github.com/stevenpickles/flightsite
+sudo flightsite/deploy/sdr-watchdog/install.sh --dry-run    # preview, changes nothing
+sudo flightsite/deploy/sdr-watchdog/install.sh
+journalctl -u flightsite-sdr-watchdog -n 20                 # event=start, event=config
+```
+
+The defaults fit a stock ultrafeeder stack; settings live in
+`/etc/flightsite/sdr-watchdog.env`. The installer probes the decoder's `stats.json`
+once and stops if it cannot read it (`--force` overrides): if the ultrafeeder web UI
+is not on host port 8080, set `SDRWD_STATS_URL` in that file first. Stop it (`sudo systemctl stop
+flightsite-sdr-watchdog`) while you work on the decoder stack or the dongle.
 
 ---
 
