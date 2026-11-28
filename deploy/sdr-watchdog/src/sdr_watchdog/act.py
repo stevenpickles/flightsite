@@ -26,10 +26,23 @@ from sdr_watchdog.policy import (
     decide,
     initial_state,
     record_restart_result,
+    skip_fields,
 )
 from sdr_watchdog.state import StateStore
 
 STATUS_VERSION = 1
+# Consecutive failed ticks (≈ 1 min at the default 5 s tick) after which the loop gives
+# up: exit 1 and let systemd restart it, instead of petting WATCHDOG=1 while doing nothing.
+MAX_CONSECUTIVE_TICK_ERRORS = 12
+
+
+class TickErrorLimitError(Exception):
+    """Observing/deciding failed ``consecutive`` ticks in a row (last: ``error``)."""
+
+    def __init__(self, error: str, consecutive: int) -> None:
+        super().__init__(f"{consecutive} consecutive tick errors, last {error}")
+        self.error = error
+        self.consecutive = consecutive
 
 
 @dataclass(frozen=True)
@@ -137,7 +150,7 @@ def _skip_for_stop(
         for a in actions
         if not isinstance(a, Restart) and not (isinstance(a, Log) and a.event == "decoder_restart")
     ]
-    kept.append(Log("decoder_restart_skipped", {"reason": "stopping"}))
+    kept.append(Log("decoder_restart_skipped", skip_fields(after, "stopping")))
     state = replace(
         after,
         persisted=before.persisted,
@@ -171,6 +184,7 @@ class Watchdog:
         self._boot_id = ""
         self._saved: Any = None
         self._tick_error: str | None = None
+        self._tick_errors = 0
         self.state: State | None = None
 
     @property
@@ -236,7 +250,7 @@ class Watchdog:
             # Last check right before acting: a stop that landed after _plan (during
             # the log writes) still wins. The attempt never happened, so keep the
             # previous budget and backoff.
-            self.deps.logger.event("decoder_restart_skipped", {"reason": "stopping"})
+            self.deps.logger.event("decoder_restart_skipped", skip_fields(state, "stopping"))
             return replace(
                 state,
                 persisted=self.state.persisted,
@@ -259,8 +273,10 @@ class Watchdog:
 
     def _guarded_tick(self) -> None:
         """One loop tick: an unexpected error while observing/deciding is logged (once
-        per change of error type) and the loop carries on; errors acting on the
-        decision or writing state.json/status.json propagate (the process exits 1).
+        per change of error type) and the loop carries on, until
+        ``MAX_CONSECUTIVE_TICK_ERRORS`` ticks in a row failed (:class:`TickErrorLimitError`);
+        errors acting on the decision or writing state.json/status.json propagate (the
+        process exits 1).
         """
         try:
             plan = self._plan()
@@ -269,8 +285,12 @@ class Watchdog:
             if error != self._tick_error:
                 self.deps.logger.event("tick_error", {"error": error})
             self._tick_error = error
+            self._tick_errors += 1
+            if self._tick_errors >= MAX_CONSECUTIVE_TICK_ERRORS:
+                raise TickErrorLimitError(error, self._tick_errors) from exc
             return
         self._tick_error = None
+        self._tick_errors = 0
         self._execute(plan)
 
     def run(self, wait: Callable[[float], bool]) -> None:

@@ -169,6 +169,7 @@ def test_reappearance_restarts_once_after_settle_and_grace(tmp_path: Path) -> No
             "attempt": "1",
             "backoff_s": "30.0",
             "dry_run": "false",
+            "stats_error": "none",
         }
     ]
 
@@ -308,7 +309,7 @@ def test_absent_dongle_never_restarts_and_logs_once_per_change(tmp_path: Path) -
     assert len(h.lines) == lines_after_settling_in  # nothing per tick
     assert len(h.named("dongle_absent")) == 1
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "absent"}
+        {"event": "decoder_restart_skipped", "reason": "absent", "stats_error": "http_404"}
     ]
     assert len(h.named("decoder_dead")) == 1
 
@@ -340,7 +341,11 @@ def test_ambiguous_dongle_takes_no_action(tmp_path: Path) -> None:
     h.run_for(600)
     assert h.restarts() == 0
     assert h.named("dongle_ambiguous") == [{"event": "dongle_ambiguous", "count": "2"}]
-    assert {"event": "decoder_restart_skipped", "reason": "ambiguous"} in h.events
+    assert {
+        "event": "decoder_restart_skipped",
+        "reason": "ambiguous",
+        "stats_error": "none",
+    } in h.events
 
 
 def test_serial_disambiguates_two_dongles(tmp_path: Path) -> None:
@@ -373,7 +378,7 @@ def test_stopped_container_is_never_started_or_restarted(tmp_path: Path) -> None
     assert h.restarts() == 0
     assert not any(call[1] in ("start", "restart") for call in h.docker.calls)
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "not_running"}
+        {"event": "decoder_restart_skipped", "reason": "not_running", "stats_error": "http_404"}
     ]
 
 
@@ -386,7 +391,7 @@ def test_paused_or_restarting_container_is_never_restarted(tmp_path: Path, flag:
     assert h.restarts() == 0
     assert not any(call[1] in ("start", "restart", "unpause") for call in h.docker.calls)
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": flag}
+        {"event": "decoder_restart_skipped", "reason": flag, "stats_error": "http_404"}
     ]
 
 
@@ -397,7 +402,7 @@ def test_missing_container_is_never_acted_on(tmp_path: Path) -> None:
     h.run_for(3600)
     assert h.restarts() == 0
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "missing"}
+        {"event": "decoder_restart_skipped", "reason": "missing", "stats_error": "http_404"}
     ]
 
 
@@ -411,7 +416,11 @@ def test_startup_grace_from_watchdog_start(tmp_path: Path) -> None:
     h.tick()
     h.run_for(CFG.startup_grace_s - CFG.tick_s)
     assert times == []
-    assert {"event": "decoder_restart_skipped", "reason": "startup_grace"} in h.events
+    assert {
+        "event": "decoder_restart_skipped",
+        "reason": "startup_grace",
+        "stats_error": "none",
+    } in h.events
     h.run_for(2 * CFG.tick_s)
     assert len(times) == 1
     assert CFG.startup_grace_s <= times[0] - start < CFG.startup_grace_s + CFG.tick_s
@@ -442,7 +451,7 @@ def test_docker_unreachable_takes_no_action(tmp_path: Path, mode: str) -> None:
     assert h.restarts() == 0
     assert len(h.named("docker_unreachable")) == 1
     assert h.named("decoder_restart_skipped") == [
-        {"event": "decoder_restart_skipped", "reason": "docker_unreachable"}
+        {"event": "decoder_restart_skipped", "reason": "docker_unreachable", "stats_error": "none"}
     ]
 
 
@@ -515,7 +524,11 @@ def test_stop_requested_during_observe_prevents_the_restart(tmp_path: Path) -> N
     assert h.restarts() == 0
     assert not any(call[1] == "restart" for call in h.docker.calls)
     assert h.named("decoder_restart") == []
-    assert {"event": "decoder_restart_skipped", "reason": "stopping"} in h.events
+    assert {
+        "event": "decoder_restart_skipped",
+        "reason": "stopping",
+        "stats_error": "none",
+    } in h.events
     # The skipped attempt consumed no budget and recorded no action.
     assert h.results[-1].state.persisted.actions == ()
     assert h.results[-1].state.last_action is None
@@ -538,7 +551,11 @@ def test_stop_landing_during_the_restart_log_write_still_prevents_it(
     h.stats.alive = False
     h.run_for(120)
     assert not any(call[1] == "restart" for call in h.docker.calls)
-    assert {"event": "decoder_restart_skipped", "reason": "stopping"} in h.events
+    assert {
+        "event": "decoder_restart_skipped",
+        "reason": "stopping",
+        "stats_error": "none",
+    } in h.events
     assert h.results[-1].state.persisted.actions == ()
     assert h.results[-1].state.last_action is None
 
@@ -732,6 +749,7 @@ def test_verify_window_holds_off_a_retry_after_a_failed_restart(tmp_path: Path) 
     assert h.named("decoder_restart_skipped")[-1] == {
         "event": "decoder_restart_skipped",
         "reason": "verify_window",
+        "stats_error": "none",
     }
     h.run_for(cfg.restart_verify_s)
     assert h.clock.now - attempt_at >= cfg.restart_verify_s
@@ -854,3 +872,45 @@ def test_container_stopped_after_fakes_round_trip(tmp_path: Path) -> None:
     assert obs.docker.decoder is not None
     assert obs.docker.decoder.running is False
     assert obs.docker.feeders == {}
+
+
+# --- diagnosability: the last stats error on the decision lines (R3) ----------
+
+
+def test_misconfigured_stats_url_names_the_error_on_every_decision_line(tmp_path: Path) -> None:
+    # A wrong SDRWD_STATS_URL (e.g. the UI is not on host port 8080): stats is always
+    # 404 while the dongle is present and the container healthy.
+    h = started(tmp_path)
+    h.stats.mode = "404"
+    h.run_for(CFG.liveness_window_s + CFG.startup_grace_s + 60)
+    assert h.restarts() >= 1
+    dead, restart = h.named("decoder_dead"), h.named("decoder_restart")
+    skipped = h.named("decoder_restart_skipped")
+    assert dead and restart and skipped
+    for event in (*dead, *restart, *skipped):
+        assert event["stats_error"] == "http_404", event
+
+
+def test_documents_that_stop_advancing_report_stats_error_none(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    h.stats.alive = False  # readsb writes stats.json but processes no samples
+    h.run_for(CFG.liveness_window_s + 15)
+    assert [e["stats_error"] for e in h.named("decoder_dead")] == ["none"]
+
+
+def test_stop_skip_carries_the_stats_error(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    inner = h.deps.observe
+
+    def observe_then_stop() -> Observation:
+        obs = inner()
+        if h.results and h.results[-1].state.decoder_status == "dead":
+            h.stop_requested = True
+        return obs
+
+    h.watchdog.deps = replace(h.deps, observe=observe_then_stop)
+    h.stats.mode = "refused"
+    h.run_for(180)
+    stopping = [e for e in h.named("decoder_restart_skipped") if e["reason"] == "stopping"]
+    assert stopping
+    assert stopping[0]["stats_error"].startswith("fetch_failed:")

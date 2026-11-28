@@ -235,7 +235,9 @@ _MISSING_MARKERS = ("No such object", "No such container")
 
 def inspect_container(run: Runner, docker: str, name: str) -> ContainerState:
     """Inspect one container; raise :class:`DockerUnreachableError` if Docker is not usable."""
-    argv = [docker, "inspect", "--format", "{{json .State}}", name]
+    # ``--type container``: a same-named image or volume reads as missing, not as an
+    # unusable Docker.
+    argv = [docker, "inspect", "--type", "container", "--format", "{{json .State}}", name]
     try:
         result = run(argv, INSPECT_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:

@@ -162,6 +162,7 @@ class FakeDocker:
     restart_stderr: str = ""
     calls: list[list[str]] = field(default_factory=list)
     broken: set[str] = field(default_factory=set)  # names whose inspect output is garbage
+    images: set[str] = field(default_factory=set)  # image/volume names (not containers)
     restarts: list[str] = field(default_factory=list)
     on_restart: list[object] = field(default_factory=list)
     _restart_count: int = 0
@@ -181,11 +182,17 @@ class FakeDocker:
             )
         verb, name = argv[1], argv[-1]
         if verb == "inspect":
-            assert argv[2:4] == ["--format", "{{json .State}}"]
+            typed = argv[2:4] == ["--type", "container"]
+            assert argv[-3:-1] == ["--format", "{{json .State}}"]
             if self.mode == "garbage" or name in self.broken:
                 return RunResult(0, "<<not json>>", "")
             c = self.containers.get(name)
+            if c is None and name in self.images and not typed:
+                # An untyped inspect describes the same-named image: it has no .State.
+                return RunResult(0, "null\n", "")
             if c is None:
+                if typed:
+                    return RunResult(1, "", f"Error: No such container: {name}\n")
                 return RunResult(1, "", f"Error: No such object: {name}\n")
             state: dict[str, object] = {
                 "Running": c.running,

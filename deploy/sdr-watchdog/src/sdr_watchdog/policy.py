@@ -82,6 +82,7 @@ class State:
     last_advance_mono: float | None = None
     live_since_mono: float | None = None
     decoder_status: DecoderStatus = "unknown"
+    stats_error: str | None = None  # this tick's stats fetch/parse error, None if a document
     # dongle
     dongle_status: DongleStatus = "unknown"
     dongle_device: UsbDevice | None = None
@@ -164,7 +165,9 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
         if status == "live":
             out.append(Log("decoder_live"))
         elif status == "dead":
-            out.append(Log("decoder_dead", {"since_s": round(age, 1)}))
+            out.append(
+                Log("decoder_dead", {"since_s": round(age, 1), "stats_error": _err(stats.error)})
+            )
     return replace(
         s,
         prev_doc_now=prev_now,
@@ -172,7 +175,13 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
         last_advance_mono=last_advance,
         live_since_mono=live_since,
         decoder_status=status,
+        stats_error=stats.error,
     )
+
+
+def _err(error: str | None) -> str:
+    """The stats error for a log line: ``none`` when documents merely stopped advancing."""
+    return "none" if error is None else error
 
 
 def _device_key(dev: UsbDevice) -> tuple[str, int | None, int | None]:
@@ -346,7 +355,12 @@ def decide(
     reason = _skip_reason(obs, s, cfg, now, recent)
     if reason is not None:
         if reason != s.skip_reason:
-            logs.append(Log("decoder_restart_skipped", {"reason": reason}))
+            logs.append(
+                Log(
+                    "decoder_restart_skipped",
+                    {"reason": reason, "stats_error": _err(s.stats_error)},
+                )
+            )
         if reason == "budget" and not s.budget_exhausted_logged:
             until = recent[0].mono + HOUR_S - now
             logs.append(Log("budget_exhausted", {"until_s": round(until, 1)}))
@@ -371,6 +385,7 @@ def decide(
                 "attempt": attempt,
                 "backoff_s": backoff,
                 "dry_run": cfg.dry_run,
+                "stats_error": _err(s.stats_error),
             },
         )
     )
@@ -381,6 +396,11 @@ def decide(
         mono=now, target=target, reason=RESTART_REASON, attempt=attempt, dry_run=cfg.dry_run
     )
     return actions, replace(s, persisted=persisted, skip_reason=None, last_action=last)
+
+
+def skip_fields(state: State, reason: SkipReason) -> dict[str, FieldValue]:
+    """The fields of a ``decoder_restart_skipped`` line decided outside :func:`decide`."""
+    return {"reason": reason, "stats_error": _err(state.stats_error)}
 
 
 def record_restart_result(state: State, ok: bool, rc: int) -> State:

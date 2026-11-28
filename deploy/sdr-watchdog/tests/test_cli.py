@@ -201,6 +201,48 @@ def test_tick_error_is_logged_again_after_a_good_tick(tmp_path: Path) -> None:
     ]
 
 
+def test_twelve_consecutive_tick_errors_stop_the_watchdog_with_exit_1(
+    tmp_path: Path, restore_signals: None
+) -> None:
+    """A persistent error must not leave systemd petted by a watchdog that does nothing."""
+    h = Harness(tmp_path)
+    calls: list[int] = []
+
+    def broken() -> Observation:
+        calls.append(1)
+        h.clock.advance(h.cfg.tick_s)  # the fake clock makes every wait zero-length
+        if len(calls) >= 20:
+            signal.raise_signal(signal.SIGTERM)  # bounds the test if the loop never gives up
+        raise RuntimeError("persistent")
+
+    rc, _, err = run_main([], harness_env(h), deps=replace(h.deps, observe=broken))
+    assert rc == EXIT_RUNTIME
+    assert len(calls) == 12
+    assert h.named("tick_error") == [{"event": "tick_error", "error": "RuntimeError"}]
+    assert h.named("stop") == [
+        {"event": "stop", "reason": "error", "error": "RuntimeError", "consecutive": "12"}
+    ]
+    assert "RuntimeError" in err
+
+
+def test_a_good_tick_resets_the_consecutive_tick_error_count(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.sysfs.plug()
+    h.start()
+    inner = h.deps.observe
+    script = ["err"] * 11 + ["ok"] + ["err"] * 11 + ["ok"]
+
+    def scripted() -> Observation:
+        if script.pop(0) == "err":
+            raise RuntimeError("x")
+        return inner()
+
+    h.watchdog.deps = replace(h.deps, observe=scripted)
+    h.watchdog.run(lambda _s: not script)  # 22 failures in all, never 12 in a row
+    assert script == []
+    assert len(h.named("tick_error")) == 2
+
+
 def test_state_write_failure_in_loop_exits_1(tmp_path: Path, restore_signals: None) -> None:
     h = Harness(tmp_path)
     h.sysfs.plug()
@@ -305,6 +347,8 @@ def test_status_and_journal_contain_only_effective_config(tmp_path: Path) -> Non
         "name",
         "signal",
         "error",
+        "stats_error",
+        "consecutive",
         *h.cfg.env_items(),
     }
     for event in h.events:

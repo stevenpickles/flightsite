@@ -20,7 +20,7 @@ from dataclasses import replace
 from types import FrameType
 from typing import TextIO
 
-from sdr_watchdog.act import Deps, Watchdog, monotonic
+from sdr_watchdog.act import Deps, TickErrorLimitError, Watchdog, monotonic
 from sdr_watchdog.config import Config, ConfigError, load_config
 from sdr_watchdog.logfmt import Logger
 from sdr_watchdog.notify import Notifier
@@ -122,6 +122,12 @@ def main(
         watchdog = Watchdog(cfg, d, should_stop=stop.is_set)
         watchdog.start()
         watchdog.run(stop.wait)
+    except TickErrorLimitError as exc:
+        d.logger.event(
+            "stop", {"reason": "error", "error": exc.error, "consecutive": exc.consecutive}
+        )
+        traceback.print_exc(file=err)
+        return EXIT_RUNTIME
     except Exception as exc:
         d.logger.event("stop", {"reason": "error", "error": type(exc).__name__})
         traceback.print_exc(file=err)

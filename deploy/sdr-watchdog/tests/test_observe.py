@@ -202,7 +202,15 @@ def test_inspect_running_container_with_health() -> None:
         exists=True, running=True, started_at="2026-11-27T10:00:00.000000000Z", health="healthy"
     )
     assert docker.calls == [
-        ["/usr/bin/docker", "inspect", "--format", "{{json .State}}", "ultrafeeder"]
+        [
+            "/usr/bin/docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{json .State}}",
+            "ultrafeeder",
+        ]
     ]
 
 
@@ -232,6 +240,17 @@ def test_inspect_missing_container() -> None:
     assert inspect_container(docker, "/usr/bin/docker", "ultrafeeder") == ContainerState(
         exists=False
     )
+
+
+def test_a_same_named_image_or_volume_is_missing_not_docker_unreachable() -> None:
+    # Without ``--type container`` docker inspect would describe the image instead.
+    docker = FakeDocker(images={"ultrafeeder"})
+    assert inspect_container(docker, "/usr/bin/docker", "ultrafeeder") == ContainerState(
+        exists=False
+    )
+    obs = observe_docker(docker, Config(feeder_containers=()))
+    assert obs.reachable is True
+    assert obs.decoder == ContainerState(exists=False)
 
 
 def test_inspect_no_such_container_wording() -> None:
