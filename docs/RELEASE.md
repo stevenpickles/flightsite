@@ -58,7 +58,10 @@ upgrade notes and known issues called out).
 Every release branch must complete all applicable items:
 
 - [ ] Version selected (SemVer-appropriate for the changes)
-- [ ] Version bumped (backend package, frontend package, image tags)
+- [ ] Version bumped (backend package, frontend package, image tags, and the host SDR
+  watchdog in `deploy/sdr-watchdog/pyproject.toml` + `src/sdr_watchdog/__init__.py`,
+  which follows the FlightSite version; `uv lock` in both `backend/` and
+  `deploy/sdr-watchdog/`)
 - [ ] `CHANGELOG.md` generated and curated on the release branch
 - [ ] Migration validation: fresh DB and upgrade fixtures migrate cleanly
 - [ ] Full CI green (backend, frontend, security, Docker workflows)

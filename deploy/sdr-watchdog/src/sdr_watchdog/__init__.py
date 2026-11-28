@@ -3,4 +3,4 @@
 Standard library only (Python 3.11+). See docs/design/103-sdr-watchdog.md.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.13.1"
