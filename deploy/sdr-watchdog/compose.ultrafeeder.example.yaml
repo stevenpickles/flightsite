@@ -1,0 +1,59 @@
+# Layer 0 — let ultrafeeder see a re-enumerated RTL-SDR dongle (the real fix).
+#
+# This is a SNIPPET to merge into the ultrafeeder service of YOUR decoder stack's
+# docker-compose.yml (e.g. /opt/adsb/docker-compose.yml). It is not a complete
+# compose file and nothing in FlightSite applies it for you; neither install.sh
+# nor the watchdog ever edits your compose file or its .env.
+#
+# Why:
+#   With `devices: - /dev/bus/usb:/dev/bus/usb`, Docker resolves the device list
+#   once, at container start: it creates only the nodes present at that moment in
+#   the container's private /dev and allows only those in the device cgroup. When
+#   the dongle drops off the bus and comes back (USB `error -71` flaps), the kernel
+#   gives it a NEW device number (/dev/bus/usb/001/016 instead of 001/002). That
+#   node never appears inside the container, so readsb retries
+#   "rtlsdr: error querying device #0" forever. On fermi.local (2026-11-27) that
+#   cost 18 h 41 m of zero messages until the container was restarted by hand.
+#   See docs/design/103-sdr-watchdog.md §1.
+#
+#   Bind-mounting the host's /dev/bus/usb directory instead shows every node the
+#   host has, including ones created later, and the cgroup rule below allows the
+#   container to open them. readsb's own 15 s retry loop then reopens the dongle by
+#   itself within seconds of it settling.
+#
+# Source: this is upstream's own recommendation — the docker-adsb-ultrafeeder
+#   README and sample compose (github.com/sdr-enthusiasts/docker-adsb-ultrafeeder),
+#   which state the container "will automatically recover if you 'hot plug' your
+#   dongle" when configured this way. A `devices:` line is the deviation.
+#
+# Security implication:
+#   "c 189:* rwm" lets the container open ANY USB character device (major 189)
+#   that is present now or plugged in later — not just the SDR. Any USB device on
+#   the host becomes reachable from inside ultrafeeder. That is the price of
+#   hot-plug; accept it knowingly (docs/adr/0018-host-sdr-watchdog.md, SECURITY.md).
+#
+# Apply (a recreate is required; `docker compose restart` keeps the old device
+# configuration):
+#   cd /opt/adsb            # wherever your decoder stack's compose file lives
+#   docker compose config --quiet && docker compose up -d ultrafeeder
+#
+# Verify:
+#   docker exec ultrafeeder ls /dev/bus/usb/*
+#   Unplug/replug the dongle (or wait for the next flap), then run it again: the
+#   list must show the NEW node number (compare with `ls /dev/bus/usb/*` on the
+#   host), and `docker logs --since 2m ultrafeeder` shows readsb finding the
+#   dongle again without a container restart.
+#
+# Residual case (why the watchdog still exists as a backstop): if the whole USB
+# controller is torn down and rebound, the host's /dev/bus/usb tree is replaced
+# and this bind mount can go stale. The watchdog restarts the decoder then.
+
+services:
+  ultrafeeder:
+    # devices:                    # REMOVE this block — it snapshots device nodes
+    #   - /dev/bus/usb:/dev/bus/usb   # at container start (the incident above)
+    device_cgroup_rules:
+      - "c 189:* rwm"             # USB character devices (major 189), any minor
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb # host view of USB nodes, including future ones
+      # ...keep your existing ultrafeeder volumes here as well

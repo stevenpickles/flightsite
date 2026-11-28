@@ -1,0 +1,99 @@
+# FlightSite SDR watchdog — restarts the decoder container (ultrafeeder) when it
+# stops processing samples while the RTL-SDR dongle is present and settled.
+# Installed by deploy/sdr-watchdog/install.sh; see deploy/sdr-watchdog/README.md,
+# docs/adr/0018-host-sdr-watchdog.md and docs/design/103-sdr-watchdog.md.
+#
+# Notes on the non-obvious directives:
+#   After=docker.service      Order after Docker when both start at boot, but do NOT
+#                             Requires=/BindsTo= it: a Docker restart or a stopped
+#                             Docker must not stop the watchdog (it just logs
+#                             docker_unreachable and keeps observing).
+#   StartLimitIntervalSec=0   Restart=always + RestartSec=10 already rate-limits
+#                             restarts; the default start limit (5 in 10 s) would
+#                             otherwise let systemd give up on a crash loop for good.
+#                             The persisted state.json keeps the restart budget
+#                             across watchdog restarts, so looping cannot reset it.
+#   Type=notify / WatchdogSec The process sends READY=1 once and WATCHDOG=1 after
+#                             every completed tick (default 5 s). A tick wedged for
+#                             60 s (hung docker or HTTP call past its timeout) gets
+#                             the process killed and restarted.
+#   NotifyAccess=main         Only the python process may notify; the docker CLI
+#                             children it spawns cannot.
+#   PYTHONPATH                The package lives in /opt/flightsite-sdr-watchdog and
+#                             is run with the system python (stdlib only, no venv).
+#                             -s keeps user site-packages out of the import path.
+#   PYTHONDONTWRITEBYTECODE   /opt is read-only under ProtectSystem=strict; do not
+#                             even try to write __pycache__ there.
+#   PYTHONUNBUFFERED          Journal lines appear immediately, not when a block
+#                             buffer fills.
+#   DOCKER_CONFIG             The docker CLI wants a writable config dir; $HOME is
+#                             hidden by ProtectHome and the rest of the filesystem
+#                             is read-only, so point it into the runtime directory.
+#                             systemd does not expand $RUNTIME_DIRECTORY inside
+#                             Environment=, hence the literal path.
+#   RuntimeDirectory*         /run/flightsite-sdr-watchdog holds state.json (restart
+#                             budget, backoff; tagged with the kernel boot_id) and
+#                             status.json. Preserve=yes keeps it across service
+#                             restarts so a crash loop cannot reset the budget; it
+#                             is a tmpfs, so a reboot clears it anyway.
+#   Hardening                 ProtectSystem=strict leaves the whole filesystem
+#                             read-only except the runtime directory. Reading
+#                             /sys/bus/usb and /proc/sys/kernel/random/boot_id still
+#                             works (ProtectKernelTunables only makes them
+#                             read-only), and connecting to /var/run/docker.sock
+#                             works on a read-only mount (connect() on a socket
+#                             inode is not a filesystem write). The service runs as
+#                             root because talking to docker.sock is root-equivalent
+#                             anyway; the hardening limits what a bug can touch.
+#                             AF_UNIX = docker.sock + sd_notify, AF_INET/AF_INET6 =
+#                             the readsb stats URL (127.0.0.1:8080 by default).
+
+[Unit]
+Description=FlightSite SDR watchdog (restart the decoder after a dongle re-enumeration)
+Documentation=https://github.com/stevenpickles/flightsite/blob/main/deploy/sdr-watchdog/README.md
+After=docker.service
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+NotifyAccess=main
+WatchdogSec=60
+EnvironmentFile=/etc/flightsite/sdr-watchdog.env
+Environment=PYTHONPATH=/opt/flightsite-sdr-watchdog
+Environment=PYTHONDONTWRITEBYTECODE=1
+Environment=PYTHONUNBUFFERED=1
+Environment=DOCKER_CONFIG=/run/flightsite-sdr-watchdog/docker
+ExecStart=/usr/bin/python3 -s -m sdr_watchdog
+Restart=always
+RestartSec=10
+SyslogIdentifier=flightsite-sdr-watchdog
+
+RuntimeDirectory=flightsite-sdr-watchdog
+RuntimeDirectoryMode=0755
+RuntimeDirectoryPreserve=yes
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# Extra, cheap hardening: the watchdog needs no /dev nodes (it reads sysfs, not
+# /dev/bus/usb), never sets the clock or hostname, and creates no namespaces.
+# PrivateDevices keeps /dev/null & co. (DevicePolicy=closed), so subprocess
+# redirection still works. UMask=0022 on purpose: status.json is meant to be
+# readable by unprivileged users (it holds no secrets).
+PrivateDevices=yes
+ProtectClock=yes
+ProtectKernelLogs=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target
