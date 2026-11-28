@@ -13,16 +13,29 @@
 #                             otherwise let systemd give up on a crash loop for good.
 #                             The persisted state.json keeps the restart budget
 #                             across watchdog restarts, so looping cannot reset it.
+#   RestartPreventExitStatus=2  Exit code 2 is a configuration error: retrying the
+#                             same file every 10 s forever helps nobody, so the unit
+#                             lands in "failed" instead. Fix the env file, then
+#                             `systemctl restart flightsite-sdr-watchdog`.
 #   Type=notify / WatchdogSec The process sends READY=1 once and WATCHDOG=1 after
-#                             every completed tick (default 5 s), and again just
-#                             before a docker restart (which may block for up to
-#                             SDRWD_DOCKER_TIMEOUT_S, default 60 s). 90 s covers that
-#                             plus a tick; a process wedged past it (hung call
-#                             beyond its timeout) is killed and restarted.
+#                             every observe, after every completed tick (default 5 s)
+#                             and just before a docker restart. So the longest gap
+#                             between pings is one observe (HTTP timeout <= 30 s +
+#                             10 s docker inspect x (decoder + at most 4 feeders)
+#                             <= 80 s) or one restart (SDRWD_DOCKER_TIMEOUT_S <= 80 s,
+#                             default 60 s); 90 s covers either. A process wedged
+#                             past it (hung call beyond its timeout) is killed and
+#                             restarted.
+#   KillMode=mixed            SIGTERM goes to the python process only: an in-flight
+#                             `docker restart` child is not killed mid-call. The
+#                             watchdog finishes that call, then exits; anything left
+#                             after TimeoutStopSec gets SIGKILL.
 #   NotifyAccess=main         Only the python process may notify; the docker CLI
 #                             children it spawns cannot.
 #   PYTHONPATH                The package lives in /opt/flightsite-sdr-watchdog and
 #                             is run with the system python (stdlib only, no venv).
+#                             -P keeps the working directory off sys.path (a
+#                             planted module there cannot shadow the stdlib) and
 #                             -s keeps user site-packages out of the import path.
 #   PYTHONDONTWRITEBYTECODE   /opt is read-only under ProtectSystem=strict; do not
 #                             even try to write __pycache__ there.
@@ -65,9 +78,11 @@ Environment=PYTHONPATH=/opt/flightsite-sdr-watchdog
 Environment=PYTHONDONTWRITEBYTECODE=1
 Environment=PYTHONUNBUFFERED=1
 Environment=DOCKER_CONFIG=/run/flightsite-sdr-watchdog/docker
-ExecStart=/usr/bin/python3 -s -m sdr_watchdog
+ExecStart=/usr/bin/python3 -P -s -m sdr_watchdog
 Restart=always
 RestartSec=10
+RestartPreventExitStatus=2
+KillMode=mixed
 SyslogIdentifier=flightsite-sdr-watchdog
 
 RuntimeDirectory=flightsite-sdr-watchdog

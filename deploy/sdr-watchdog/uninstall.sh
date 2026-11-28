@@ -10,6 +10,7 @@ set -euo pipefail
 
 readonly UNIT_NAME="flightsite-sdr-watchdog.service"
 readonly UNIT_FILE="/etc/systemd/system/${UNIT_NAME}"
+readonly DROPIN_DIR="/etc/systemd/system/${UNIT_NAME}.d"
 readonly INSTALL_ROOT="/opt/flightsite-sdr-watchdog"
 readonly ENV_DIR="/etc/flightsite"
 readonly ENV_FILE="${ENV_DIR}/sdr-watchdog.env"
@@ -24,6 +25,7 @@ Usage: sudo $(basename -- "$0") [--dry-run] [--purge] [--help]
 
 Stop and disable ${UNIT_NAME}, then remove:
   ${UNIT_FILE}
+  ${DROPIN_DIR}/  (local drop-in overrides, if any)
   ${INSTALL_ROOT}/
   ${STATE_DIR}/  (runtime state: restart budget, status.json)
 and run systemctl daemon-reload.
@@ -83,8 +85,13 @@ main() {
         log "${UNIT_NAME} is not installed; nothing to stop."
     fi
 
-    if [[ -e "${UNIT_FILE}" ]]; then
-        run rm -f -- "${UNIT_FILE}"
+    if [[ -e "${UNIT_FILE}" || -e "${DROPIN_DIR}" ]]; then
+        if [[ -e "${UNIT_FILE}" ]]; then
+            run rm -f -- "${UNIT_FILE}"
+        fi
+        if [[ -e "${DROPIN_DIR}" ]]; then
+            run rm -rf -- "${DROPIN_DIR}"
+        fi
         run systemctl daemon-reload
     fi
     if systemctl is-failed --quiet "${UNIT_NAME}" 2>/dev/null; then

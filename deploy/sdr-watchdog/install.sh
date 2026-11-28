@@ -39,11 +39,12 @@ Install or upgrade the FlightSite SDR watchdog:
   unit     ${SRC_UNIT}
         -> ${UNIT_DIR}/${UNIT_NAME}
 then validate the configuration (--check-config), enable the service and
-start it (or restart it if it is already running, so an upgrade takes effect).
+(re)start it, so an upgrade takes effect.
 
 Options:
   --dry-run   print every action and change nothing (does not need root)
   --no-start  install and enable, but do not start or restart the service
+              (a running service keeps the previous version until restarted)
   --help      show this help
 
 Requires root, ${PYTHON} >= 3.11, the docker CLI and systemd.
@@ -153,18 +154,19 @@ install_env_file() {
         log "Keeping existing ${ENV_FILE} (never overwritten)."
         return
     fi
-    if [[ ! -d "${ENV_DIR}" ]]; then
-        run install -d -m 0755 -o root -g root "${ENV_DIR}"
-    fi
     run install -m 0644 -o root -g root "${SRC_ENV}" "${ENV_FILE}"
 }
 
+# Create the directories, or normalise the owner and mode of existing ones
+# (install -d on an existing directory just resets them).
+install_dirs() {
+    run install -d -m 0755 -o root -g root "${ENV_DIR}"
+    run install -d -m 0755 -o root -g root "${INSTALL_ROOT}"
+}
+
 # Copy the package into a staging directory next to its final place (same
-# filesystem, so the swap is a rename), without __pycache__ or *.pyc.
+# filesystem, so the swap below is two renames), without __pycache__ or *.pyc.
 stage_package() {
-    if [[ ! -d "${INSTALL_ROOT}" ]]; then
-        run install -d -m 0755 -o root -g root "${INSTALL_ROOT}"
-    fi
     if [[ "${DRY_RUN}" -eq 1 ]]; then
         STAGING_PREVIEW="${INSTALL_ROOT}/.staging.XXXXXX"
         log "+ mktemp -d ${STAGING_PREVIEW}"
@@ -191,15 +193,19 @@ check_config() {
     fi
     load_env_file "${env_source}"
     check_docker
-    log "+ env -i PYTHONPATH=${pythonpath} <${env_source}> ${PYTHON} -B -s -m ${PACKAGE_NAME} --check-config"
-    # Read-only, so it runs in --dry-run too (-B: never writes bytecode).
+    log "+ env -i PYTHONPATH=${pythonpath} <${env_source}> ${PYTHON} -B -P -s -m ${PACKAGE_NAME} --check-config"
+    # Read-only, so it runs in --dry-run too (-B: never writes bytecode; -P: the
+    # current directory is not put on sys.path, so nothing there can shadow a module).
     if ! env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin PYTHONPATH="${pythonpath}" \
         "${ENV_ASSIGNMENTS[@]+"${ENV_ASSIGNMENTS[@]}"}" \
-        "${PYTHON}" -B -s -m "${PACKAGE_NAME}" --check-config; then
+        "${PYTHON}" -B -P -s -m "${PACKAGE_NAME}" --check-config; then
         die "configuration check failed for ${env_source}; fix it and re-run (nothing was enabled or restarted)"
     fi
 }
 
+# Two renames (old aside, new in), not one atomic swap: for a brief window there
+# is no package at the final path. A failure there is recoverable by re-running
+# the installer; the previous copy stays at .sdr_watchdog.old until then.
 swap_package() {
     local final="${INSTALL_ROOT}/${PACKAGE_NAME}" old="${INSTALL_ROOT}/.${PACKAGE_NAME}.old"
     if [[ "${DRY_RUN}" -eq 1 ]]; then
@@ -221,26 +227,24 @@ install_unit() {
     run systemctl daemon-reload
 }
 
+# Enable, then an unconditional restart: it starts a stopped unit and restarts a
+# running or still-activating one (an is-active check would miss "activating").
 enable_and_start() {
+    run systemctl enable "${UNIT_NAME}"
     if [[ "${NO_START}" -eq 1 ]]; then
-        run systemctl enable "${UNIT_NAME}"
         if systemctl is-active --quiet "${UNIT_NAME}"; then
             log "Note: ${UNIT_NAME} is running the previous version until: systemctl restart ${UNIT_NAME}"
         fi
         return
     fi
-    if systemctl is-active --quiet "${UNIT_NAME}"; then
-        run systemctl enable "${UNIT_NAME}"
-        run systemctl restart "${UNIT_NAME}"
-    else
-        run systemctl enable --now "${UNIT_NAME}"
-    fi
+    run systemctl restart "${UNIT_NAME}"
 }
 
 main() {
     parse_args "$@"
     [[ "${DRY_RUN}" -eq 1 ]] && log "Dry run: printing actions, changing nothing."
     preflight
+    install_dirs
     install_env_file
     stage_package
     check_config
