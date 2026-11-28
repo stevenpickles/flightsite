@@ -245,7 +245,7 @@ def _present_log(dev: UsbDevice) -> Log:
     return Log("dongle_present", {"sysfs": dev.sysfs, "bus": dev.busnum, "dev": dev.devnum})
 
 
-def _fold_docker(docker: DockerObs, s: State, now: float, out: list[Log]) -> State:
+def _fold_docker(docker: DockerObs, prev: State, s: State, now: float, out: list[Log]) -> State:
     if not docker.reachable:
         if s.docker_reachable is not False:
             out.append(Log("docker_unreachable"))
@@ -262,6 +262,17 @@ def _fold_docker(docker: DockerObs, s: State, now: float, out: list[Log]) -> Sta
             decoder_started_at=started,
             container_started_mono=now if started is not None else s.container_started_mono,
         )
+        if (
+            started is not None
+            and s.dongle_status == "present"
+            and s.reappearances == prev.reappearances
+            and s.persisted.reappearance_pending
+        ):
+            # Someone (an operator, compose) started the container with the dongle
+            # present: its start-up init re-ran, so the pending restart is done. A start
+            # while the dongle is absent or ambiguous, or in the tick of a further
+            # reappearance, keeps it. The watchdog's own restart already cleared it.
+            s = replace(s, persisted=replace(s.persisted, reappearance_pending=False))
 
     health = dict(s.feeder_health)
     for name, container in docker.feeders.items():
@@ -369,7 +380,7 @@ def decide(
     logs: list[Log] = []
     s = _fold_liveness(obs.stats, state, cfg, now, logs)
     s = _fold_dongle(obs.dongle, s, now, logs)
-    s = _fold_docker(obs.docker, s, now, logs)
+    s = _fold_docker(obs.docker, state, s, now, logs)
 
     recent = recent_actions(s.persisted, now)
     persisted = replace(

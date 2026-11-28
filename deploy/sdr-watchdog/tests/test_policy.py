@@ -1098,11 +1098,16 @@ def test_reappearance_while_the_container_cannot_be_restarted_stays_pending(
     _open_gate(h, gate)
     h.step()
     opened = h.clock.now
-    h.run_for(CFG.startup_grace_s + 30)
+    h.run_for(3600)
+    if gate in ("not_running", "missing"):
+        # Someone started it again with the dongle present: that start re-ran the
+        # container init, so the watchdog has nothing left to do.
+        assert times == []
+        assert h.named("decoder_restart") == []
+        assert pending(h) is False
+        return
     assert len(times) == 1
-    # A container that was started again gets its startup grace first.
-    wait = CFG.startup_grace_s if gate in ("not_running", "missing") else 0
-    assert wait <= times[0] - opened < wait + CFG.tick_s
+    assert times[0] - opened < CFG.tick_s
     assert restart_reasons(h) == ["reappeared"]
     assert pending(h) is False
 
@@ -1121,6 +1126,90 @@ def test_further_reappearances_while_pending_rearm_settle_and_restart_once(
     assert len(times) == 1
     assert CFG.settle_s <= times[0] - seen < CFG.settle_s + CFG.tick_s
     assert restart_reasons(h) == ["reappeared"]
+
+
+MANUAL_START = "2026-11-28T15:00:00.000000000Z"
+
+
+def test_owner_restart_after_a_replug_clears_the_pending_restart(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    reappear(h)
+    h.step()
+    assert pending(h) is True
+    # A few seconds later the owner restarts ultrafeeder by hand: its init re-ran.
+    h.docker.containers["ultrafeeder"].started_at = MANUAL_START
+    h.step()
+    assert pending(h) is False
+    h.run_for(3600)
+    assert times == []
+    assert h.named("decoder_restart") == []
+    assert h.named("decoder_restart_skipped") == []
+
+
+def test_owner_restart_while_the_budget_is_exhausted_clears_the_pending_restart(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    for i in range(CFG.budget_per_hour):
+        before = len(times)
+        reappear(h, devnum=10 + i)
+        while len(times) == before:
+            h.step()
+    reappear(h, devnum=20)  # the 7th replug in the hour
+    while skip_reason(h) != "budget":
+        h.step()
+    assert pending(h) is True
+    h.run_for(60)
+    h.docker.containers["ultrafeeder"].started_at = MANUAL_START
+    h.step()
+    assert pending(h) is False
+    h.run_for(2 * 3600)
+    assert len(times) == CFG.budget_per_hour
+    assert restart_reasons(h) == ["reappeared"] * CFG.budget_per_hour
+
+
+def test_container_start_while_the_dongle_is_absent_keeps_the_restart_pending(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    c = h.docker.containers["ultrafeeder"]
+    c.running = False
+    reappear(h)
+    h.run_for(30)
+    h.sysfs.unplug()
+    h.step()
+    c.running = True
+    c.started_at = MANUAL_START  # started while the dongle is gone: init cannot reach it
+    h.step()
+    assert pending(h) is True
+    h.run_for(60)
+    reappear(h, devnum=9)
+    h.run_for(3600)
+    assert len(times) == 1
+    assert restart_reasons(h) == ["reappeared"]
+    assert pending(h) is False
+
+
+def test_container_start_seen_with_a_new_reappearance_keeps_the_restart_pending(
+    tmp_path: Path,
+) -> None:
+    h = started(tmp_path)
+    times = record_restarts(h)
+    c = h.docker.containers["ultrafeeder"]
+    c.running = False
+    reappear(h)
+    h.run_for(30)
+    c.running = True
+    c.started_at = MANUAL_START
+    reappear(h, devnum=9)  # the start and a re-enumeration land in the same tick
+    assert pending(h) is True
+    h.run_for(3600)
+    assert len(times) == 1
+    assert restart_reasons(h) == ["reappeared"]
+    assert pending(h) is False
 
 
 def test_dead_decoder_and_reappearance_due_together_restart_once_as_reappeared(
