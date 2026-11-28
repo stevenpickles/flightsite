@@ -1,0 +1,201 @@
+"""Act / persist / report: execute policy actions and run the tick loop.
+
+All I/O primitives are injected (:class:`Deps`) so the whole loop runs under test
+with fakes: observer, docker runner, monotonic clock, state store, boot id,
+notifier and logger.
+"""
+
+from __future__ import annotations
+
+import subprocess
+import time
+from collections.abc import Callable
+from dataclasses import asdict, dataclass
+from typing import Any
+
+from sdr_watchdog import __version__
+from sdr_watchdog.config import Config
+from sdr_watchdog.logfmt import Logger, excerpt
+from sdr_watchdog.observe import Observation, Runner
+from sdr_watchdog.policy import (
+    Log,
+    PolicyAction,
+    Restart,
+    State,
+    budget_left,
+    decide,
+    initial_state,
+    record_restart_result,
+)
+from sdr_watchdog.state import StateStore
+
+STATUS_VERSION = 1
+
+
+@dataclass(frozen=True)
+class RestartOutcome:
+    ok: bool
+    rc: int
+    stderr: str
+
+
+def restart_container(run: Runner, docker: str, name: str, timeout_s: float) -> RestartOutcome:
+    """``docker restart -t 20 <name>`` via argv. Never ``docker start``."""
+    argv = [docker, "restart", "-t", "20", name]
+    try:
+        result = run(argv, timeout_s)
+    except subprocess.TimeoutExpired:
+        return RestartOutcome(ok=False, rc=-1, stderr=f"timed out after {timeout_s:g}s")
+    except (OSError, subprocess.SubprocessError) as exc:
+        return RestartOutcome(ok=False, rc=-1, stderr=f"{type(exc).__name__}: {exc}")
+    return RestartOutcome(ok=result.returncode == 0, rc=result.returncode, stderr=result.stderr)
+
+
+def status_document(state: State, cfg: Config, now: float) -> dict[str, Any]:
+    """The ``status.json`` document (§4.4) — derived only from state and effective config."""
+    dev = state.dongle_device if state.dongle_status == "present" else None
+    advance = state.last_advance_mono
+    advance_age = None if advance is None else round(now - advance, 1)
+    last = None if state.last_action is None else asdict(state.last_action)
+    return {
+        "version": STATUS_VERSION,
+        "updated_mono": now,
+        "dongle": {
+            "present": state.dongle_status in ("present", "ambiguous"),
+            "sysfs": None if dev is None else dev.sysfs,
+            "busnum": None if dev is None else dev.busnum,
+            "devnum": None if dev is None else dev.devnum,
+            "reappearances": state.reappearances,
+        },
+        "decoder": {
+            "live": state.decoder_status == "live",
+            "last_advance_age_s": advance_age,
+        },
+        "last_action": last,
+        "budget_left": budget_left(state.persisted, cfg, now),
+        "dry_run": cfg.dry_run,
+    }
+
+
+def action_to_json(action: PolicyAction) -> dict[str, Any]:
+    if isinstance(action, Log):
+        return {"type": "log", "event": action.event, "fields": dict(action.fields)}
+    return {"type": "restart", "target": action.target, "attempt": action.attempt}
+
+
+@dataclass(frozen=True)
+class TickResult:
+    now: float
+    observation: Observation
+    actions: list[PolicyAction]
+    state: State
+
+    def to_json(self) -> dict[str, Any]:
+        return {
+            "now_mono": self.now,
+            "observation": asdict(self.observation),
+            "decision": {
+                "decoder": self.state.decoder_status,
+                "dongle": self.state.dongle_status,
+                "skip_reason": self.state.skip_reason,
+                "actions": [action_to_json(a) for a in self.actions],
+            },
+        }
+
+
+@dataclass(frozen=True)
+class Deps:
+    observe: Callable[[], Observation]
+    run: Runner
+    clock: Callable[[], float]
+    store: StateStore
+    boot_id: Callable[[], str]
+    logger: Logger
+    notify: Callable[[str], None]
+
+
+class Watchdog:
+    """Owns the policy state between ticks and performs the I/O around ``decide``.
+
+    ``persist=False`` (``--once``) never writes ``state.json`` or ``status.json``.
+    """
+
+    def __init__(self, cfg: Config, deps: Deps, *, persist: bool = True) -> None:
+        self.cfg = cfg
+        self.deps = deps
+        self.persist = persist
+        self._boot_id = ""
+        self._saved: Any = None
+        self.state: State | None = None
+
+    @property
+    def _writes_state(self) -> bool:
+        # Dry-run simulates actions in memory only, so it never consumes the real budget.
+        return self.persist and not self.cfg.dry_run
+
+    def start(self) -> None:
+        d = self.deps
+        d.logger.event("start", {"version": __version__, "dry_run": self.cfg.dry_run})
+        d.logger.event("config", dict(self.cfg.env_items()))
+        self._boot_id = d.boot_id()
+        now = d.clock()
+        loaded = d.store.load(self._boot_id, now)
+        if loaded.discarded is not None:
+            d.logger.event("state_discarded", {"reason": loaded.discarded})
+        self.state = initial_state(now, loaded.persisted)
+        self._saved = loaded.persisted if loaded.discarded is None else None
+
+    def _save_state(self, state: State) -> None:
+        if self._writes_state and state.persisted != self._saved:
+            self.deps.store.save(state.persisted, self._boot_id)
+            self._saved = state.persisted
+
+    def tick(self) -> TickResult:
+        if self.state is None:
+            raise RuntimeError("Watchdog.start() was not called")
+        d = self.deps
+        observation = d.observe()
+        now = d.clock()
+        actions, state = decide(observation, self.state, self.cfg, now)
+        for action in actions:
+            if isinstance(action, Log):
+                d.logger.event(action.event, action.fields)
+            elif isinstance(action, Restart):
+                state = self._restart(action, state)
+        self._save_state(state)
+        if self.persist:
+            d.store.save_status(status_document(state, self.cfg, now))
+        self.state = state
+        return TickResult(now=now, observation=observation, actions=actions, state=state)
+
+    def _restart(self, action: Restart, state: State) -> State:
+        if self.cfg.dry_run or not self.persist:
+            return state  # belt and braces: the policy emits no Restart in dry-run
+        # Persist the attempt BEFORE acting, so a crash cannot reset the budget.
+        self._save_state(state)
+        outcome = restart_container(
+            self.deps.run, self.cfg.docker, action.target, float(self.cfg.docker_timeout_s)
+        )
+        if not outcome.ok:
+            self.deps.logger.event(
+                "restart_failed", {"rc": outcome.rc, "stderr": excerpt(outcome.stderr)}
+            )
+        return record_restart_result(state, outcome.ok, outcome.rc)
+
+    def run(self, wait: Callable[[float], bool]) -> None:
+        """Tick until ``wait(seconds)`` returns True (stop requested)."""
+        ready = False
+        while True:
+            began = self.deps.clock()
+            self.tick()
+            if not ready:
+                self.deps.notify("READY=1")
+                ready = True
+            self.deps.notify("WATCHDOG=1")
+            elapsed = self.deps.clock() - began
+            if wait(max(0.0, self.cfg.tick_s - elapsed)):
+                return
+
+
+def monotonic() -> float:
+    return time.monotonic()
