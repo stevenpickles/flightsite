@@ -3,7 +3,9 @@ import { Link } from "react-router-dom";
 import { HealthCard } from "@/features/health/components/HealthCard";
 import { StatusPill } from "@/features/health/components/StatusPill";
 import {
+  feederPresentation,
   feederStatePresentation,
+  NOT_SENDING_PRESENTATION,
   worstFeederState,
 } from "@/features/feeders/lib/status";
 import { useFeedersQuery } from "@/lib/api/feeders";
@@ -51,22 +53,38 @@ export function FeedersSummaryCard() {
     );
   }
 
-  const upCount = data.feeders.filter((feeder) => feeder.state === "up").length;
+  // A feeder the backend judged to be forwarding nothing (roadmap slice 107)
+  // is not counted as up, whatever its own status says.
+  const notSendingCount = data.feeders.filter(
+    (feeder) => feederPresentation(feeder) === NOT_SENDING_PRESENTATION,
+  ).length;
+  const upCount = data.feeders.filter(
+    (feeder) => feeder.state === "up" && feeder.not_sending == null,
+  ).length;
   const worst = worstFeederState(data.feeders.map((feeder) => feeder.state));
-  const presentation = feederStatePresentation(worst);
+  const presentation =
+    notSendingCount > 0 && (worst === "up" || worst === "degraded")
+      ? NOT_SENDING_PRESENTATION
+      : feederStatePresentation(worst);
+  const summary =
+    notSendingCount > 0
+      ? `${upCount} of ${data.feeders.length} feeds up, ${notSendingCount} not sending`
+      : `${upCount} of ${data.feeders.length} feeds up`;
 
   return (
     <HealthCard
       titleId="receiver-feeders-summary"
       title="Feeders"
       status={
-        <StatusPill tone={presentation.tone} label={presentation.label} />
+        <StatusPill
+          tone={presentation.tone}
+          label={presentation.label}
+          icon={presentation.icon}
+        />
       }
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-sm">
-          {`${upCount} of ${data.feeders.length} feeds up`}
-        </p>
+        <p className="text-sm">{summary}</p>
         <Link
           to="/receiver/feeders"
           className="text-sm text-accent underline-offset-4 hover:underline"

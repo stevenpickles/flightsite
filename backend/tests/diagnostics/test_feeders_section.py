@@ -89,6 +89,7 @@ async def test_no_feeders_configured_is_all_zeros_and_ok() -> None:
         "degraded": 0,
         "down": 0,
         "unknown": 0,
+        "not_sending": 0,
         "docker_socket": "unset",
     }
     assert payload["status"] == STATUS_OK
@@ -117,6 +118,7 @@ async def test_states_are_counted_from_the_report() -> None:
         "degraded": 1,
         "down": 0,
         "unknown": 1,
+        "not_sending": 0,
         "docker_socket": "available",
     }
     # Degraded and unknown feeders inform; they do not move the banner.
@@ -139,6 +141,25 @@ async def test_a_mapping_report_and_plain_string_states_are_read_too() -> None:
 
     assert payload["feeders"]["down"] == 1
     assert payload["feeders"]["docker_socket"] == "unreachable"
+
+
+async def test_not_sending_feeders_are_counted_and_move_nothing() -> None:
+    """Slice 107: a subset of up/degraded, not a fifth state, and no roll-up."""
+    report = {
+        "feeders": [
+            {"name": "flightaware", "state": "up", "not_sending": {"reason": "decoder_down"}},
+            {"name": "opensky", "state": "up", "not_sending": {"reason": "no_data_sent"}},
+            {"name": "fr24", "state": "up", "not_sending": None},
+        ],
+        "docker_socket": "unset",
+    }
+    payload = await _collect(
+        settings=_settings(["flightaware", "opensky", "fr24"]), feeders=_Service(report)
+    )
+
+    assert payload["feeders"]["up"] == 3
+    assert payload["feeders"]["not_sending"] == 2
+    assert payload["status"] == STATUS_OK
 
 
 async def test_a_report_property_is_read_as_well_as_a_method() -> None:
@@ -208,6 +229,7 @@ def test_the_served_payload_validates_and_carries_the_section(isolated_data_dir:
         "degraded",
         "down",
         "unknown",
+        "not_sending",
         "docker_socket",
     }
     assert "feeders" in body["recent_errors"]

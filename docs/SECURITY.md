@@ -253,7 +253,8 @@ Slice 103 ships two optional pieces for the **decoder stack**, not for FlightSit
 lets ultrafeeder see a re-enumerated RTL-SDR dongle ("layer 0"), and a host systemd
 service that restarts the decoder container when it has stopped processing samples
 (`deploy/sdr-watchdog/`). Neither is installed by FlightSite's `compose.yaml`, and
-neither changes a FlightSite container, image or API.
+neither changes a FlightSite container, image or API. Slice 107 added an opt-in,
+read-only view of the watchdog's status for the Health page (below).
 
 ### Layer 0: the decoder container can open every USB device
 
@@ -291,6 +292,21 @@ Running it is a trust decision of the same kind as the opt-in socket in §10: a
 compromise of the watchdog process would be a compromise of the host. To pause it for
 maintenance, `sudo systemctl stop flightsite-sdr-watchdog`; to remove it,
 `deploy/sdr-watchdog/uninstall.sh`.
+
+### The Health page's watchdog card (slice 107, opt-in)
+
+The one place FlightSite touches the watchdog is a **read-only** bind mount of its
+runtime directory into the backend container, commented out in `compose.yaml` by
+default ([INSTALL.md](INSTALL.md#sdr-dongle-resilience), step 3). It is a one-way,
+read-only view, unlike the Docker socket in §10: the backend can read `status.json` and
+cannot write the directory, so it gains no power over the watchdog or the decoder. The
+directory also holds `state.json`, which is mode `0600` and root-owned, so the
+unprivileged backend user cannot read it (and FlightSite never tries). Of `status.json`,
+`GET /api/v1/diagnostics` publishes an allowlist only (`docs/API.md` §3.11): dongle
+presence and reappearance count, decoder liveness, the last action's time, container
+name, reason and outcome, the hourly budget left and the dry-run flag. The dongle's
+sysfs path and bus/device numbers and the restart's exit code are never published, and
+the two free-text fields are matched against strict token patterns first.
 
 ## 12. Reporting
 

@@ -49,7 +49,9 @@ from flightsite.demo import DEFAULT_CENTER, DemoAdapter, demo_enabled
 from flightsite.demo.airframes import seed_demo_metadata
 from flightsite.demo.decoder_outage import scripted_decoder_health
 from flightsite.demo.feeders import demo_probes
+from flightsite.demo.sdr_watchdog import demo_watchdog_status
 from flightsite.diagnostics.errors import error_ring, secrets_from_settings
+from flightsite.diagnostics.sdr_watchdog import file_source as watchdog_file_source
 from flightsite.enrichment import (
     ROUTES_SOURCE,
     EnrichmentService,
@@ -60,7 +62,7 @@ from flightsite.enrichment import (
 from flightsite.enrichment.service import build_economy, build_provider
 from flightsite.feeders.service import FeederService
 from flightsite.ingest import IngestionService, Position
-from flightsite.ingest.health import AdapterHealth
+from flightsite.ingest.health import AdapterHealth, HealthState
 from flightsite.live import LiveStore
 from flightsite.logging import DEFAULT_LOG_DIR, configure_logging, install_error_capture
 from flightsite.maintenance import MaintenanceService, RouteCachePruner
@@ -449,6 +451,23 @@ def _record_feeder_episode(app: FastAPI) -> Callable[[FeederEpisode], None]:
     return record
 
 
+def decoder_down_reading(health: HealthProbe) -> Callable[[], bool]:
+    """The feeder service's ``decoder_down`` reading over a decoder health probe.
+
+    Down only on evidence: a decoder never yet reached reads ``down`` by
+    default (before the first poll, or a URL that has never answered), and
+    that says nothing about whether it stopped feeding anyone (slice 107).
+    """
+
+    def decoder_down() -> bool:
+        reading = health()
+        return (
+            reading is not None and reading.has_ever_connected and reading.state is HealthState.DOWN
+        )
+
+    return decoder_down
+
+
 def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
     """Construct the feeder status service (slice 077, ADR-0017).
 
@@ -462,9 +481,18 @@ def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
     stand-in from :func:`flightsite.demo.feeders.demo_probes`, so the page,
     the gap timeline and the activity events all have something to show with
     no feeder on the network. The Docker socket is never used in demo mode.
+
+    The decoder's connection health feeds the "not sending" overlay (issue
+    #290) through the same late probe the activity feed and the self-alerts
+    read; in demo mode that is the self-alerts' scripted outage, so the
+    Feeders page shows the overlay once an hour alongside the raised alert.
     """
     feeders = settings.feeders
     demo = demo_enabled()
+    health = _decoder_health(app)
+    if demo:
+        health = scripted_decoder_health(health)
+
     options: dict[str, Any] = {
         "database": app.state.database,
         "entries": feeders.entries,
@@ -472,6 +500,7 @@ def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
         "poll_interval_s": feeders.poll_interval_s,
         "clock": utc_now_ms,
         "on_transition": _record_feeder_episode(app),
+        "decoder_down": decoder_down_reading(health),
     }
     if demo:
         options["probes"] = demo_probes(feeders.entries)
@@ -1109,6 +1138,11 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
     # activity feed through `_record_feeder_episode`. Constructing it opens
     # nothing and starts no task.
     app.state.feeders = _build_feeders(app, settings)
+    # The optional host SDR watchdog's status file (slice 107, issue #291,
+    # ADR-0018 amendment): read per diagnostics request through the opt-in,
+    # read-only compose mount; absent means "not installed". Demo mode reads a
+    # scripted document instead.
+    app.state.sdr_watchdog = demo_watchdog_status if demo_enabled() else watchdog_file_source()
     # Receiver self-alerts (slice 088, issue #231): evaluated on every
     # receiver-metrics sample rather than on a task of its own, and handing
     # raises and restores to the activity service's pending queue above.
