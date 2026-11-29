@@ -3193,6 +3193,8 @@ slices:
       - deploy/sdr-watchdog/
       - docs/adr/0018-host-sdr-watchdog.md
       - docs/design/105-sdr-watchdog-hardening.md
+      - docs/design/103-sdr-watchdog.md
+      - docs/SECURITY.md
     preferred_agent: opus
     risk_level: medium
     notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
