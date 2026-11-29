@@ -8,15 +8,45 @@ owns these same tables.
 One query shape, three callers
 -------------------------------
 
-:func:`_joined_query` is the single ``SELECT`` the sightings list, the
-per-aircraft sightings list and the Aircraft page's future "recent sightings"
-panel all build on: ``sightings`` LEFT JOINed to the resolved metadata,
-operator group and classification tables the same way
-:mod:`flightsite.api.history` joins them for ``aircraft`` — so a sighting row
-and a historical aircraft row describe an airframe's type/operator/
-classification identically. ``sightings`` INNER JOINs to ``aircraft`` (never
-LEFT): every sighting row has an ``aircraft_id`` by construction (SPEC §18),
-so there is nothing to preserve by outer-joining it.
+:func:`page_query` is the single ``SELECT`` the sightings list and the
+per-aircraft sightings list (its ``icao`` filter used alone) both issue. Its
+display half, :func:`_joined_query`, joins the resolved metadata, operator
+group and classification tables the same way :mod:`flightsite.api.history`
+joins them for ``aircraft`` — so a sighting row and a historical aircraft row
+describe an airframe's type/operator/classification identically.
+
+Choosing the page, then joining it (slice 110, issues #241 and #272)
+---------------------------------------------------------------------
+
+:func:`page_query` is a *deferred join*. An inner query chooses the page —
+``SELECT id FROM sightings WHERE … ORDER BY <key>, id LIMIT … OFFSET …`` —
+and the outer query joins the display columns onto those (at most ``limit``)
+rows and re-applies the same order. Every filter is phrased on ``sightings``
+(:func:`_filters`; ``icao`` included), so for every sort key except the three
+metadata ones the inner query reads that one table and nothing else; for
+``tail``, ``aircraft_type`` and ``operator`` it joins ``aircraft`` and the
+resolved metadata, the two tables those keys read. Both halves were measured
+on slice 050's three-year Scenario A volume (1.64M sightings;
+``docs/design/110-sightings-query-cost.md`` has the tables):
+
+* **#241.** The single joined ``SELECT`` this replaces let SQLite choose the
+  join order, and once ``ANALYZE`` statistics existed (the daily
+  ``PRAGMA optimize`` can write them) it planned the default page as
+  ``SCAN aircraft`` → ``SEARCH sightings USING INDEX ix_sightings_aircraft``
+  → sort every row: 2.8 s against 0.3 ms from ``ix_sightings_started``. A
+  one-table ORDER BY … LIMIT has no join order to get wrong; it walks the
+  index whatever the statistics say.
+* **#272.** For the unindexed numeric keys the same joined ``SELECT`` walked
+  ``ix_sightings_aircraft`` and fetched every sighting by rowid in airframe
+  order to feed a sort of whole display rows — 10-18 s over Since T0. The
+  inner query is one pass over the table sorting bare keys.
+
+``aircraft`` is LEFT JOINed in both halves. Every sighting has one (SPEC §18,
+a ``NOT NULL`` foreign key), so the rows are the INNER JOIN's; LEFT fixes the
+join order — SQLite never puts the right-hand table of a LEFT JOIN outside
+the left — so a metadata sort's inner query is driven by ``sightings`` too.
+``tests/perf/storage/test_sightings_plans.py`` pins every plan with and
+without statistics.
 
 Total is omitted, not computed
 --------------------------------
@@ -83,7 +113,12 @@ Sightings page can order it (``ended_at``, the two altitudes,
 ``operator``, which order by joined metadata no index on ``sightings`` could
 cover). Since slice 098 the page asks for a time window, today's by default,
 so what such a sort scans is the window rather than the table; over the whole
-history it is a pass over every sighting.
+history it is a pass over every sighting. Slice 110 measured that pass over
+slice 050's three years (1.64M sightings, development machine): 0.25-0.5 s
+for every unindexed numeric key, 1.4-2.2 s for ``aircraft_type`` and
+``operator`` and ~3.5 s for ``tail`` — the text keys pay for 1.64M metadata
+lookups, which no index on ``sightings`` could save
+(``docs/design/110-sightings-query-cost.md``).
 
 That is a write-cost decision rather than an oversight: every index on
 ``sightings`` is maintained on the INSERT *and* on each 30-second flush that
@@ -118,7 +153,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, or_, select
+from sqlalchemy import ColumnElement, Select, Subquery, UnaryExpression, func, or_, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
 
@@ -159,6 +194,10 @@ SORT_COLUMNS: Final[Mapping[str, Any]] = {
     ),
     "operator": func.lower(AircraftMetadataResolved.operator_name),
 }
+
+#: The sort keys that read joined metadata rather than ``sightings`` alone, so
+#: the page-choosing query (:func:`page_query`) has to join for them.
+_METADATA_SORTS: Final[frozenset[str]] = frozenset({"tail", "aircraft_type", "operator"})
 
 #: §3.6's documented default.
 DEFAULT_SORT: Final[Literal["started_at"]] = "started_at"
@@ -243,19 +282,24 @@ def _direction(column: Any, order: str) -> UnaryExpression[Any]:
     return ordered.nulls_last()
 
 
-def _joined_query() -> Select[Any]:
-    """The shared ``sightings`` → aircraft → resolved metadata → classification join.
+def _joined_query(page: Subquery) -> Select[Any]:
+    """The display join, over the page of sighting ids :func:`page_query` chose.
 
-    ``sightings`` drives the join and INNER JOINs to ``aircraft`` (see the
-    module docstring); resolved metadata, operator group and classification
-    stay LEFT JOINed exactly as :func:`flightsite.api.history._joined_query`
-    joins them, so an airframe with no resolved metadata or classification
-    still produces a row, with ``null`` fields (§2.7).
+    The page drives: each of its (at most ``limit``) ids finds its sighting by
+    primary key, and that sighting LEFT JOINs to ``aircraft`` — the same rows
+    an INNER JOIN would give, since every sighting has its airframe (SPEC §18,
+    a ``NOT NULL`` foreign key), but a join order SQLite may not invert (see
+    the module docstring). Resolved metadata, operator group and
+    classification stay LEFT JOINed exactly as
+    :func:`flightsite.api.history._joined_query` joins them, so an airframe
+    with no resolved metadata or classification still produces a row, with
+    ``null`` fields (§2.7).
     """
     return (
         select(*_LIST_COLUMNS)
-        .select_from(Sighting)
-        .join(Aircraft, Aircraft.id == Sighting.aircraft_id)
+        .select_from(page)
+        .join(Sighting, Sighting.id == page.c.id)
+        .outerjoin(Aircraft, Aircraft.id == Sighting.aircraft_id)
         .outerjoin(AircraftMetadataResolved, AircraftMetadataResolved.icao24 == Aircraft.icao24)
         .outerjoin(OperatorGroup, OperatorGroup.id == AircraftMetadataResolved.operator_group_id)
         .outerjoin(AircraftClassification, AircraftClassification.icao24 == Aircraft.icao24)
@@ -304,7 +348,15 @@ def _filters(
     """
     conditions: list[ColumnElement[bool]] = []
     if icao is not None:
-        conditions.append(Aircraft.icao24 == icao)
+        # Phrased on `sightings` (as `q`'s address term is) so the
+        # page-choosing query can stay on that one table; `ix_sightings_aircraft`
+        # answers it, ordered by `started_ms` within the airframe. An address
+        # that was never heard is a NULL subquery and matches nothing.
+        by_icao = aliased(Aircraft)
+        conditions.append(
+            Sighting.aircraft_id
+            == select(by_icao.id).where(by_icao.icao24 == icao).scalar_subquery()
+        )
     if q is not None:
         conditions.append(_search_condition(q))
     if from_ms is not None:
@@ -316,6 +368,56 @@ def _filters(
     if open_only:
         conditions.append(Sighting.ended_ms.is_(None))
     return conditions
+
+
+def page_query(
+    *,
+    limit: int,
+    offset: int,
+    sort: str = DEFAULT_SORT,
+    order: str = DEFAULT_ORDER,
+    icao: str | None = None,
+    from_ms: int | None = None,
+    to_ms: int | None = None,
+    interesting: bool | None = None,
+    open_only: bool | None = None,
+    q: str | None = None,
+) -> Select[Any]:
+    """The one statement :meth:`SightingsRepository.list_sightings` issues.
+
+    A deferred join (see the module docstring's "Choosing the page, then
+    joining it"): an inner query picks the page's sighting ids — from
+    ``sightings`` alone for every key but the three metadata ones — and the
+    outer query joins the display columns onto just those rows, re-applying
+    the same order. Every filter is phrased on ``sightings`` (:func:`_filters`),
+    which is what lets the inner query stay on that table.
+
+    Public so the plan tests (``tests/perf/storage/test_sightings_plans.py``)
+    compile exactly what the endpoint runs rather than a hand-copied query.
+    """
+    conditions = _filters(
+        icao=icao,
+        from_ms=from_ms,
+        to_ms=to_ms,
+        interesting=interesting,
+        open_only=open_only,
+        q=normalize_query(q),
+    )
+    # A stable tiebreaker, exactly as `flightsite.api.history` uses
+    # `Aircraft.icao24` — ascending regardless of the primary direction,
+    # so paginating a tied sort key never repeats or skips a row.
+    ordering = (_direction(SORT_COLUMNS[sort], order), Sighting.id.asc())
+
+    chooser = select(Sighting.id).select_from(Sighting)
+    if sort in _METADATA_SORTS:
+        chooser = chooser.outerjoin(Aircraft, Aircraft.id == Sighting.aircraft_id).outerjoin(
+            AircraftMetadataResolved, AircraftMetadataResolved.icao24 == Aircraft.icao24
+        )
+    if conditions:
+        chooser = chooser.where(*conditions)
+    page = chooser.order_by(*ordering).limit(limit).offset(offset).subquery("page")
+
+    return _joined_query(page).order_by(*ordering)
 
 
 class SightingsRepository:
@@ -355,22 +457,18 @@ class SightingsRepository:
                 Trimmed here, and blank means no search
                 (:func:`flightsite.api.search.normalize_query`).
         """
-        conditions = _filters(
+        query = page_query(
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            order=order,
             icao=icao,
             from_ms=from_ms,
             to_ms=to_ms,
             interesting=interesting,
             open_only=open_only,
-            q=normalize_query(q),
+            q=q,
         )
-        direction = _direction(SORT_COLUMNS[sort], order)
-
-        filtered = _joined_query().where(*conditions) if conditions else _joined_query()
-        # A stable tiebreaker, exactly as `flightsite.api.history` uses
-        # `Aircraft.icao24` — ascending regardless of the primary direction,
-        # so paginating a tied sort key never repeats or skips a row.
-        query = filtered.order_by(direction, Sighting.id.asc()).limit(limit).offset(offset)
-
         async with self._database.read_session() as session:
             return (await session.execute(query)).mappings().all()
 
