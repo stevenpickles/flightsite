@@ -3423,6 +3423,31 @@ slices:
     risk_level: low
     notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
 
+  - id: "114"
+    title: "Dependency upkeep: Dependabot backlog, config fixes and the maplibre placeholder"
+    phase: 9
+    branch: "114-dependency-upkeep"
+    status: merged
+    depends_on: ["112"]
+    objective: "Land the open Dependabot PRs, stop Dependabot opening PRs that cannot land (react split, jest-dom peer, Playwright image lockstep), cover /e2e, and drop the maplibre-gl-shared.mjs handling now that maplibre-gl 6.19 ships it as an empty placeholder."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #336 (lucide-react, maplibre-gl-style-spec), #333 (@testing-library/jest-dom 8), #332 (jsdom 31), #330 (github-actions minor/patch) and #327 (frontend Dockerfile base image) so GitHub recognises them as merged"
+      - ".github/dependabot.yml: npm entry for /e2e with @playwright/test in its own group (its PR needs the image bump in .github/workflows/visual.yml plus visual baseline regeneration); a react group (react, react-dom, @types/react, @types/react-dom) after #329/#331 failed npm ci with ERESOLVE; @testing-library/jest-dom joins the vitest group (jest-dom 8 peers vitest >=5 <6)"
+      - "remove the maplibre-gl-shared.mjs copy, precache and nginx handling (copy-maplibre-worker.mjs still hard-fails when the worker file is missing)"
+    out_of_scope:
+      - "TypeScript 7 (#309) and node 25"
+      - "a Playwright version bump (needs the visual.yml image bump and baseline regeneration)"
+    acceptance_criteria:
+      - "`npm ci`, lint, typecheck, format:check, build and the frontend suite pass; `grep -r maplibre-gl-shared frontend --exclude-dir=node_modules` finds nothing"
+    required_tests: [existing frontend suite, src/sw precache and routing tests]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - frontend/package-lock.json
+      - frontend/scripts/copy-maplibre-worker.mjs
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Lands PRs #336, #333, #332, #330 and #327. Closes #314 #315. #329 and #331 (React 19) are not landed here; the React 19 upgrade is slice 115 (#337). The react group only makes Dependabot propose the four packages together. Until 115 merges, the next Dependabot run may open a grouped React 19 PR that stays red."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other

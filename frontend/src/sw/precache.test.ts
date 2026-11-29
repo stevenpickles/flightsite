@@ -25,12 +25,11 @@ describe("selectShellFiles", () => {
     ]);
   });
 
-  it("leaves out the worker itself, the MapLibre worker scripts and source maps", () => {
+  it("leaves out the worker itself, the MapLibre worker script and source maps", () => {
     expect(
       selectShellFiles([
         "sw.js",
         "maplibre-gl-worker.mjs",
-        "maplibre-gl-shared.mjs",
         "assets/index-abc123.js.map",
         "robots.txt",
         "nested/index.html",
