@@ -3200,15 +3200,15 @@ slices:
     notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
 
   - id: "106"
-    title: "Backend CI: parallel pytest (xdist) with serial perf/drill step; timing and kill-drill flakes"
+    title: "Backend CI: parallel pytest (xdist) with a serial perf/drill job; timing and kill-drill flakes"
     phase: 9
     branch: "106-backend-ci-parallel"
-    status: in_progress
+    status: merged
     depends_on: []
-    objective: "Cut the backend CI job from ~16 min to <= 6 min (issue #305) by running the suite under pytest-xdist with the wall-clock (`perf`) and subprocess (`drill`) tests in their own serial step and one combined 80 % coverage gate, and remove the two recurring backend flakes: the banded coverage flush budget (#260) and the Windows kill drill (#255)."
+    objective: "Cut the backend CI job from ~16 min to <= 6 min (issue #305) by running the suite under pytest-xdist with the wall-clock (`perf`) and subprocess (`drill`) tests in their own serial job and one combined 80 % coverage gate, and remove the two recurring backend flakes: the banded coverage flush budget (#260) and the Windows kill drill (#255)."
     scope:
-      - "backend: pytest-xdist dev dependency (uv lock: only it and execnet move); CI pytest split into `-n auto -m 'not load and not perf and not drill'` and a serial `-m '(perf or drill) and not load'` step, coverage appended across both and gated once; `--durations=30` on both"
-      - "tests: every wall-clock-budget test carries the `perf` marker (harness hard gates, storage query budgets, banded flush); isolation audit for xdist (temp paths, ports, process-global state, env)"
+      - "backend: pytest-xdist dev dependency (uv lock: only it and execnet move); backend.yml becomes three jobs: `-n auto --dist loadfile -m 'not load and not perf and not drill'`, lint/types plus a serial `-m '(perf or drill) and not load'` on a second runner at the same time, and the required `backend` job combining both jobs' coverage data and gating it at 80 %; `--durations=30` on both test jobs"
+      - "tests: every wall-clock-budget test carries the `perf` marker (harness hard gates, storage query budgets, banded flush, webhook seam) and the WAL drill `drill`; isolation audit for xdist (temp paths, ports, process-global state, env); the maintenance contention test no longer GIL-starves the cycle it measures (2,334 s in the first serial run)"
       - "#260: banded flush asserts db_write_cycle_ms against its CI-headroom bound, as every other in-suite timing gate does; row-count assertions unchanged"
       - "#255: kill drill hardened against Windows process-rundown races (heartbeat survives transient OSError, parent log handle closed, settle wait before the survivor opens the database)"
       - "docs/DEVELOPMENT.md: the split local commands, capped at -n 4"
@@ -3225,7 +3225,7 @@ slices:
       - docs/DEVELOPMENT.md
     preferred_agent: opus
     risk_level: low
-    notes: "Issues #305, #260, #255."
+    notes: "Issues #305, #260, #255. Measured on PR #308: backend 15m14s (dev run 46176576979) -> 5m34s (run 46238103772)."
 
   - id: "107"
     title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
