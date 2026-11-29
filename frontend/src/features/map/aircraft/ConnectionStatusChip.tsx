@@ -140,7 +140,7 @@ export function ConnectionStatusChip() {
         "pointer-events-none absolute left-3 top-3 z-10 flex items-center gap-1.5",
         "rounded-full border border-border bg-card/90 px-2.5 py-1",
         "text-[11px] font-medium text-muted-foreground shadow-sm backdrop-blur-sm",
-        escalated && "text-amber-600 dark:text-amber-400",
+        escalated && "text-warning",
       )}
     >
       <span
