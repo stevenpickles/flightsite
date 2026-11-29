@@ -35,6 +35,7 @@ from flightsite.config.models import (
     SelfAlertSettings,
     Settings,
     SightingTimingSettings,
+    WebhookSettings,
     iter_secret_values,
     secret_field_paths,
 )
@@ -70,6 +71,7 @@ __all__ = [
     "SelfAlertSettings",
     "Settings",
     "SightingTimingSettings",
+    "WebhookSettings",
     "atomic_write_text",
     "check_unknown_keys",
     "config_path",

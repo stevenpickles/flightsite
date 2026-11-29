@@ -83,6 +83,7 @@ from flightsite.api.ingestion import (
     start_decoder_ingestion,
 )
 from flightsite.api.serializers import iso_utc
+from flightsite.api.webhook import router as webhook_router
 from flightsite.config import ConfigError, ConfigStore, ReceiverSettings, Settings
 from flightsite.db import from_epoch_ms, utc_now_ms
 from flightsite.enrichment import EnrichmentService
@@ -109,6 +110,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 router.include_router(alert_rules_router)  # slice 038 — see the module docstring
 router.include_router(alert_matches_router)  # issue #104 — see the module docstring
+router.include_router(webhook_router)  # slice 111 — the webhook's Send test
 
 
 def _config_response(store: ConfigStore, settings: Settings) -> dict[str, Any]:
@@ -246,6 +248,23 @@ async def _apply_live_settings(app: FastAPI, settings: Settings) -> None:
     await _apply_ingestion_start(app)
     await _apply_enrichment(app, settings)
     await _apply_feeders(app, settings)
+    _apply_webhook(app)
+
+
+def _apply_webhook(app: FastAPI) -> None:
+    """Slice 111: tell the webhook a save happened (it reads the section late).
+
+    The only thing it acts on is a *new receiver* — the webhook switched on
+    or pointed at another URL — which resets what it believes the receiver
+    was told and announces the self-alerts active now.
+    """
+    webhook = getattr(app.state, "webhook", None)
+    if webhook is None:
+        return
+    try:
+        webhook.apply_settings()
+    except Exception as exc:
+        _apply_failed("webhook", exc)
 
 
 def _apply_failed(setting: str, exc: Exception, **fields: Any) -> None:

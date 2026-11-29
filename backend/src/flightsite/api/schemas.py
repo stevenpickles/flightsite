@@ -1784,6 +1784,40 @@ class DiagnosticsSelfAlerts(_Model):
     active: list[DiagnosticsActiveSelfAlert] = Field(default_factory=list)
 
 
+# ------------------------------------------------- diagnostics: webhook (111)
+
+
+class DiagnosticsWebhook(_Model):
+    """Slice 111: the optional alert webhook's delivery state.
+
+    **Never the URL or the header value** — both are secrets
+    (``docs/SECURITY.md`` §3): ``configured`` says only whether a URL is
+    stored. ``last_error`` is FlightSite's own short wording (``timeout``,
+    ``connection failed``, ``HTTP 503``), never an exception's text. Counters
+    are cumulative for the process: ``sent`` and ``failed`` count messages
+    (after retries), ``retries`` extra attempts, ``dropped`` messages shed by
+    a full queue, ``rate_limited`` aircraft alerts over the hourly cap, and
+    ``coalesced`` self-alert messages a flapping condition made redundant.
+    """
+
+    enabled: bool = False
+    configured: bool = False
+    scope: Literal["self_alerts", "all"] | None = None
+    running: bool = False
+    queued: int = 0
+    deferred: int = 0
+    sent: int = 0
+    failed: int = 0
+    retries: int = 0
+    dropped: int = 0
+    rate_limited: int = 0
+    coalesced: int = 0
+    last_success_at: IsoTimestamp | None = None
+    last_failure_at: IsoTimestamp | None = None
+    last_status: int | None = None
+    last_error: str | None = None
+
+
 class DiagnosticsError(_Model):
     """One captured recent error.
 
@@ -1826,6 +1860,8 @@ class DiagnosticsResponse(_Model):
     sdr_watchdog: DiagnosticsSdrWatchdog = Field(default_factory=DiagnosticsSdrWatchdog)
     #: ``null`` only from an app built without the monitor (a test harness).
     self_alerts: DiagnosticsSelfAlerts | None = None
+    #: ``null`` only from an app built without the webhook service.
+    webhook: DiagnosticsWebhook | None = None
     counters: dict[str, int] = Field(default_factory=dict)
     #: Keyed by category; each list is newest-first and bounded.
     recent_errors: dict[str, list[DiagnosticsError]] = Field(default_factory=dict)
@@ -2057,6 +2093,7 @@ __all__ = [
     "DiagnosticsVacuumRefusal",
     "DiagnosticsVersions",
     "DiagnosticsWebSocket",
+    "DiagnosticsWebhook",
     "DockerSocketLiteral",
     "FeederAdsbOut",
     "FeederEpisodeView",
