@@ -3285,7 +3285,7 @@ slices:
     title: "Not-sending pill contrast and deterministic e2e"
     phase: 9
     branch: "113-not-sending-contrast"
-    status: in_progress
+    status: merged
     depends_on: ["107"]
     objective: "Fix the axe color-contrast failure on the warn-tone StatusPill (shown for Not sending during the demo's hourly :30-:37 decoder outage) and make the e2e accessibility check exercise that state deterministically."
     scope:
