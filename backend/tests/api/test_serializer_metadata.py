@@ -130,7 +130,14 @@ def test_an_aircraft_the_cache_resolved_to_nothing_serializes_as_unknown() -> No
     """ "Nobody knows" and "we have not looked" are the same to a client."""
     payload = aircraft_payload(record(), metadata=AircraftMetadataView(icao24="beef01"))
 
-    for field in ("registration", "aircraft_type", "model", "operator", "operator_group"):
+    for field in (
+        "registration",
+        "aircraft_type",
+        "model",
+        "manufacture_year",
+        "operator",
+        "operator_group",
+    ):
         assert payload[field] is None, field
     assert payload["classification"] is None
 
@@ -179,8 +186,18 @@ def test_provenance_carries_live_and_metadata_entries_together() -> None:
     }
 
 
+def test_manufacture_year_is_published_with_its_provenance() -> None:
+    entry = view("a00001", manufacture_year=1978, year_src="faa")
+    payload = aircraft_payload(record(), metadata=entry)
+
+    assert payload["manufacture_year"] == 1978
+    provenance = payload["provenance"]
+    assert isinstance(provenance, dict)
+    assert provenance["manufacture_year"] == "faa"
+
+
 def test_a_field_the_payload_does_not_publish_gets_no_provenance_entry() -> None:
-    """The resolved row also carries a year and an owner; §3.3 shows neither."""
+    """The resolved row also carries an owner; §3.3 does not show it."""
     entry = view(
         "a00001",
         registration="N12345",
@@ -195,7 +212,7 @@ def test_a_field_the_payload_does_not_publish_gets_no_provenance_entry() -> None
 
     assert isinstance(provenance, dict)
     assert provenance["registration"] == "faa"
-    assert "manufacture_year" not in provenance
+    assert provenance["manufacture_year"] == "faa"
     assert "owner" not in provenance
 
 
@@ -219,7 +236,7 @@ def test_the_provenance_key_map_covers_everything_the_cache_can_report() -> None
     )
     reported = set(entry.provenance())
 
-    assert reported - set(METADATA_PROVENANCE_KEYS) == {"manufacture_year", "owner"}
+    assert reported - set(METADATA_PROVENANCE_KEYS) == {"owner"}
 
 
 def test_a_curated_group_attributes_the_classification_to_flightsite() -> None:

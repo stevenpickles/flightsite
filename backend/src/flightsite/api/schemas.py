@@ -176,6 +176,8 @@ class AircraftView(_Model):
 
     aircraft_type: str | None = None
     model: str | None = None
+    #: Year of manufacture from the resolved metadata (slice 109).
+    manufacture_year: int | None = None
     operator: str | None = None
     operator_group: str | None = None
     classification: Classification | None = None

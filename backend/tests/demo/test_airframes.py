@@ -39,6 +39,7 @@ from flightsite.demo.airframes import (
     POLICE_AIRFRAMES,
     RARE_AIRFRAMES,
     DemoAirframe,
+    airframe_for,
     demo_metadata_records,
 )
 from flightsite.demo.roster import AircraftProfile
@@ -261,3 +262,26 @@ async def test_a_demo_stack_with_the_military_template_records_a_match(
         match["rule"] is not None and match["rule"]["name"] == "Military aircraft"
         for match in body["items"]
     )
+
+
+def test_a_named_airframe_carries_its_year_into_the_record_and_a_type_only_one_does_not() -> None:
+    """Guards the airframe-to-record wiring behind the live panel's age row."""
+    roster = _roster()
+    by_icao = {record.icao24: record for record in demo_metadata_records(roster)}
+    seen_named = seen_typed = False
+    ordinals: dict[Category, int] = {}
+    for profile in roster:
+        ordinal = ordinals.get(profile.category, 0)
+        airframe = airframe_for(profile, ordinal)
+        if airframe is None:
+            continue
+        ordinals[profile.category] = ordinal + 1
+        record = by_icao[profile.icao]
+        assert record.manufacture_year == airframe.manufacture_year
+        if profile.category in OPERATED_CATEGORIES:
+            assert record.manufacture_year is not None
+            seen_named = True
+        else:
+            assert record.manufacture_year is None
+            seen_typed = True
+    assert seen_named and seen_typed
