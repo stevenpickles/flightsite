@@ -83,6 +83,16 @@ orders by it within an airframe, and the open filter's partial index wins over i
 plan tests now run every key over two-sided, from-only and to-only windows, `open` and
 `icao`, and accept no index *scan* in the page-choosing query for any of them.
 
+**One-sided windows and `SCAN aircraft`.** On dev, a one-sided window with
+`sqlite_stat1` present plans `SCAN aircraft` → sightings per airframe for every key
+except `max_range_nm asc` (1.1–1.5 s; ~10 s at 1.64M). With `q` it does the same on
+3.54.1. This slice's statement never does. I checked a 90-day database after
+`ANALYZE` and with the three-year statistics injected, on 3.49.1 and 3.54.1, for
+from-only and to-only windows and for no `q`, `q=dal` and `q=zz9`: zero
+`SCAN aircraft` steps in every plan, against 21 of 22 on dev. The page-choosing query
+reads `sightings` alone, so it has no join order for statistics to flip. The plan
+tests assert this for every window shape, with and without `q`.
+
 The outer half is always `SCAN page` → `SEARCH sightings USING INTEGER PRIMARY KEY` →
 aircraft / metadata / group / classification by key, and a sort of ≤ 50 rows.
 `tests/perf/storage/test_sightings_plans.py` pins every row above three ways: without
@@ -160,7 +170,8 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
   longer than 2 s, the Sightings page **suspends auto-refresh** and shows a status line,
   "Auto-refresh paused: this sort is slow over this range". It resumes on a fast response
   or on any change of grouping, window, sort, filter or page
-  (`frontend/src/features/history/lib/useSlowResponse.ts`, unit-tested).
+  (`frontend/src/features/history/lib/useSlowResponse.ts`, unit-tested). While paused,
+  refocusing the tab does not re-run the request either (`refetchOnWindowFocus: false`).
 - **Still open (#321).** Measure on a Pi 4. The remaining server-side option is a
   statement budget: an SQLite progress handler on read connections that aborts a list
   query past N seconds with a clear 503-style error. That would bound what any one request
