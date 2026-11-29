@@ -3470,11 +3470,13 @@ slices:
       - .github/dependabot.yml
       - .github/workflows/e2e.yml
       - .github/workflows/visual.yml
+      - e2e/package.json
       - e2e/package-lock.json
       - backend/uv.lock
+      - "e2e/visual/__screenshots__/feeders-dark.png and receiver-light.png (anti-aliasing only)"
     preferred_agent: sonnet
     risk_level: medium
-    notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 only; no httpcore or h11 movement."
+    notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

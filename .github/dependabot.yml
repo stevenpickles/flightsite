@@ -103,8 +103,8 @@ updates:
       - "dependencies"
       - "frontend"
     ignore:
-      # TypeScript 7 (the native port) is blocked on typescript-eslint peer
-      # support; tracked in issue #309. Remove this rule when that lands.
+      # Kept on the same TypeScript major as /frontend, where TypeScript 7 is
+      # blocked on typescript-eslint peer support (#309). Lift both together.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
       # @types/node tracks the Node 24 runtime; lift with the next LTS move.
