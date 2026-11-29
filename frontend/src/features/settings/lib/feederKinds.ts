@@ -46,19 +46,54 @@ interface FeederKindFields {
   url: boolean;
   container: boolean;
   hostPorts: boolean;
+  /** Kinds where the `uses_local_decoder` override is meaningful: the four
+   * that forward the local decoder's data by default, plus docker_health
+   * (not decoder-fed by default). The backend rejects `true` on readsb and
+   * link_only, which never get the control. */
+  decoderChoice: boolean;
 }
 
 /** Which kind-dependent field groups a row of this kind shows, beyond the
  * always-present `web_url` (see the module doc for why that one is not
  * gated). */
 const KIND_FIELDS: Record<FeederKind, FeederKindFields> = {
-  readsb: { url: true, container: false, hostPorts: false },
-  piaware: { url: true, container: false, hostPorts: false },
-  fr24: { url: true, container: false, hostPorts: false },
-  ultrafeeder: { url: true, container: true, hostPorts: true },
-  opensky_logs: { url: false, container: true, hostPorts: false },
-  docker_health: { url: false, container: true, hostPorts: false },
-  link_only: { url: false, container: false, hostPorts: false },
+  readsb: {
+    url: true,
+    container: false,
+    hostPorts: false,
+    decoderChoice: false,
+  },
+  piaware: {
+    url: true,
+    container: false,
+    hostPorts: false,
+    decoderChoice: true,
+  },
+  fr24: { url: true, container: false, hostPorts: false, decoderChoice: true },
+  ultrafeeder: {
+    url: true,
+    container: true,
+    hostPorts: true,
+    decoderChoice: true,
+  },
+  opensky_logs: {
+    url: false,
+    container: true,
+    hostPorts: false,
+    decoderChoice: true,
+  },
+  docker_health: {
+    url: false,
+    container: true,
+    hostPorts: false,
+    decoderChoice: true,
+  },
+  link_only: {
+    url: false,
+    container: false,
+    hostPorts: false,
+    decoderChoice: false,
+  },
 };
 
 export function feederKindFields(kind: FeederKind): FeederKindFields {
@@ -77,6 +112,7 @@ export function emptyFeederEntryDraft(): FeederEntryDraft {
     mlatPort: "",
     beastPort: "",
     webUrl: "",
+    usesLocalDecoder: "default",
     statsUrlInput: "",
     statsUrlTouched: false,
     statsUrlStored: false,

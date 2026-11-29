@@ -129,6 +129,9 @@ export interface FeederEntryConfig {
   mlat_port?: number | null;
   beast_port?: number | null;
   web_url?: string | null;
+  /** Whether this feeder is fed by the local decoder (the "not sending"
+   * overlay). Absent/`null` keeps the by-kind default. */
+  uses_local_decoder?: boolean | null;
 }
 
 /** One entry in `feeders.local_pages` — a locally hosted sibling page

@@ -156,6 +156,10 @@ alerts:
 # host (the connector's feed host; mlat_port/beast_port optional); opensky_logs,
 # docker_health → container (and docker_socket); link_only → nothing.
 #
+# A decoder outage marks piaware, fr24, ultrafeeder and opensky_logs entries as
+# "not sending". Set `uses_local_decoder: false` on one that has its own receiver
+# input (e.g. a piaware with a second dongle) to leave it out.
+#
 # Per-network stats links usually embed your feeder identity, so they are
 # secrets: put them in secrets.yaml, never here. They are reached only through
 # FlightSite's internal redirect and never appear in /api/v1 or the page:
