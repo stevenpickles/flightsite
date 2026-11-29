@@ -33,7 +33,7 @@
     "maplibre-gl": "^6.19.0",
     "qrcode-generator": "^2.0.4",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1",
+    "react-dom": "^19.3.1",
     "react-router-dom": "^7.18.7",
     "tailwind-merge": "^3.7.1",
     "zustand": "^5.0.15"
@@ -47,7 +47,7 @@
     "@testing-library/user-event": "^14.6.13",
     "@types/node": "^24.19.4",
     "@types/react": "^18.3.18",
-    "@types/react-dom": "^18.3.5",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "^5.1.2",
     "axe-core": "^4.14.1",
