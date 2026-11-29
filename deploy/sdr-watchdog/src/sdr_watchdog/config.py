@@ -211,6 +211,15 @@ def load_config(env: Mapping[str, str], *, dry_run_override: bool = False) -> Co
             problems.append(
                 f"{PREFIX}BACKOFF_MAX_S: must be >= {PREFIX}BACKOFF_INITIAL_S ({initial})"
             )
+        tick = values.get("tick_s", Config.tick_s)
+        window = values.get("liveness_window_s", Config.liveness_window_s)
+        if tick * 2 > window:
+            # A tick longer than half the window misses documents (the measured
+            # stats.json cadence becomes a multiple of the tick) and leaves too few
+            # observations per window to tell a live decoder from a dead one.
+            problems.append(
+                f"{PREFIX}TICK_S: must be <= half of {PREFIX}LIVENESS_WINDOW_S ({window})"
+            )
     if problems:
         raise ConfigError(problems)
     if dry_run_override:

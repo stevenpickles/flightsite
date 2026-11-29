@@ -202,6 +202,7 @@ class Watchdog:
         self._tick_error: str | None = None
         self._tick_errors = 0
         self._armed_saved = False
+        self._armed_save_error: str | None = None
         self.state: State | None = None
 
     @property
@@ -227,7 +228,14 @@ class Watchdog:
             # so it must not read as a dead decoder to restart.
             d.logger.event("unarmed", {"stats_url": self.cfg.stats_url})
         self._armed_saved = armed.armed
-        self.state = initial_state(now, loaded.persisted, armed=armed.armed)
+        persisted = loaded.persisted
+        check = persisted.restart_check
+        if check is not None and check.answered_mono is not None:
+            # An answered restart is resolved by the first observation after it, in
+            # the process that issued it; after a watchdog restart a stopped decoder
+            # may be someone else's doing (ADR-0018 decision 8).
+            persisted = replace(persisted, restart_check=None)
+        self.state = initial_state(now, persisted, armed=armed.armed)
         self._saved = loaded.persisted if loaded.discarded is None else None
 
     def _save_state(self, state: State) -> None:
@@ -292,21 +300,27 @@ class Watchdog:
             self.deps.logger.event(
                 "restart_failed", {"rc": outcome.rc, "stderr": excerpt(outcome.stderr)}
             )
-        return record_restart_result(state, outcome.ok, outcome.rc)
+        return record_restart_result(state, outcome.ok, outcome.rc, self.deps.clock())
 
     def _save_armed(self, state: State) -> None:
         """Record arming durably (also in dry-run: it is an observation, not an action).
 
-        Not fatal: the gate is kept in memory, and the next process re-arms on its
-        first advance; failing here must not take the watchdog down.
+        Not fatal: the gate is kept in memory and the write is retried every tick
+        until it succeeds; failing here must not take the watchdog down.
         """
         if not state.armed or self._armed_saved:
             return
-        self._armed_saved = True
         try:
             self.deps.arm_store.save(self.cfg.stats_url)
         except OSError as exc:
-            self.deps.logger.event("armed_save_failed", {"error": type(exc).__name__})
+            # Retried every tick; logged once per change of error type.
+            error = type(exc).__name__
+            if error != self._armed_save_error:
+                self.deps.logger.event("armed_save_failed", {"error": error})
+            self._armed_save_error = error
+            return
+        self._armed_saved = True
+        self._armed_save_error = None
 
     def _start(self, action: Start, state: State) -> State:
         if self.cfg.dry_run or not self.persist:

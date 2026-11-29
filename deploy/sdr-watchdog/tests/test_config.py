@@ -161,7 +161,7 @@ def test_range_boundaries_are_inclusive() -> None:
     cfg = load_config(
         {
             "SDRWD_TICK_S": "30",
-            "SDRWD_LIVENESS_WINDOW_S": "25",
+            "SDRWD_LIVENESS_WINDOW_S": "600",
             "SDRWD_SETTLE_S": "0",
             "SDRWD_RESTART_VERIFY_S": "10",
             "SDRWD_BACKOFF_INITIAL_S": "3600",
@@ -170,4 +170,21 @@ def test_range_boundaries_are_inclusive() -> None:
             "SDRWD_DOCKER_TIMEOUT_S": "5",
         }
     )
-    assert (cfg.tick_s, cfg.liveness_window_s, cfg.settle_s) == (30, 25, 0)
+    assert (cfg.tick_s, cfg.liveness_window_s, cfg.settle_s) == (30, 600, 0)
+    # the window's lower bound, with the longest tick it allows
+    assert (
+        load_config({"SDRWD_TICK_S": "12", "SDRWD_LIVENESS_WINDOW_S": "25"}).liveness_window_s == 25
+    )
+
+
+def test_a_tick_longer_than_half_the_liveness_window_is_rejected() -> None:
+    # Review of slice 105: with SDRWD_TICK_S above the stats.json cadence the
+    # measured cadence is a multiple of the tick (tick 30, window 25 read a healthy
+    # 10 s readsb as too slow).
+    with pytest.raises(ConfigError) as info:
+        load_config({"SDRWD_TICK_S": "30", "SDRWD_LIVENESS_WINDOW_S": "25"})
+    assert info.value.problems == ["SDRWD_TICK_S: must be <= half of SDRWD_LIVENESS_WINDOW_S (25)"]
+    with pytest.raises(ConfigError):
+        load_config({"SDRWD_TICK_S": "16"})
+    assert load_config({"SDRWD_TICK_S": "15"}).tick_s == 15
+    assert load_config({"SDRWD_TICK_S": "30", "SDRWD_LIVENESS_WINDOW_S": "60"}).tick_s == 30

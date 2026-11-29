@@ -23,20 +23,30 @@ from sdr_watchdog.observe import (
 
 HOUR_S = 3600.0
 
-# Incomplete-restart check (issue #296, design 105 §2). A watchdog restart is
-# ``docker restart -t 20``: the stop phase takes at most ~20 s, then the daemon starts
-# the container. If, this long after the restart was issued, the decoder exists but is
-# not running and its StartedAt is still the one seen before the restart, the restart
-# stopped it and nothing started it again: the watchdog issues one ``docker start``.
+# Incomplete-restart check (issue #296, design 105 §2.2). It is resolved by the first
+# observation after ``docker restart`` returned with an answer from the daemon (any
+# exit code). Only when the client got no answer (it timed out, or the watchdog died
+# during the call) does the daemon's ``-t 20`` stop phase possibly still run, so the
+# check then waits until this long after the restart was issued: by then the stop
+# phase (<= ~20 s) and the daemon's start are long over.
 INCOMPLETE_RESTART_S = 45.0
-# A check that never resolved (Docker unreachable since, say) is dropped after this.
-RESTART_CHECK_EXPIRY_S = 600.0
+# An unanswered check still unresolved this long after issue (the watchdog was down,
+# Docker unreachable) is dropped: 45 s + systemd's RestartSec=10 + margin. Anything
+# older could be an operator's stop, never the restart's.
+RESTART_CHECK_EXPIRY_S = 90.0
+# An answered check is resolved by the very next observation of the same process; the
+# act layer drops one loaded from state.json (the watchdog restarted in between, so
+# a stop seen now could be anyone's).
 
 # stats.json cadence (issue #297, design 105 §5): the interval between distinct
-# documents, as the median of the last few readsb ``now`` deltas seen without a fetch
-# error in between, judged once at least CADENCE_MIN_SAMPLES are known.
+# documents, as the median of the last few readsb ``now`` deltas. A delta is a sample
+# only between two documents each seen fresh (neither the first of a run of fetches
+# without error, whose age is unknown) and only if it agrees with our own monotonic
+# clock (see _fold_liveness). Each sample is therefore a real measurement, so one is
+# enough for a verdict: waiting for more would let a too-slow cadence restart the
+# decoder before it is known, and every such restart begins a new run.
 CADENCE_SAMPLES = 5
-CADENCE_MIN_SAMPLES = 2
+CADENCE_MIN_SAMPLES = 1
 
 # Why a restart is due (the ``reason`` of ``decoder_restart``, the ``trigger`` of
 # ``decoder_restart_skipped``): the decoder stopped advancing, or the dongle reappeared
@@ -80,11 +90,14 @@ class RestartCheck:
 
     ``started_at`` is the decoder's ``State.StartedAt`` observed in the tick that
     issued the restart; a different value later means something started it.
+    ``answered_mono`` is when ``docker restart`` returned with an answer from the
+    daemon (any exit code), None while unanswered (timed out, or never returned).
     """
 
     mono: float
     target: str
     started_at: str | None
+    answered_mono: float | None = None
 
 
 @dataclass(frozen=True)
@@ -126,11 +139,14 @@ class State:
     # arming gate (#294): an advance was seen for this stats URL on this host, ever
     armed: bool = False
     # stats.json cadence (#297)
-    doc_streak: bool = False  # no fetch error since the previous distinct document
+    streak_docs: int = 0  # distinct documents seen since the last fetch error
+    prev_doc_mono: float | None = None  # when the previous distinct document was seen
     cadence_deltas: tuple[float, ...] = ()
     cadence_status: CadenceStatus = "unknown"
     # dongle
     dongle_status: DongleStatus = "unknown"
+    # absent seen since the last single sighting (kept through an ambiguous phase)
+    dongle_was_absent: bool = False
     dongle_device: UsbDevice | None = None
     dongle_ambiguous_count: int = 0
     dongle_seen_mono: float | None = None
@@ -187,12 +203,28 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
     prev_now, prev_samples = s.prev_doc_now, s.prev_doc_samples
     last_advance = s.last_advance_mono
     doc = stats.doc
-    # A fetch error breaks the streak: the next delta would span missed documents.
-    deltas, streak = s.cadence_deltas, s.doc_streak and doc is not None
+    # A fetch error ends the run: the next delta could span missed documents, and the
+    # first document after it may be any age.
+    deltas = s.cadence_deltas
+    streak = s.streak_docs if doc is not None else 0
+    doc_mono = s.prev_doc_mono
     if doc is not None and (doc.now, doc.samples_processed) != (prev_now, prev_samples):
-        if s.doc_streak and prev_now is not None and doc.now > prev_now:
+        if (
+            s.streak_docs >= 2
+            and prev_now is not None
+            and s.prev_doc_mono is not None
+            and doc.now > prev_now
+            # Plausible against our own monotonic clock: both documents were seen
+            # within a tick of being written, so they were written about as far
+            # apart as we saw them (slack for the tick and observe jitter). A
+            # wall-clock step in readsb's `now` (NTP after boot on a Pi without RTC)
+            # fails this and is not a cadence sample.
+            and doc.now - prev_now
+            <= (now - s.prev_doc_mono) + cfg.tick_s + cfg.liveness_window_s / 2
+        ):
             deltas = (*deltas, doc.now - prev_now)[-CADENCE_SAMPLES:]
-        streak = True
+        streak = s.streak_docs + 1
+        doc_mono = now
         # A new distinct document advances when its clock moved on and the decoder
         # processed samples: the counter either grew, or was reset by a readsb
         # restart that is already processing again. The reset case matters: readsb's
@@ -214,14 +246,22 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
     if not armed and last_advance is not None:
         armed = True
         out.append(Log("armed"))
+    if deltas and doc_mono is not None and now - doc_mono > _cadence_stale_s(deltas, cfg):
+        # No distinct document for well over the measured cadence (stats.json frozen,
+        # or unreachable): the old verdict says nothing about now. Forget it, so a
+        # `too_slow` verdict cannot block a dead-decoder restart forever.
+        deltas = ()
     cadence = _cadence_status(deltas, cfg)
-    if cadence != s.cadence_status and not (cadence == "ok" and s.cadence_status == "unknown"):
+    if cadence != s.cadence_status and (
+        cadence in ("slow", "too_slow") or s.cadence_status in ("slow", "too_slow")
+    ):
+        median = round(statistics.median(deltas), 1) if deltas else None
         out.append(
             Log(
                 "stats_cadence",
                 {
                     "status": cadence,
-                    "cadence_s": round(statistics.median(deltas), 1),
+                    "cadence_s": median,
                     "liveness_window_s": cfg.liveness_window_s,
                 },
             )
@@ -259,10 +299,16 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
         decoder_status=status,
         stats_error=stats.error,
         armed=armed,
-        doc_streak=streak,
+        streak_docs=streak,
+        prev_doc_mono=doc_mono,
         cadence_deltas=deltas,
         cadence_status=cadence,
     )
+
+
+def _cadence_stale_s(deltas: tuple[float, ...], cfg: Config) -> float:
+    """How long without a distinct document before the cadence samples are dropped."""
+    return max(float(cfg.liveness_window_s), 3.0 * statistics.median(deltas))
 
 
 def cadence_s(s: State) -> float | None:
@@ -299,7 +345,7 @@ def _fold_dongle(dongle: DongleObs, s: State, now: float, out: list[Log]) -> Sta
     if status == "absent":
         if s.dongle_status != "absent":
             out.append(Log("dongle_absent"))
-        return replace(s, dongle_status="absent", dongle_ambiguous_count=0)
+        return replace(s, dongle_status="absent", dongle_ambiguous_count=0, dongle_was_absent=True)
 
     if status == "ambiguous":
         count = len(dongle.matches)
@@ -309,11 +355,14 @@ def _fold_dongle(dongle: DongleObs, s: State, now: float, out: list[Log]) -> Sta
 
     dev = dongle.matches[0]
     prev = s.dongle_device
-    if s.dongle_status == "unknown" or (s.dongle_status == "ambiguous" and prev is None):
+    if s.dongle_status == "unknown" or (
+        s.dongle_status == "ambiguous" and prev is None and not s.dongle_was_absent
+    ):
         # First sighting since the watchdog started: settle from here (conservative),
         # but it is not a reappearance. Also when the only earlier sightings were
         # ambiguous (two matches, one since removed, issue #299): the remaining dongle
-        # may never have moved, so there is nothing it "reappeared" from.
+        # may never have moved, so there is nothing it "reappeared" from. Not when
+        # the dongle was absent before the ambiguous phase: then it did reappear.
         out.append(_present_log(dev))
         return replace(
             s,
@@ -321,9 +370,10 @@ def _fold_dongle(dongle: DongleObs, s: State, now: float, out: list[Log]) -> Sta
             dongle_device=dev,
             dongle_seen_mono=now,
             dongle_ambiguous_count=0,
+            dongle_was_absent=False,
         )
     changed = prev is None or _device_key(prev) != _device_key(dev)
-    if s.dongle_status == "absent" or changed:
+    if s.dongle_status == "absent" or changed or s.dongle_was_absent:
         out.append(
             Log(
                 "dongle_reappeared",
@@ -336,6 +386,7 @@ def _fold_dongle(dongle: DongleObs, s: State, now: float, out: list[Log]) -> Sta
             dongle_device=dev,
             dongle_seen_mono=now,
             dongle_ambiguous_count=0,
+            dongle_was_absent=False,
             reappearances=s.reappearances + 1,
         )
     if s.dongle_status != "present":  # ambiguous -> the same single device again
@@ -501,19 +552,27 @@ def _fold_restart_check(
     if check is None:
         return None, None
     age = now - check.mono
-    if age > RESTART_CHECK_EXPIRY_S or check.target != cfg.decoder_container:
+    if check.target != cfg.decoder_container:
+        return None, None
+    if check.answered_mono is None and age > RESTART_CHECK_EXPIRY_S:
         return None, None
     if not obs.docker.reachable:
-        return check, None
+        # An answered check is only good for the first observation after the call.
+        return (None if check.answered_mono is not None else check), None
     decoder = obs.docker.decoder
     if decoder is None or not decoder.exists:
         return None, None
     if decoder.started_at != check.started_at:
         return None, None  # started since the restart was issued: it completed
-    if age < INCOMPLETE_RESTART_S:
-        return check, None
     if decoder.running:
-        return None, None  # the restart never stopped it (restart_failed was logged)
+        # Answered: the restart never stopped it (restart_failed was logged), so a
+        # stop from now on is someone else's. Unanswered: same once the stop phase
+        # is over; before that it may still be stopping.
+        if check.answered_mono is not None or age >= INCOMPLETE_RESTART_S:
+            return None, None
+        return check, None
+    if check.answered_mono is None and age < INCOMPLETE_RESTART_S:
+        return check, None
     out.append(
         Log(
             "restart_incomplete",
@@ -654,8 +713,14 @@ def cancel_restart(before: State, after: State, reason: SkipReason) -> State:
     )
 
 
-def record_restart_result(state: State, ok: bool, rc: int) -> State:
-    """Attach the outcome of the restart just executed to ``last_action``."""
+def record_restart_result(state: State, ok: bool, rc: int, now: float) -> State:
+    """Attach the outcome of the restart just executed to ``last_action``, and mark
+    its restart check answered when the daemon answered (``rc`` is not -1: the
+    client neither timed out nor failed to run)."""
+    check = state.persisted.restart_check
+    if rc != -1 and check is not None:
+        check = replace(check, answered_mono=now)
+        state = replace(state, persisted=replace(state.persisted, restart_check=check))
     if state.last_action is None:
         return state
     return replace(state, last_action=replace(state.last_action, ok=ok, rc=rc))

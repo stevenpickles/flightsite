@@ -231,9 +231,10 @@ class DockerUnreachableError(Exception):
     pass
 
 
-# One line per container that exists: ``/<name> <State as JSON>``. Container names
-# are validated (no spaces), so the first space ends the name.
-INSPECT_FORMAT = "{{.Name}} {{json .State}}"
+# One line per container that exists: ``/<name> <id> <State as JSON>``. Container
+# names are validated (no spaces), so the first two spaces end the name and the id.
+# The id lets a container configured by (a prefix of) its id be matched too.
+INSPECT_FORMAT = "{{.Name}} {{.Id}} {{json .State}}"
 # ``Error response from daemon: No such container: <name>`` (Docker 29; older
 # engines and untyped inspects say ``No such object``), one line per missing name.
 _MISSING_RE = re.compile(r"No such (?:container|object): (\S+)\s*$")
@@ -281,11 +282,20 @@ def inspect_containers(
         result = run(argv, INSPECT_TIMEOUT_S)
     except (OSError, subprocess.SubprocessError) as exc:
         raise DockerUnreachableError(type(exc).__name__) from exc
-    found: dict[str, ContainerState | None] = {}
+    lines: list[tuple[str, str, ContainerState | None]] = []
     for line in result.stdout.splitlines():
-        name, sep, rest = line.strip().partition(" ")
-        if sep and name.startswith("/"):
-            found[name[1:]] = _parse_state(rest)
+        parts = line.strip().split(" ", 2)
+        if len(parts) == 3 and parts[0].startswith("/"):
+            lines.append((parts[0][1:], parts[1], _parse_state(parts[2])))
+    found: dict[str, ContainerState | None] = {}
+    for name in names:
+        # Docker resolves a name before an id prefix; so do we.
+        by_name = [state for line_name, _, state in lines if line_name == name]
+        by_id = [state for _, cid, state in lines if cid.startswith(name)]
+        if by_name:
+            found[name] = by_name[0]
+        elif len(by_id) == 1:
+            found[name] = by_id[0]
     missing = set()
     for line in result.stderr.splitlines():
         match = _MISSING_RE.search(line)

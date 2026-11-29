@@ -227,7 +227,7 @@ def test_inspect_reads_paused_and_restarting(paused: bool, restarting: bool, sum
 
 def test_inspect_without_paused_or_restarting_keys_reads_false() -> None:
     def run(argv: list[str], timeout: float) -> RunResult:
-        return RunResult(0, '/x {"Running": true, "StartedAt": "x"}\n', "")
+        return RunResult(0, '/x 0a1b2c3d4e5f {"Running": true, "StartedAt": "x"}\n', "")
 
     state = inspect_containers(run, "/d", ("x",))["x"]
     assert state is not None
@@ -256,12 +256,15 @@ def test_partial_output_reads_found_and_missing_names_apart() -> None:
 
 
 def test_real_docker_29_partial_output_is_parsed() -> None:
-    # Captured from Docker 29.9.3 (slice 105), one found, one missing, one created.
+    # Captured from Docker 29.9.3 (slice 105), one found, one missing, one created
+    # (ids shortened for the line length).
     stdout = (
-        '/sdrwd-t105-a {"Status":"running","Running":true,"Paused":false,"Restarting":false,'
+        "/sdrwd-t105-a 4f1ea0c2d9b7 "
+        '{"Status":"running","Running":true,"Paused":false,"Restarting":false,'
         '"OOMKilled":false,"Dead":false,"Pid":2381,"ExitCode":0,"Error":"",'
         '"StartedAt":"2026-11-29T03:57:10.548150747Z","FinishedAt":"0001-01-01T00:00:00Z"}\n'
-        '/sdrwd-t105-b {"Status":"created","Running":false,"Paused":false,"Restarting":false,'
+        "/sdrwd-t105-b 9c3d77e1aa02 "
+        '{"Status":"created","Running":false,"Paused":false,"Restarting":false,'
         '"OOMKilled":false,"Dead":false,"Pid":0,"ExitCode":0,"Error":"",'
         '"StartedAt":"0001-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"}\n'
     )
@@ -321,7 +324,7 @@ def test_inspect_uses_a_ten_second_timeout() -> None:
 
     def run(argv: list[str], timeout: float) -> RunResult:
         seen.append(timeout)
-        return RunResult(0, '/x {"Running": false, "StartedAt": "x"}\n', "")
+        return RunResult(0, '/x 0a1b2c3d4e5f {"Running": false, "StartedAt": "x"}\n', "")
 
     state = inspect_containers(run, "/d", ("x",))["x"]
     assert state is not None

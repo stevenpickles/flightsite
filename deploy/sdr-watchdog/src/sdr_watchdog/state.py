@@ -91,7 +91,12 @@ def persisted_to_json(persisted: Persisted, boot_id: str) -> dict[str, Any]:
 def _check_to_json(check: RestartCheck | None) -> dict[str, Any] | None:
     if check is None:
         return None
-    return {"mono": check.mono, "target": check.target, "started_at": check.started_at}
+    return {
+        "mono": check.mono,
+        "target": check.target,
+        "started_at": check.started_at,
+        "answered_mono": check.answered_mono,
+    }
 
 
 def _check_from_json(raw: Any) -> RestartCheck | None:
@@ -102,7 +107,11 @@ def _check_from_json(raw: Any) -> RestartCheck | None:
     target, started = raw.get("target"), raw.get("started_at")
     if not isinstance(target, str) or not (started is None or isinstance(started, str)):
         raise ValueError("restart_check")
-    return RestartCheck(mono=_finite(raw.get("mono")), target=target, started_at=started)
+    raw_answered = raw.get("answered_mono")
+    answered = None if raw_answered is None else _finite(raw_answered)
+    return RestartCheck(
+        mono=_finite(raw.get("mono")), target=target, started_at=started, answered_mono=answered
+    )
 
 
 def persisted_from_json(data: Any) -> tuple[str, Persisted]:

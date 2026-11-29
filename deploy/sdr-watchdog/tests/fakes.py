@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -91,6 +92,7 @@ class FakeStats:
     def __init__(self, clock: FakeClock, period: float = 10.0) -> None:
         self.clock = clock
         self.period = period
+        self.now_offset = 0.0  # a wall-clock step in readsb's `now` (NTP after boot)
         self.alive = True
         self.mode: StatsMode = "ok"
         self.messages_flat = False
@@ -115,7 +117,7 @@ class FakeStats:
                     self._messages += steps * 500
             self._last_slot = slot
         return {
-            "now": 1795872000.0 + slot * self.period,
+            "now": 1795872000.0 + slot * self.period + self.now_offset,
             "total": {
                 "messages": self._messages,
                 "local": {"samples_processed": self._samples, "samples_dropped": 0},
@@ -153,10 +155,16 @@ class FakeContainer:
     restarting: bool = False
 
 
+def container_id(name: str) -> str:
+    """A fake 64-hex-digit container id, stable per name."""
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
 DockerMode = Literal["ok", "unreachable", "timeout", "no_binary", "garbage"]
 # "ok": restart stops and starts the container; "stop_only": it stops the container
-# and the CLI times out without the daemon ever starting it (issue #296).
-RestartMode = Literal["ok", "stop_only"]
+# and the CLI times out without the daemon ever starting it (issue #296);
+# "stop_fail": it stops the container and the daemon answers with an error.
+RestartMode = Literal["ok", "stop_only", "stop_fail"]
 
 
 @dataclass
@@ -195,8 +203,15 @@ class FakeDocker:
             assert argv[2:4] == ["-t", "20"]
             self.restarts.append(name)
             if self.restart_mode == "stop_only":
-                self.containers[name].running = False
+                found = self.lookup(name)
+                assert found is not None
+                found[1].running = False
                 raise subprocess.TimeoutExpired(argv, timeout_s)
+            if self.restart_mode == "stop_fail":
+                found = self.lookup(name)
+                assert found is not None
+                found[1].running = False
+                return RunResult(1, "", "Error response from daemon: cannot start\n")
             if self.restart_rc != 0:
                 return RunResult(self.restart_rc, "", self.restart_stderr)
             self._start(name)
@@ -213,14 +228,23 @@ class FakeDocker:
             return RunResult(0, name + "\n", "")
         raise AssertionError(f"unexpected docker argv {argv}")
 
+    def lookup(self, ref: str) -> tuple[str, FakeContainer] | None:
+        """Resolve like Docker: a name first, then a unique id prefix."""
+        if ref in self.containers:
+            return ref, self.containers[ref]
+        hits = [(n, c) for n, c in self.containers.items() if container_id(n).startswith(ref)]
+        return hits[0] if len(hits) == 1 else None
+
     def _start(self, name: str) -> None:
         self._restart_count += 1
-        c = self.containers[name]
+        found = self.lookup(name)
+        assert found is not None
+        c = found[1]
         c.running = True
         c.started_at = f"2026-11-28T12:{self._restart_count:02d}:00.000000000Z"
 
     def _inspect(self, argv: list[str]) -> RunResult:
-        """``docker inspect --type container --format '{{.Name}} {{json .State}}' NAME...``
+        """``docker inspect --type container --format INSPECT_FORMAT NAME...``
         as Docker 29 answers it: found containers on stdout, one stderr line per
         missing name, exit 1 if any is missing."""
         assert argv[2:6] == ["--type", "container", "--format", INSPECT_FORMAT]
@@ -230,13 +254,14 @@ class FakeDocker:
             return RunResult(0, "<<not json>>\n", "")
         out: list[str] = []
         err: list[str] = []
-        for name in names:
-            c = self.containers.get(name)
-            if name in self.broken:
-                out.append(f"/{name} <<not json>>")
-            elif c is None:
-                err.append(f"Error response from daemon: No such container: {name}")
+        for ref in names:
+            found = self.lookup(ref)
+            if ref in self.broken:
+                out.append(f"/{ref} {container_id(ref)} <<not json>>")
+            elif found is None:
+                err.append(f"Error response from daemon: No such container: {ref}")
             else:
+                name, c = found
                 state: dict[str, object] = {
                     "Running": c.running,
                     "Paused": c.paused,
@@ -245,7 +270,7 @@ class FakeDocker:
                 }
                 if c.health is not None:
                     state["Health"] = {"Status": c.health}
-                out.append(f"/{name} {json.dumps(state)}")
+                out.append(f"/{name} {container_id(name)} {json.dumps(state)}")
         stdout = "".join(line + "\n" for line in out)
         stderr = "".join(line + "\n" for line in err)
         return RunResult(1 if err else 0, stdout, stderr)

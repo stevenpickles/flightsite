@@ -407,3 +407,143 @@ def test_one_docker_inspect_per_tick(tmp_path: Path, feeders: tuple[str, ...]) -
     h.start()
     h.run_for(100)
     assert docker.inspects() == len(h.results)
+
+
+# --- review findings (Fable, PR #319) --------------------------------------------
+
+
+def test_operator_stop_soon_after_a_failed_restart_is_never_undone(tmp_path: Path) -> None:
+    # Probe 1: the daemon answered the restart with an error without stopping the
+    # decoder; the operator stops it 10 s later. The check was resolved on the first
+    # observation after the call, so nothing starts it.
+    h = started(tmp_path)
+    h.docker.restart_rc = 1
+    h.docker.restart_stderr = "Error response from daemon: boom"
+    h.stats.alive = False
+    while not h.docker.restarts:
+        h.step()
+    h.step(seconds=10)  # first observation after the answered call: running, old StartedAt
+    h.docker.containers["ultrafeeder"].running = False  # `docker stop` 10 s later
+    h.run_for(600)
+    assert h.docker.starts == []
+    assert h.named("restart_incomplete") == []
+
+
+def test_operator_stop_while_the_watchdog_was_down_is_never_undone(tmp_path: Path) -> None:
+    # Probe 2: a failed (answered) restart, the watchdog is stopped for maintenance,
+    # the operator stops the decoder, the watchdog comes back 300 s later.
+    h1 = started(tmp_path)
+    h1.docker.restart_rc = 1
+    h1.stats.alive = False
+    while not h1.docker.restarts:
+        h1.step()
+    h1.docker.containers["ultrafeeder"].running = False
+    h1.clock.advance(300)
+    h2 = Harness(tmp_path, clock=h1.clock, docker=h1.docker, state_dir=h1.state_dir, sysfs=h1.sysfs)
+    h2.start()
+    h2.run_for(600)
+    assert h2.docker.starts == []
+
+
+def test_an_unanswered_check_expires_across_a_long_watchdog_outage(tmp_path: Path) -> None:
+    # The client timed out (no answer) and the watchdog was then down for 300 s:
+    # too late to tell the restart's stop from anyone else's.
+    h1 = started(tmp_path)
+    _stop_only_restart(h1)
+    h1.clock.advance(300)
+    h2 = Harness(tmp_path, clock=h1.clock, docker=h1.docker, state_dir=h1.state_dir, sysfs=h1.sysfs)
+    h2.start()
+    h2.run_for(600)
+    assert h2.docker.starts == []
+
+
+def test_an_answered_restart_that_left_it_stopped_is_started_at_once(tmp_path: Path) -> None:
+    # The daemon stopped the decoder, then answered that it could not start it: no
+    # need to wait out a stop phase, the next observation starts it.
+    h = started(tmp_path)
+    h.docker.restart_mode = "stop_fail"
+    h.stats.alive = False
+    while not h.docker.restarts:
+        h.step()
+    h.step()
+    assert h.docker.starts == ["ultrafeeder"]
+
+
+def test_a_too_slow_verdict_ages_out_when_documents_stop(tmp_path: Path) -> None:
+    # Probe: too_slow, then stats.json freezes (a really dead decoder): the old
+    # verdict must not block the dead-decoder restart forever.
+    h = Harness(tmp_path)
+    h.stats.period = 60.0
+    h.sysfs.plug()
+    h.start()
+    h.run_for(600)
+    assert [e["status"] for e in h.named("stats_cadence")] == ["too_slow"]
+    assert h.restarts() == 0
+    h.stats.frozen = h.stats(h.cfg.stats_url, 3.0)
+    h.run_for(600)
+    assert [e["status"] for e in h.named("stats_cadence")] == ["too_slow", "unknown"]
+    assert h.restarts() >= 1
+
+
+def test_a_long_fetch_outage_drops_the_cadence_samples(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.stats.period = 60.0
+    h.sysfs.plug()
+    h.start()
+    h.run_for(600)
+    h.stats.mode = "refused"
+    h.run_for(600)
+    assert h.results[-1].state.cadence_status == "unknown"
+    assert h.restarts() >= 1
+
+
+def test_a_wall_clock_step_in_readsb_now_is_not_a_cadence_sample(tmp_path: Path) -> None:
+    # Probe: an NTP step after boot (Pi without RTC) gave [10, 7200] -> too_slow.
+    h = started(tmp_path)
+    h.stats.now_offset = 7200.0
+    h.run_for(600)
+    assert h.named("stats_cadence") == []
+    assert h.results[-1].state.cadence_status == "ok"
+
+
+def test_a_failed_armed_save_is_retried_and_logged_once(tmp_path: Path) -> None:
+    h = Harness(tmp_path, armed=False)
+    h.data_dir.write_text("not a directory")
+    h.sysfs.plug()
+    h.start()
+    h.run_for(60)
+    assert len(h.named("armed_save_failed")) == 1
+    assert not h.arm_store.path.exists()
+    h.data_dir.unlink()  # the fault clears
+    h.step()
+    assert h.arm_store.load(h.cfg.stats_url).armed is True
+    assert len(h.named("armed_save_failed")) == 1
+
+
+def test_absent_then_ambiguous_then_single_is_a_reappearance(tmp_path: Path) -> None:
+    h = Harness(tmp_path)
+    h.start()
+    h.step()  # absent
+    h.sysfs.plug("1-1", devnum=2)
+    h.sysfs.plug("1-2", devnum=3)
+    h.step()  # ambiguous
+    h.sysfs.unplug("1-2")
+    h.step()
+    assert len(h.named("dongle_reappeared")) == 1
+    assert h.results[-1].state.persisted.reappearance_pending is True
+
+
+def test_a_decoder_configured_by_container_id_is_matched(tmp_path: Path) -> None:
+    from tests.fakes import container_id
+
+    ref = container_id("ultrafeeder")[:12]
+    cfg = replace(CFG, decoder_container=ref, feeder_containers=())
+    docker = FakeDocker(containers={"ultrafeeder": FakeContainer()})
+    h = Harness(tmp_path, cfg, docker=docker)
+    h.sysfs.plug()
+    h.start()
+    h.run_for(CFG.startup_grace_s + 10)
+    assert h.named("docker_unreachable") == []
+    h.stats.alive = False
+    h.run_for(120)
+    assert h.docker.restarts == [ref]

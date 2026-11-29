@@ -219,6 +219,7 @@ def test_restart_check_round_trips(tmp_path: Path) -> None:
         "mono": 150.0,
         "target": "ultrafeeder",
         "started_at": "2026-11-27T10:00:00Z",
+        "answered_mono": None,
     }
     loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
     assert loaded.persisted.restart_check == check
