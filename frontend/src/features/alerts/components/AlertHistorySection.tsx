@@ -1,5 +1,5 @@
-import { useId, useState } from "react";
-import { Link } from "react-router-dom";
+import { useId } from "react";
+import { Link, useSearchParams } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
@@ -25,6 +25,25 @@ const SELECT_CLASSES =
   "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-50";
 
 const PAGE_SIZE = 25;
+
+/** URL parameters this section owns, beside the page's `tab` / `rule_id`. */
+const SEVERITY_PARAM = "severity";
+const OFFSET_PARAM = "offset";
+
+/** `?severity=` as a known severity, or `""` (every severity) for anything
+ * else — a hand-edited or stale link must degrade to the unfiltered view
+ * rather than send the endpoint a value it rejects. */
+function parseSeverity(raw: string | null): AlertSeverity | "" {
+  return SEVERITY_OPTIONS.find((option) => option.value === raw)?.value ?? "";
+}
+
+/** `?offset=` as a non-negative integer, or 0 for anything else. */
+function parseOffset(raw: string | null): number {
+  if (raw === null || !/^\d+$/.test(raw)) {
+    return 0;
+  }
+  return Number.parseInt(raw, 10);
+}
 
 /**
  * The detector behind a match that no rule produced (SPEC §47).
@@ -208,8 +227,41 @@ export function AlertHistorySection({
   ruleFilter = null,
   onClearRuleFilter,
 }: AlertHistorySectionProps = {}) {
-  const [severity, setSeverity] = useState<AlertSeverity | "">("");
-  const [offset, setOffset] = useState(0);
+  // Severity and page offset live in the URL beside the page's `tab` and
+  // `rule_id` (issue #211), so a refresh on page 3 filtered to High returns
+  // to page 3 filtered to High.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const severity = parseSeverity(searchParams.get(SEVERITY_PARAM));
+  const offset = parseOffset(searchParams.get(OFFSET_PARAM));
+
+  /** Writes the history's own params, dropping each at its default so the
+   * unfiltered newest page keeps a clean URL. */
+  function updateHistoryParams(next: {
+    severity?: AlertSeverity | "";
+    offset?: number;
+  }) {
+    setSearchParams(
+      (previous) => {
+        const params = new URLSearchParams(previous);
+        if (next.severity !== undefined) {
+          if (next.severity === "") {
+            params.delete(SEVERITY_PARAM);
+          } else {
+            params.set(SEVERITY_PARAM, next.severity);
+          }
+        }
+        if (next.offset !== undefined) {
+          if (next.offset === 0) {
+            params.delete(OFFSET_PARAM);
+          } else {
+            params.set(OFFSET_PARAM, String(next.offset));
+          }
+        }
+        return params;
+      },
+      { replace: true },
+    );
+  }
   const severityId = useId();
   const headingId = useId();
 
@@ -257,7 +309,7 @@ export function AlertHistorySection({
                 // Where you stood in one rule's history says nothing about
                 // where to stand in every rule's, so the reset is part of
                 // clearing rather than something the caller must remember.
-                setOffset(0);
+                updateHistoryParams({ offset: 0 });
                 onClearRuleFilter();
               }}
             >
@@ -274,8 +326,10 @@ export function AlertHistorySection({
           className={SELECT_CLASSES}
           value={severity}
           onChange={(event) => {
-            setSeverity(event.target.value as AlertSeverity | "");
-            setOffset(0);
+            updateHistoryParams({
+              severity: parseSeverity(event.target.value),
+              offset: 0,
+            });
           }}
         >
           <option value="">All severities</option>
@@ -326,7 +380,7 @@ export function AlertHistorySection({
           size="sm"
           disabled={offset === 0}
           onClick={() => {
-            setOffset((current) => Math.max(0, current - PAGE_SIZE));
+            updateHistoryParams({ offset: Math.max(0, offset - PAGE_SIZE) });
           }}
         >
           Newer
@@ -337,7 +391,7 @@ export function AlertHistorySection({
           size="sm"
           disabled={!hasOlder}
           onClick={() => {
-            setOffset((current) => current + PAGE_SIZE);
+            updateHistoryParams({ offset: offset + PAGE_SIZE });
           }}
         >
           Older

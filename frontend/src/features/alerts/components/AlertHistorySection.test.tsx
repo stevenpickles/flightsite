@@ -8,7 +8,7 @@ import {
 } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useState } from "react";
-import { MemoryRouter } from "react-router-dom";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -29,16 +29,26 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+/** Exposes the router's current search string to assertions. */
+function LocationProbe() {
+  const location = useLocation();
+  return <output data-testid="location-search">{location.search}</output>;
+}
+
 /** The history links an airframe, so it needs a router as well as a query
  * client — the pairing `ActivityRow`'s own test uses. */
-function renderHistory(props: AlertHistorySectionProps = {}) {
+function renderHistory(
+  props: AlertHistorySectionProps = {},
+  initialEntry = "/alerts",
+) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter>
+      <MemoryRouter initialEntries={[initialEntry]}>
         <AlertHistorySection {...props} />
+        <LocationProbe />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -260,6 +270,54 @@ describe("AlertHistorySection", () => {
     await user.click(screen.getByRole("button", { name: "Newer" }));
 
     expect(await screen.findByText("Rule: Number 0")).toBeInTheDocument();
+  });
+
+  it("keeps severity and page offset in the URL beside the page's other params (#211)", async () => {
+    const user = userEvent.setup();
+    installAlertsApiMock({ matches: manyMatches() });
+
+    renderHistory({}, "/alerts?tab=history");
+    await screen.findByText("Rule: Number 0");
+
+    await user.click(screen.getByRole("button", { name: "Older" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search")).toHaveTextContent(
+        "?tab=history&offset=25",
+      );
+    });
+
+    // Changing the filter returns to the newest page.
+    await user.selectOptions(screen.getByLabelText("Severity"), "high");
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search")).toHaveTextContent(
+        "?tab=history&severity=high",
+      );
+    });
+
+    await user.selectOptions(screen.getByLabelText("Severity"), "");
+    await waitFor(() => {
+      expect(screen.getByTestId("location-search")).toHaveTextContent(
+        /^\?tab=history$/,
+      );
+    });
+  });
+
+  it("restores severity and offset from the URL on load (#211)", async () => {
+    installAlertsApiMock({ matches: manyMatches() });
+
+    renderHistory({}, "/alerts?tab=history&severity=high&offset=25");
+
+    expect(await screen.findByLabelText("Severity")).toHaveValue("high");
+    expect(screen.getByRole("button", { name: "Newer" })).toBeEnabled();
+  });
+
+  it("ignores an unknown severity or a malformed offset in the URL", async () => {
+    installAlertsApiMock({ matches: manyMatches() });
+
+    renderHistory({}, "/alerts?severity=bogus&offset=-3");
+
+    expect(await screen.findByLabelText("Severity")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Newer" })).toBeDisabled();
   });
 
   it("heads the history with the rule it is narrowed to", async () => {

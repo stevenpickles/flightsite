@@ -103,6 +103,8 @@ export function AlertsPage() {
       const next = new URLSearchParams(previous);
       next.set("tab", HISTORY_TAB_ID);
       next.set("rule_id", String(rule.id));
+      // A different rule's history starts at its newest page.
+      next.delete("offset");
       return next;
     });
   }
