@@ -80,7 +80,7 @@ jobs:
       # Step 2 runs even when step 1 failed, so one red run shows every failure.
       - name: pytest (parallel)
         run: >-
-          uv run pytest -n auto --dist loadfile
+          uv run pytest -n 8 --dist loadfile
           -m 'not load and not perf and not drill'
           --cov-fail-under=0 --durations=30
 
