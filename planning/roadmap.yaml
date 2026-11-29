@@ -3164,6 +3164,34 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "106"
+    title: "Backend CI: parallel pytest (xdist) with serial perf/drill step; timing and kill-drill flakes"
+    phase: 9
+    branch: "106-backend-ci-parallel"
+    status: in_progress
+    depends_on: []
+    objective: "Cut the backend CI job from ~16 min to <= 6 min (issue #305) by running the suite under pytest-xdist with the wall-clock (`perf`) and subprocess (`drill`) tests in their own serial step and one combined 80 % coverage gate, and remove the two recurring backend flakes: the banded coverage flush budget (#260) and the Windows kill drill (#255)."
+    scope:
+      - "backend: pytest-xdist dev dependency (uv lock: only it and execnet move); CI pytest split into `-n auto -m 'not load and not perf and not drill'` and a serial `-m '(perf or drill) and not load'` step, coverage appended across both and gated once; `--durations=30` on both"
+      - "tests: every wall-clock-budget test carries the `perf` marker (harness hard gates, storage query budgets, banded flush); isolation audit for xdist (temp paths, ports, process-global state, env)"
+      - "#260: banded flush asserts db_write_cycle_ms against its CI-headroom bound, as every other in-suite timing gate does; row-count assertions unchanged"
+      - "#255: kill drill hardened against Windows process-rundown races (heartbeat survives transient OSError, parent log handle closed, settle wait before the survivor opens the database)"
+      - "docs/DEVELOPMENT.md: the split local commands, capped at -n 4"
+    out_of_scope:
+      - "frontend CI; unrelated test rewrites; the perf.yml sustained runs (already `-m load --no-cov`)"
+    acceptance_criteria:
+      - "backend job <= 6 min on a normal runner, the 80 % coverage gate applied to the whole suite"
+      - "perf and drill tests run only in the serial step; the default `uv run pytest` still runs everything"
+    required_tests: [existing backend suite under xdist, kill drill, banded flush]
+    expected_artifacts:
+      - .github/workflows/backend.yml
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - docs/DEVELOPMENT.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issues #305, #260, #255."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
