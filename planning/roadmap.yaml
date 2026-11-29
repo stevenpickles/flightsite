@@ -3198,6 +3198,31 @@ slices:
     risk_level: medium
     notes: "Issues #290 and #291, follow-ups of slice 103's 18 h 41 m decoder outage on fermi. Coupled with slice 105 (watchdog changes, may add status.json fields): the reader tolerates unknown fields and reads only the version-1 fields that exist today. Added by Fable outside the phase plan."
 
+  - id: "108"
+    title: "Frontend and dev-tooling polish: StrictMode recentre, alerts URL state, shared error helpers, visual volumes, basemap e2e"
+    phase: 9
+    branch: "108-frontend-polish"
+    status: merged
+    depends_on: []
+    objective: "Resolve five small frontend/dev-tooling issues in one slice: #267, #211, #212, #244, #210."
+    scope:
+      - "#267: the map's one-time camera recentre is keyed on the construction centre's value, not effect run count, so React StrictMode no longer spends it on the placeholder; the Vite `/api` proxy forwards WebSocket upgrades (`ws: true`, already present on dev)"
+      - "#211: the Alerts history severity filter and page offset live in the URL search params"
+      - "#212: alertMatches/diagnostics fetch helpers wrap transport failures in NetworkError via a shared `fetchOrNetworkError`; the analytics-local helper is renamed `describeCardError` (the fold onto the shared `describeError` was deliberately not done: the contracts differ, a card shows its own fallback text)"
+      - "#244: visual-regression node_modules volumes are stamped with the lockfile hash and re-installed when it differs"
+      - "#210: Playwright cases for the basemap switch and the tile-outage overlay"
+    out_of_scope:
+      - "any user-visible behaviour change beyond the above"
+    acceptance_criteria:
+      - "each issue's described behaviour is implemented and tested; frontend lint, typecheck and tests green; the visual baseline is unchanged"
+    required_tests: [existing frontend suite, e2e 03-live-map]
+    expected_artifacts:
+      - frontend/src/features/map/MapLibreMap.tsx
+      - e2e/tests/03-live-map.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #267, #211, #212, #244, #210."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other

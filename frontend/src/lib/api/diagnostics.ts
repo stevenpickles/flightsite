@@ -14,6 +14,8 @@
  */
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** Roll-up health, for the whole install and for individual sections. */
 export type DiagnosticsStatus = "ok" | "degraded" | "down";
 
@@ -407,7 +409,7 @@ export class DiagnosticsApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {
