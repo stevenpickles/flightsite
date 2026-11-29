@@ -3470,6 +3470,7 @@ slices:
       - "docs name React 19"
     required_tests: [existing frontend suite, "*.lazyRoute.test.tsx", MapLibreMap StrictMode tests, RouteErrorPage tests]
     expected_artifacts:
+      - frontend/README.md
       - frontend/package.json
       - frontend/package-lock.json
       - frontend/src/lib/a11y/useDialogFocus.ts
