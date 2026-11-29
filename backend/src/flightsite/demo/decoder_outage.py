@@ -11,12 +11,14 @@ cycle. With the default five-minute threshold that is exactly one
 ``self_alert_raised`` and one ``self_alert_restored`` — and one browser
 notification of each — per hour.
 
-**Only the self-alert monitor sees it.** The wrapper is handed to
-:class:`~flightsite.alerts.self_alerts.SelfAlertMonitor` alone; the demo
-traffic keeps flowing, and the Health page's decoder card, the activity feed's
-``receiver_offline`` and the live map all keep reading the adapter's real,
-healthy state. A demo whose aircraft vanished for seven minutes an hour would
-break every other walkthrough and e2e flow for the sake of this one.
+**Only the self-alert monitor and the feeder service see it.** The wrapper is
+handed to :class:`~flightsite.alerts.self_alerts.SelfAlertMonitor` and, for
+the Feeders page's "not sending" overlay (issue #290), to
+:class:`~flightsite.feeders.FeederService`; the demo traffic keeps flowing,
+and the Health page's decoder card, the activity feed's ``receiver_offline``
+and the live map all keep reading the adapter's real, healthy state. A demo
+whose aircraft vanished for seven minutes an hour would break every other
+walkthrough and e2e flow for the sake of this one.
 
 Like the rest of the demo, the schedule is a pure function of the wall clock,
 so two processes agree about whether the outage is on.

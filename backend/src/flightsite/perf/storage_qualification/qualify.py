@@ -155,6 +155,17 @@ async def _sighting_start(database: Database, sighting_id: int) -> str:
     return from_epoch_ms(int(started_ms)).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+async def _history_end_ms(database: Database) -> int | None:
+    """The newest sighting's start, the anchor the windowed search probes count back from."""
+    async with database.read_session() as session:
+        value = (await session.execute(text("SELECT max(started_ms) FROM sightings"))).scalar_one()
+    return None if value is None else int(value)
+
+
+def _iso(ms: int) -> str:
+    return from_epoch_ms(ms).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 async def measure_queries(
     data_dir: Path, *, repeats: int = DEFAULT_PROBE_REPEATS
 ) -> tuple[list[Measurement], list[ProbeResult]]:
@@ -201,6 +212,37 @@ async def measure_queries(
             ("sightings search, callsign prefix", "/api/v1/sightings?limit=50&q=ual"),
             ("sightings search, no match", "/api/v1/sightings?limit=50&q=zz9"),
         ]
+        # The Sightings page sends `q` with a two-sided window (today by
+        # default; its presets resolve to both `from` and `to`) and re-polls
+        # it, so the windowed searches are the ones users pay for: a search
+        # that builds the whole history's matches before applying the window
+        # is invisible to the unwindowed probes above. One one-sided probe
+        # stays, because a half-open `started_ms` range once planned a
+        # per-airframe probe of the whole table.
+        end_ms = await _history_end_ms(database)
+        if end_ms is not None:
+            to = _iso(end_ms)
+            day = _iso(end_ms - 86_400_000)
+            year = _iso(end_ms - 365 * 86_400_000)
+            base = "/api/v1/sightings?limit=50"
+            history += [
+                (
+                    "sightings search, callsign prefix, last day",
+                    f"{base}&q=ual&from={day}&to={to}",
+                ),
+                (
+                    "sightings search, one letter, last day",
+                    f"{base}&q=a&from={day}&to={to}",
+                ),
+                (
+                    "sightings search, no match, last year",
+                    f"{base}&q=zz9&from={year}&to={to}",
+                ),
+                (
+                    "sightings search, callsign prefix, one-sided window",
+                    f"{base}&q=ual&from={day}",
+                ),
+            ]
         if icao is not None:
             history.append((f"aircraft detail ({icao})", f"/api/v1/aircraft/{icao}"))
             # Synthetic registrations are `G-` plus the address's first four

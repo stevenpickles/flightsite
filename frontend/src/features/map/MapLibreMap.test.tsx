@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { getBasemapById, getDefaultBasemap } from "@/features/map/basemaps";
@@ -107,6 +108,37 @@ describe("MapLibreMap", () => {
 
     expect(map.jumpTo).toHaveBeenCalledTimes(1);
     expect(map.jumpTo).toHaveBeenCalledWith({
+      center: [realConfig.receiver.lon, realConfig.receiver.lat],
+    });
+  });
+
+  it("does not spend the one-time recenter on the mount-time config under StrictMode (#267)", () => {
+    // StrictMode double-invokes effects at mount in dev builds; the recenter
+    // is keyed on the config value, so the doubled run must not jump to the
+    // placeholder and the real location must still recenter afterwards.
+    const { rerender } = render(
+      <StrictMode>
+        <MapLibreMap config={config} basemap={basemap} />
+      </StrictMode>,
+    );
+    for (const mounted of MapLibreMockMap.instances) {
+      expect(mounted.jumpTo).not.toHaveBeenCalled();
+    }
+
+    const realConfig = {
+      ...config,
+      receiver: { lat: 47.6205, lon: -122.3493, label: "Rooftop Pi" },
+    };
+    act(() => {
+      rerender(
+        <StrictMode>
+          <MapLibreMap config={realConfig} basemap={basemap} />
+        </StrictMode>,
+      );
+    });
+    const live = getLastMockMap();
+    expect(live.jumpTo).toHaveBeenCalledTimes(1);
+    expect(live.jumpTo).toHaveBeenCalledWith({
       center: [realConfig.receiver.lon, realConfig.receiver.lat],
     });
   });

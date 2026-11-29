@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import math
@@ -15,8 +16,8 @@ from typing import Literal
 from sdr_watchdog.act import Deps, TickResult, Watchdog
 from sdr_watchdog.config import Config
 from sdr_watchdog.logfmt import Logger
-from sdr_watchdog.observe import Observer, RunResult
-from sdr_watchdog.state import StateStore
+from sdr_watchdog.observe import INSPECT_FORMAT, Observer, RunResult
+from sdr_watchdog.state import ArmStore, StateStore
 
 BOOT_A = "11111111-2222-3333-4444-555555555555"
 BOOT_B = "99999999-8888-7777-6666-555555555555"
@@ -83,12 +84,15 @@ StatsMode = Literal["ok", "404", "timeout", "malformed", "missing_keys", "refuse
 
 
 class FakeStats:
-    """readsb ``stats.json``: rewritten every 10 s of fake time; samples advance while alive."""
+    """readsb ``stats.json``: rewritten every ``period`` s (10) of fake time; samples
+    advance while alive."""
 
     SAMPLES_PER_10S = 24_000_000
 
-    def __init__(self, clock: FakeClock) -> None:
+    def __init__(self, clock: FakeClock, period: float = 10.0) -> None:
         self.clock = clock
+        self.period = period
+        self.now_offset = 0.0  # a wall-clock step in readsb's `now` (NTP after boot)
         self.alive = True
         self.mode: StatsMode = "ok"
         self.messages_flat = False
@@ -99,7 +103,7 @@ class FakeStats:
         self.frozen: bytes | None = None
 
     def _slot(self) -> int:
-        return math.floor(self.clock.now / 10.0)
+        return math.floor(self.clock.now / self.period)
 
     def document(self) -> dict[str, object]:
         slot = self._slot()
@@ -113,7 +117,7 @@ class FakeStats:
                     self._messages += steps * 500
             self._last_slot = slot
         return {
-            "now": 1795872000.0 + slot * 10.0,
+            "now": 1795872000.0 + slot * self.period + self.now_offset,
             "total": {
                 "messages": self._messages,
                 "local": {"samples_processed": self._samples, "samples_dropped": 0},
@@ -149,9 +153,19 @@ class FakeContainer:
     health: str | None = None
     paused: bool = False
     restarting: bool = False
+    cid: str | None = None  # the container id; None = derived from its name
+
+
+def container_id(name: str) -> str:
+    """A fake 64-hex-digit container id, stable per name."""
+    return hashlib.sha256(name.encode()).hexdigest()
 
 
 DockerMode = Literal["ok", "unreachable", "timeout", "no_binary", "garbage"]
+# "ok": restart stops and starts the container; "stop_only": it stops the container
+# and the CLI times out without the daemon ever starting it (issue #296);
+# "stop_fail": it stops the container and the daemon answers with an error.
+RestartMode = Literal["ok", "stop_only", "stop_fail"]
 
 
 @dataclass
@@ -160,11 +174,16 @@ class FakeDocker:
     mode: DockerMode = "ok"
     restart_rc: int = 0
     restart_stderr: str = ""
+    restart_mode: RestartMode = "ok"
+    start_rc: int = 0
+    starts: list[str] = field(default_factory=list)
     calls: list[list[str]] = field(default_factory=list)
     broken: set[str] = field(default_factory=set)  # names whose inspect output is garbage
     images: set[str] = field(default_factory=set)  # image/volume names (not containers)
     restarts: list[str] = field(default_factory=list)
     on_restart: list[object] = field(default_factory=list)
+    clock: FakeClock | None = None  # advanced by restart_duration during a restart
+    restart_duration: float = 0.0
     _restart_count: int = 0
 
     def __call__(self, argv: list[str], timeout_s: float) -> RunResult:
@@ -182,41 +201,91 @@ class FakeDocker:
             )
         verb, name = argv[1], argv[-1]
         if verb == "inspect":
-            typed = argv[2:4] == ["--type", "container"]
-            assert argv[-3:-1] == ["--format", "{{json .State}}"]
-            if self.mode == "garbage" or name in self.broken:
-                return RunResult(0, "<<not json>>", "")
-            c = self.containers.get(name)
-            if c is None and name in self.images and not typed:
-                # An untyped inspect describes the same-named image: it has no .State.
-                return RunResult(0, "null\n", "")
-            if c is None:
-                if typed:
-                    return RunResult(1, "", f"Error: No such container: {name}\n")
-                return RunResult(1, "", f"Error: No such object: {name}\n")
-            state: dict[str, object] = {
-                "Running": c.running,
-                "Paused": c.paused,
-                "Restarting": c.restarting,
-                "StartedAt": c.started_at,
-            }
-            if c.health is not None:
-                state["Health"] = {"Status": c.health}
-            return RunResult(0, json.dumps(state) + "\n", "")
+            return self._inspect(argv)
         if verb == "restart":
             assert argv[2:4] == ["-t", "20"]
             self.restarts.append(name)
+            if self.clock is not None:
+                self.clock.advance(self.restart_duration)
+            if self.restart_mode == "stop_only":
+                found = self.lookup(name)
+                assert found is not None
+                found[1].running = False
+                raise subprocess.TimeoutExpired(argv, timeout_s)
+            if self.restart_mode == "stop_fail":
+                found = self.lookup(name)
+                assert found is not None
+                found[1].running = False
+                return RunResult(1, "", "Error response from daemon: cannot start\n")
             if self.restart_rc != 0:
                 return RunResult(self.restart_rc, "", self.restart_stderr)
-            self._restart_count += 1
-            c = self.containers[name]
-            c.running = True
-            c.started_at = f"2026-11-28T12:{self._restart_count:02d}:00.000000000Z"
+            self._start(name)
             for hook in self.on_restart:
                 assert callable(hook)
                 hook()
             return RunResult(0, name + "\n", "")
+        if verb == "start":
+            assert len(argv) == 3
+            self.starts.append(name)
+            if self.start_rc != 0:
+                return RunResult(self.start_rc, "", "Error response from daemon: boom\n")
+            self._start(name)
+            return RunResult(0, name + "\n", "")
         raise AssertionError(f"unexpected docker argv {argv}")
+
+    def lookup(self, ref: str) -> tuple[str, FakeContainer] | None:
+        """Resolve like Docker: a name first, then a unique id prefix."""
+        if ref in self.containers:
+            return ref, self.containers[ref]
+        hits = [(n, c) for n, c in self.containers.items() if self.cid(n).startswith(ref)]
+        return hits[0] if len(hits) == 1 else None
+
+    def cid(self, name: str) -> str:
+        c = self.containers.get(name)
+        return c.cid if c is not None and c.cid is not None else container_id(name)
+
+    def _start(self, name: str) -> None:
+        self._restart_count += 1
+        found = self.lookup(name)
+        assert found is not None
+        c = found[1]
+        c.running = True
+        c.started_at = f"2026-11-28T12:{self._restart_count:02d}:00.000000000Z"
+
+    def _inspect(self, argv: list[str]) -> RunResult:
+        """``docker inspect --type container --format INSPECT_FORMAT NAME...``
+        as Docker 29 answers it: found containers on stdout, one stderr line per
+        missing name, exit 1 if any is missing."""
+        assert argv[2:6] == ["--type", "container", "--format", INSPECT_FORMAT]
+        names = argv[6:]
+        assert names
+        if self.mode == "garbage":
+            return RunResult(0, "<<not json>>\n", "")
+        out: list[str] = []
+        err: list[str] = []
+        for ref in names:
+            found = self.lookup(ref)
+            if ref in self.broken:
+                out.append(f"/{ref} {container_id(ref)} <<not json>>")
+            elif found is None:
+                err.append(f"Error response from daemon: No such container: {ref}")
+            else:
+                name, c = found
+                state: dict[str, object] = {
+                    "Running": c.running,
+                    "Paused": c.paused,
+                    "Restarting": c.restarting,
+                    "StartedAt": c.started_at,
+                }
+                if c.health is not None:
+                    state["Health"] = {"Status": c.health}
+                out.append(f"/{name} {self.cid(name)} {json.dumps(state)}")
+        stdout = "".join(line + "\n" for line in out)
+        stderr = "".join(line + "\n" for line in err)
+        return RunResult(1 if err else 0, stdout, stderr)
+
+    def inspects(self) -> int:
+        return sum(1 for call in self.calls if call[1] == "inspect")
 
 
 def parse_logfmt(line: str) -> dict[str, str]:
@@ -265,16 +334,19 @@ class Harness:
         docker: FakeDocker | None = None,
         state_dir: Path | None = None,
         sysfs: FakeSysfs | None = None,
+        armed: bool = True,
     ) -> None:
         self.tmp = tmp
         self.clock = clock or FakeClock()
         self.sysfs = sysfs or FakeSysfs(tmp / "sys")
         self.state_dir = state_dir or (tmp / "run")
+        self.data_dir = tmp / "lib"
         base = cfg or Config()
         self.cfg = replace(
             base,
             sysfs_root=str(self.sysfs.root),
             state_dir=str(self.state_dir),
+            data_dir=str(self.data_dir),
         )
         self.stats = FakeStats(self.clock)
         self.docker = docker or FakeDocker(
@@ -286,12 +358,19 @@ class Harness:
         self.out = io.StringIO()
         self.notified: list[str] = []
         self.store = StateStore(str(self.state_dir), fsync=False)
+        self.arm_store = ArmStore(str(self.data_dir), fsync=False)
+        if armed and not self.arm_store.path.exists():
+            # Most scenarios are about a host whose stats URL is known to work.
+            self.arm_store.save(self.cfg.stats_url)
+        if self.docker.clock is None:
+            self.docker.clock = self.clock
         observer = Observer(cfg=self.cfg, fetch=self.stats, run=self.docker)
         self.deps = Deps(
             observe=observer.observe,
             run=self.docker,
             clock=self.clock,
             store=self.store,
+            arm_store=self.arm_store,
             boot_id=lambda: self.boot_id,
             logger=Logger(self.out),
             notify=self.notified.append,

@@ -1,6 +1,6 @@
 [project]
 name = "flightsite"
-version = "0.14.0"
+version = "0.15.0"
 description = "FlightSite backend: self-hosted ADS-B observatory API and ingestion service."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -40,6 +40,7 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0.0",
+    "pytest-xdist>=3.6.0",
     "types-pyyaml>=6.0.12.20260815",
 ]
 
@@ -88,7 +89,10 @@ addopts = "-m 'not load' --cov=flightsite --cov-report=term-missing --cov-fail-u
 markers = [
     # Informal performance sanity checks. They run in the normal suite — a
     # regression should fail an ordinary test run — but the marker lets CI or a
-    # developer select (`-m perf`) or exclude (`-m 'not perf'`) them.
+    # developer select (`-m perf`) or exclude (`-m 'not perf'`) them. CI runs
+    # them (and `drill`) serially in their own job, apart from the pytest-xdist
+    # one (.github/workflows/backend.yml), so any test that asserts a wall-clock
+    # budget must carry this marker or it will be timed beside busy workers.
     "perf: performance sanity checks with a wall-clock budget",
     # Crash drills that spawn a real application subprocess and kill it. They
     # run in the normal suite — unclean-shutdown recovery is a SPEC §84
@@ -110,6 +114,9 @@ markers = [
 [tool.coverage.run]
 source = ["src/flightsite"]
 branch = true
+# Paths stored relative to backend/, so data files from different CI runners
+# (the xdist and serial jobs) combine regardless of checkout location.
+relative_files = true
 
 [tool.coverage.report]
 fail_under = 80

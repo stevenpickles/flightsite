@@ -578,6 +578,8 @@ export function useAnalyticsDailyQuery(
 export interface AnalyticsListQueryOptions {
   enabled?: boolean;
   refetchInterval?: number | false;
+  /** `false` while the page's slow-response pause holds (slice 110). */
+  refetchOnWindowFocus?: boolean;
 }
 
 export function useAnalyticsCountsQuery(

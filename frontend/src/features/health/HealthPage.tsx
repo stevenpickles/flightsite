@@ -11,6 +11,7 @@ import { EnrichmentHealthCard } from "@/features/health/components/EnrichmentHea
 import { FeedersHealthCard } from "@/features/health/components/FeedersHealthCard";
 import { NotificationHealthCard } from "@/features/health/components/NotificationHealthCard";
 import { RecentErrorsSection } from "@/features/health/components/RecentErrorsSection";
+import { SdrWatchdogHealthCard } from "@/features/health/components/SdrWatchdogHealthCard";
 import { SelfAlertsHealthCard } from "@/features/health/components/SelfAlertsHealthCard";
 import { StatusPill } from "@/features/health/components/StatusPill";
 import {
@@ -179,7 +180,7 @@ export function HealthPage() {
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm"
         >
-          <p className="text-warning">
+          <p className="text-foreground">
             Refreshing failed — showing the state from{" "}
             {formatAgeAgo(generatedAgeS)}.
             {error instanceof Error ? ` (${error.message})` : ""}
@@ -572,6 +573,14 @@ export function HealthPage() {
 
         {data.feeders !== undefined && (
           <FeedersHealthCard feeders={data.feeders} />
+        )}
+
+        {/* Roadmap slice 107: the optional host SDR watchdog. */}
+        {data.sdr_watchdog !== undefined && (
+          <SdrWatchdogHealthCard
+            watchdog={data.sdr_watchdog}
+            timezone={timezone}
+          />
         )}
       </div>
 

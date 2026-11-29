@@ -42,8 +42,19 @@ Canonical layout (SPEC §29):
 
 - Non-secret configuration: `/opt/flightsite/data/config.yaml`
 - Secrets: `/opt/flightsite/data/secrets.yaml` and/or `FLIGHTSITE_*` environment
-  variable overrides. Two kinds of secret exist: the optional AeroDataBox API key, and
-  the optional per-feeder **stats URLs** (`feeders.stats_urls.<name>`, slice 077).
+  variable overrides. Three kinds of secret exist: the optional AeroDataBox API key,
+  the optional per-feeder **stats URLs** (`feeders.stats_urls.<name>`, slice 077), and
+  the optional **alert webhook** URL and header value (`webhook.url`,
+  `webhook.header_value`, slice 111).
+
+The webhook URL is a secret because it usually carries the receiver's credential (an
+ntfy topic name, a Gotify `?token=`, a Discord or Home Assistant webhook id), and the
+header value exists to carry an `Authorization`. Both are `SecretStr`, so the rules below
+apply by construction. Beyond them, the delivery code never puts an exception's text in
+a log line, a diagnostics field or a **Send test** answer — `httpx` errors often embed
+the request URL — and describes failures only in FlightSite's own words (`timeout`,
+`connection failed`, `HTTP 503`); sentinel tests cover the snapshot, the logs, the
+config API and `/api/v1/diagnostics`.
 
 A stats URL is a secret because it usually embeds a feeder identity — a FlightAware
 user and site id, an FR24 sharing key, a UUID. FlightSite never builds one from an
@@ -87,7 +98,10 @@ leaves the previous dataset intact.
 
 ## 5. Browser Notifications
 
-Notifications use the browser Notification API only (SPEC §48). Permission is
+Notifications use the browser Notification API (SPEC §48); since the owner amendment of
+2026-11-28 the one other channel is the optional, default-off alert webhook (§10,
+[ADR-0019](adr/0019-alert-webhook.md)), whose messages follow the same content rule
+below. Permission is
 requested only after the user opts in (setup wizard or settings), never unprompted.
 Notification content includes aircraft data only — never secrets or configuration.
 Denied/blocked permission degrades cleanly and is surfaced in diagnostics.
@@ -163,6 +177,7 @@ FlightSite is local-first. The complete list of optional outbound traffic:
 | Metadata updates | Only on the manual "Update Aircraft Metadata" action | Plain HTTP(S) downloads from Mictronics/tar1090, FAA, airport-data and route-directory sources; nothing about your receiver is uploaded |
 | Feeder status polls | Only while `feeders.entries` is non-empty; one poll per entry per `feeders.poll_interval_s` | **Nothing leaves your network.** Every poll is a plain HTTP `GET` to a LAN address you configured (your own piaware, fr24feed and ultrafeeder status pages), and the optional Docker socket is local to the host. The per-network stats pages are opened by your browser when you click a link, never fetched by FlightSite. |
 | Route directory download | Only on the manual "Update Aircraft Metadata" action | One `GET https://github.com/vradarserver/standing-data/archive/refs/heads/main.zip` — a ~7 MB public archive of Virtual Radar Server standing data (CC0). No headers of yours, no key, no query string, no body: the request says nothing except which file is wanted. Nothing is uploaded, and the file is read into the local `route_directory` table and discarded ([ADR-0016](adr/0016-offline-route-directory.md)). |
+| Alert webhook | Only when `webhook.enabled` is on **and** a `webhook.url` is set; one `POST` per alert (self-alerts by default, aircraft alerts too under `scope: all`), at most one per condition per 5 min and 30 aircraft alerts per hour; plus one per **Send test** click | A small JSON document to the URL you configured ([API.md §7](API.md#7-alert-webhook-payload--slice-111)): alert type, severity, FlightSite's title/message, timestamps, the activity event id, the aircraft's ICAO address and identity fields for aircraft alerts, and a link built from `webhook.link_base_url` if you set one. Never configuration, keys or other URLs. The URL may be on your LAN or the internet — your choice; `http`/`https` only, no redirects followed, the response body never read, proxy environment variables ignored |
 | SDR watchdog stats poll (optional host service, not FlightSite) | Only if you install `flightsite-sdr-watchdog`; once per tick (default 5 s) | **Nothing leaves your network.** One HTTP `GET` to the readsb `stats.json` URL you configured (default `127.0.0.1:8080`, on the host itself); see §11. |
 
 ### The Docker socket (feeder monitoring, opt-in)
@@ -253,7 +268,8 @@ Slice 103 ships two optional pieces for the **decoder stack**, not for FlightSit
 lets ultrafeeder see a re-enumerated RTL-SDR dongle ("layer 0"), and a host systemd
 service that restarts the decoder container when it has stopped processing samples
 (`deploy/sdr-watchdog/`). Neither is installed by FlightSite's `compose.yaml`, and
-neither changes a FlightSite container, image or API.
+neither changes a FlightSite container, image or API. Slice 107 added an opt-in,
+read-only view of the watchdog's status for the Health page (below).
 
 ### Layer 0: the decoder container can open every USB device
 
@@ -271,14 +287,14 @@ the host's USB devices; otherwise keep `devices:` and rely on the watchdog alone
 | | |
 |---|---|
 | Runs as | `root`, as `flightsite-sdr-watchdog.service`, on the host's system python (standard library only, nothing installed from PyPI) |
-| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers and `docker restart -t 20` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. It never starts a stopped container, never restarts feeders, never reboots the host and never touches USB devices. |
+| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers, `docker restart -t 20` on the decoder and — only when its own restart left the decoder stopped with its pre-restart start time, once (ADR-0018 decision 8) — `docker start` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. A container stopped by someone else is started only if that stop lands in the short window ADR-0018 decision 8 states (about one tick after the restart returned, or, for an unanswered restart, until the first observation that sees the decoder, at most 45 s after the call returned); it never restarts feeders, never reboots the host and never touches USB devices. |
 | Reads | `/etc/flightsite/sdr-watchdog.env` (its own settings; holds no secrets), `/sys/bus/usb/devices/*` (vendor, product, serial, bus and device numbers), `/proc/sys/kernel/random/boot_id`, the readsb `stats.json` URL, and its own state file |
 | Never reads | The decoder stack's compose file or `.env` (feeder keys), or any feeder secret |
-| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there. Journal lines go to stdout. |
+| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`, the pending restart check) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there; and `/var/lib/flightsite-sdr-watchdog/armed.json` (the stats URL it is armed for and when, world-readable, no secrets). Journal lines go to stdout. |
 | Network | One HTTP `GET` to the configured `SDRWD_STATS_URL` per tick (default `http://127.0.0.1:8080/data/stats.json`, on the host), with a timeout and environment proxies ignored. **No outbound traffic.** |
 
 The unit is hardened so that a bug can touch little besides the socket:
-`ProtectSystem=strict` (the whole filesystem read-only except its runtime directory),
+`ProtectSystem=strict` (the whole filesystem read-only except its runtime and state directories),
 `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces`,
 `RestrictSUIDSGID`, and the kernel-tunables, kernel-modules, kernel-logs,
@@ -291,6 +307,21 @@ Running it is a trust decision of the same kind as the opt-in socket in §10: a
 compromise of the watchdog process would be a compromise of the host. To pause it for
 maintenance, `sudo systemctl stop flightsite-sdr-watchdog`; to remove it,
 `deploy/sdr-watchdog/uninstall.sh`.
+
+### The Health page's watchdog card (slice 107, opt-in)
+
+The one place FlightSite touches the watchdog is a **read-only** bind mount of its
+runtime directory into the backend container, commented out in `compose.yaml` by
+default ([INSTALL.md](INSTALL.md#sdr-dongle-resilience), step 3). It is a one-way,
+read-only view, unlike the Docker socket in §10: the backend can read `status.json` and
+cannot write the directory, so it gains no power over the watchdog or the decoder. The
+directory also holds `state.json`, which is mode `0600` and root-owned, so the
+unprivileged backend user cannot read it (and FlightSite never tries). Of `status.json`,
+`GET /api/v1/diagnostics` publishes an allowlist only (`docs/API.md` §3.11): dongle
+presence and reappearance count, decoder liveness, the last action's time, container
+name, reason and outcome, the hourly budget left and the dry-run flag. The dongle's
+sysfs path and bus/device numbers and the restart's exit code are never published, and
+the two free-text fields are matched against strict token patterns first.
 
 ## 12. Reporting
 

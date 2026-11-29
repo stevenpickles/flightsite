@@ -185,6 +185,22 @@ export interface SelfAlertsConfig {
   feeder_offline_enabled: boolean;
 }
 
+/**
+ * Mirrors `WebhookSettings` (roadmap slice 111, ADR-0019): the optional
+ * alert webhook. `url` and `header_value` are secrets — the backend sends
+ * the mask (or `null`), never the value, and `secrets_set["webhook.url"]`
+ * says whether one is stored. Hot-applied: read on every delivery.
+ */
+export interface WebhookConfig {
+  enabled: boolean;
+  url: string | null;
+  scope: "self_alerts" | "all";
+  min_severity: "info" | "interesting" | "high" | "critical";
+  header_name: string | null;
+  header_value: string | null;
+  link_base_url: string | null;
+}
+
 /** Mirrors `Settings.dump_public()` — the full effective configuration
  * with secrets masked. */
 export interface FlightSiteConfig {
@@ -207,6 +223,8 @@ export interface FlightSiteConfig {
   feeders: FeedersConfig;
   /** Absent from a backend older than roadmap slice 088. */
   self_alerts?: SelfAlertsConfig;
+  /** Absent from a backend older than roadmap slice 111. */
+  webhook?: WebhookConfig;
 }
 
 /** `GET`/`PUT /api/internal/config` response envelope. `secrets_set` reports

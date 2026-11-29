@@ -122,10 +122,12 @@ async def test_feeders_payload_matches_the_published_shape(api: AsyncClient) -> 
         "detail",
         "web_url",
         "stats_link",
+        "not_sending",
     }
     assert adsbx["state"] == "up"
     assert adsbx["mlat"]["peers"] == 7
     assert adsbx["adsb_out"] is None  # nullable, never absent
+    assert adsbx["not_sending"] is None  # slice 107: nullable, never absent
     assert flightaware["web_url"] == "http://fa/"
     assert [f["stats_link"] for f in body["feeders"]] == [True, True, False]
 

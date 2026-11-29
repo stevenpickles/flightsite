@@ -36,6 +36,7 @@ from tests.receiver_metrics.conftest import SimulatedTime, place
 INGESTION_BUDGET_MS = 50.0
 
 
+@pytest.mark.perf
 async def test_ingestion_is_unaffected_by_a_stalled_metrics_write(
     database: Database, live: LiveStore, clock: SimulatedTime
 ) -> None:

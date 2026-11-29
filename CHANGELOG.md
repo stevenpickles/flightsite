@@ -5,6 +5,97 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.15.0] — 2026-11-29
+
+Closes the gaps the 2026-11-27 decoder outage exposed. FlightSite can now tell you when
+the station is in trouble without a tab open (an optional webhook), the Feeders page no
+longer calls piaware and OpenSky healthy while they forward nothing, and the host SDR
+watchdog is hardened against misconfiguration and edge cases. Sightings pages that took
+seconds on a long history now take milliseconds. No schema change.
+
+### Added
+- **Alert webhook** (Settings → Webhook; ADR-0019; SPEC §48/§79 amended): one optional,
+  off-by-default JSON POST to a URL you choose — ntfy, Home Assistant, a chat bridge.
+  - Scope `self_alerts` (default) sends the station's own alerts (`decoder_down`,
+    `message_rate`, `feeder_offline`) **and their resolutions**; scope `all` adds
+    aircraft alerts and emergencies at or above a minimum severity.
+  - Self-alerts are retried until the receiver accepts them; after a restart, alerts
+    still active are re-announced after a 90 s grace. At most one message per condition
+    every five minutes, and the final state always arrives; aircraft alerts are capped at
+    30 an hour (critical exempt).
+  - Delivery never blocks ingestion or the alert engine. The URL and optional header
+    value are secrets: stored in `secrets.yaml`, never shown in logs, diagnostics or the
+    API. **Send test** in Settings checks the receiver.
+- **"Not sending" on the Feeders page** (#290): piaware, FR24, ultrafeeder and OpenSky
+  read **Not sending** with the reason while the local decoder is down or silent, instead
+  of **Up**; OpenSky is also judged on bytes actually sent. Brief blips (under about a
+  minute) are not flagged. `GET /api/v1/feeders` gains an additive `not_sending` field.
+- **SDR watchdog Health card** (#291): the Health page shows the host watchdog's state
+  (armed, last action, restart budget) from a read-only status file. Opt in with the
+  commented `/run/flightsite-sdr-watchdog` mount in `compose.yaml`; without it the card
+  reads "Not installed". Diagnostics gain `sdr_watchdog` and `webhook` sections.
+- **Aircraft age on the Live Map** (#209): the aircraft panel shows manufacture year and
+  age when the metadata knows them.
+
+### Changed
+- **Sightings list speed** (#241, #272): the first page stays on its index once SQLite
+  has statistics, and every sort key was measured over a three-year history. Searches
+  combined with a date window stay fast on every SQLite version FlightSite runs with.
+  While a list response takes over 2 s (text sorts over a very long window), the page
+  pauses auto-refresh and says so.
+- **Alerts page** (#211): the severity filter and page number live in the URL, so they
+  survive a reload and the back button.
+- **Host SDR watchdog hardening** (#294–#299; version 0.15.0, follows FlightSite):
+  - an **arming gate**: it restarts nothing until it has seen the configured stats URL
+    advance on this host, so a wrong URL can never restart a healthy decoder; the arming
+    record lives in `/var/lib/flightsite-sdr-watchdog` and survives reboots;
+  - a restart left incomplete (decoder stopped) is detected and followed by at most one
+    guarded `docker start` of that container;
+  - one hourly-budget slot is reserved for a dead decoder; a dongle already present at
+    start is not treated as a reappearance; a stats cadence too slow to judge liveness is
+    warned about or blocks restarts; one `docker inspect` per tick instead of several.
+- Dependencies refreshed (Dependabot backlog), including FastAPI 0.141 → 0.165 (which
+  brings `opentelemetry-api` into the image; no SDK or exporter is installed or
+  configured, so nothing leaves the host) and MapLibre GL 6.6 → 6.19.
+
+### Fixed
+- The amber **Not sending** / **Degraded** pill and the escalated connection chip now
+  meet WCAG AA contrast in both themes (#324).
+- Live Map under `npm run dev`: React StrictMode no longer leaves the camera on the
+  placeholder location (#267).
+- Alert-match and diagnostics requests report a lost connection as a network error, like
+  the rest of the app (#212).
+
+### Development
+- Backend CI runs in parallel (pytest-xdist): about 15 min → 5–7 min (#305), with the
+  80 % coverage gate kept over the whole suite. The banded-flush timing flake (#260) and
+  the Windows kill-drill flake (#255) are fixed.
+- Playwright coverage for the basemap switch and tile-outage overlay (#210); the
+  accessibility spec now checks the not-sending and degraded states on purpose.
+- Visual-regression `node_modules` volumes reinstall when the lockfile changes (#244).
+- Dependabot no longer reopens TypeScript 7 or node 25 PRs (#309 tracks TypeScript 7);
+  uv 0.13.10 everywhere, matching the backend image.
+
+### Upgrade notes
+- FlightSite: no migration and no required configuration change. Take a backup first
+  as usual, then `docker compose pull && docker compose up -d`.
+- **If you run the host SDR watchdog, re-run its installer from the v0.15.0 checkout**
+  (`sudo deploy/sdr-watchdog/install.sh`) — it upgrades in place and adds the
+  `/var/lib/flightsite-sdr-watchdog` state directory. After the upgrade it starts
+  **unarmed** and arms on the first stats.json advance (normally within seconds); until
+  then it restarts nothing.
+- To see the watchdog on the Health page, uncomment the
+  `/run/flightsite-sdr-watchdog` read-only mount in `compose.yaml`.
+- To get alerts outside the browser, enable Settings → Webhook and press **Send test**.
+
+### Known issues
+- #323: an aircraft search combined with a type or classification filter can be slow on
+  an install whose database has no SQLite statistics yet (pre-existing).
+- #321: text sorts (tail, type, operator) over the whole history have not yet been timed
+  on a Raspberry Pi 4; the auto-refresh pause covers the slow case.
+- #318: the Health page does not yet show webhook delivery state (diagnostics does).
+- Smaller follow-ups: #309, #314, #315, #316, #320.
+
 ## [0.14.0] — 2026-11-28
 
 A dongle that drops off USB now costs seconds of decoder downtime instead of hours. On

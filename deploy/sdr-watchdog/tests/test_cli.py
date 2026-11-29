@@ -138,7 +138,11 @@ def test_sigterm_during_the_wait_wakes_the_loop_at_once(
 ) -> None:
     h = Harness(tmp_path)
     h.sysfs.plug()
-    env = {**harness_env(h), "SDRWD_TICK_S": "30"}  # the loop sleeps 30 s real time
+    env = {
+        **harness_env(h),
+        "SDRWD_TICK_S": "30",
+        "SDRWD_LIVENESS_WINDOW_S": "60",
+    }  # the loop sleeps 30 s real time
     timer = threading.Timer(0.5, signal.raise_signal, args=(signal.SIGTERM,))
     began = time.monotonic()
     timer.start()

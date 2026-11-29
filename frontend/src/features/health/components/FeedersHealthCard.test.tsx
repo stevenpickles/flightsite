@@ -52,6 +52,29 @@ describe("FeedersHealthCard", () => {
     expect(within(card()).getByText("Problem")).toBeInTheDocument();
   });
 
+  it("shows not-sending feeders as their own pill and count (slice 107)", () => {
+    renderCard({ not_sending: 2 });
+    const section = card();
+    expect(
+      within(section).getByText("Not sending", { selector: "[data-tone]" }),
+    ).toHaveAttribute("data-tone", "warn");
+    expect(
+      within(section).getByText("Not sending (of up/degraded)"),
+    ).toBeInTheDocument();
+  });
+
+  it("lets a down feeder outrank not sending", () => {
+    renderCard({ up: 5, down: 1, not_sending: 2 });
+    expect(within(card()).getByText("Problem")).toBeInTheDocument();
+  });
+
+  it("omits the not-sending row for a backend that does not report it", () => {
+    renderCard();
+    expect(
+      within(card()).queryByText("Not sending (of up/degraded)"),
+    ).not.toBeInTheDocument();
+  });
+
   it("shows the counts and the Docker socket state", () => {
     renderCard({ docker_socket: "unset" });
     const section = card();

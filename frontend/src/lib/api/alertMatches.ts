@@ -18,7 +18,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
-import { apiFetch } from "@/lib/api/client";
+import { apiFetch, fetchOrNetworkError } from "@/lib/api/client";
 import type { AlertSeverity } from "@/lib/api/sightings";
 
 /** The rule an alert match names. `null` on the match itself for a built-in
@@ -103,7 +103,7 @@ export class AlertMatchesApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

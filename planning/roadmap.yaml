@@ -177,6 +177,12 @@ releases:
       optional host watchdog that restarts the decoder after a dead decoder or a dongle
       reappearance (bias tee), plus certifi and frontend audit fixes (slices 103-104; no
       migration). Recorded 2026-11-28."
+  - version: "v0.15.0"
+    after_phase: 9
+    theme: "Outage follow-through: an optional alert webhook, feeders marked not sending
+      while the decoder is down, a Health card and hardening for the host SDR watchdog,
+      sightings query cost, faster parallel backend CI, frontend polish and a dependency
+      refresh (slices 105-113; no migration). Recorded 2026-11-29."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
@@ -3163,6 +3169,259 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
+
+  - id: "105"
+    title: "SDR watchdog hardening: arming gate, incomplete restarts, budget reserve, stats cadence, inspect cost"
+    phase: 9
+    branch: "105-sdr-watchdog-hardening"
+    status: merged
+    depends_on: ["103"]
+    objective: "Close the slice-103 adversarial-review follow-ups on the host SDR watchdog so a misconfiguration or an edge case cannot make it restart a healthy decoder, leave the decoder stopped, or starve a dead decoder of its restart budget."
+    scope:
+      - "#296: verify on Docker 29 whether a killed `docker restart` client leaves the decoder stopped (evidence in the design note); detect an incomplete watchdog restart and, as defence-in-depth, issue one guarded `docker start` only for the container the watchdog itself just restarted (persisted in state.json)"
+      - "#294: arming gate — no restart until a stats.json advance has been seen for the configured stats URL on this host; persisted outside /run (systemd StateDirectory) so a reboot mid-outage still acts; unit, install.sh and uninstall.sh updated"
+      - "#298: reserve one slot of the hourly budget for `not_live` restarts"
+      - "#299: ambiguous -> single with no earlier unambiguous sighting is a first sighting, not a reappearance"
+      - "#297: measure the stats.json document cadence; warn above liveness_window/2, refuse `not_live` restarts above the window"
+      - "#295: one `docker inspect` call for the decoder and all feeders per tick (partial output handled); measured before/after"
+    out_of_scope:
+      - "USB port-cycle escalation — issue #292 (needs hardware evidence first)"
+      - "any change to FlightSite containers, backend or frontend"
+    acceptance_criteria:
+      - "a wrong SDRWD_STATS_URL never restarts a healthy decoder; a host that was armed once still restarts a decoder that is dead from boot"
+      - "a watchdog restart that leaves the decoder stopped is logged and followed by at most one `docker start` of that container; an operator stop is undone only if it lands within about one tick after an answered restart, or, for an unanswered one, before the first observation that sees the decoder (at most 45 s after the call returned, 90 s after issue across a watchdog restart)"
+      - "the issue #298 probe scenario: the dead-decoder restart is not blocked by reappearance restarts using up the budget"
+      - "ambiguous -> single at start logs dongle_present, not dongle_reappeared, and no reappearance restart"
+      - "a stats cadence slower than half the liveness window is warned about; slower than the window blocks not_live restarts"
+      - "one docker inspect process per tick; host-tools green on 3.11 and 3.13; shellcheck clean"
+    required_tests: [arming gate persisted and keyed by stats URL, incomplete restart detection and guarded start, budget reserve probe scenario, ambiguous-then-single first sighting, stats cadence warn and refuse, combined inspect with partial output]
+    expected_artifacts:
+      - deploy/sdr-watchdog/
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/design/105-sdr-watchdog-hardening.md
+      - docs/design/103-sdr-watchdog.md
+      - docs/SECURITY.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
+
+  - id: "106"
+    title: "Backend CI: parallel pytest (xdist) with a serial perf/drill job; timing and kill-drill flakes"
+    phase: 9
+    branch: "106-backend-ci-parallel"
+    status: merged
+    depends_on: []
+    objective: "Cut the backend CI job from ~16 min to <= 6 min (issue #305) by running the suite under pytest-xdist with the wall-clock (`perf`) and subprocess (`drill`) tests in their own serial job and one combined 80 % coverage gate, and remove the two recurring backend flakes: the banded coverage flush budget (#260) and the Windows kill drill (#255)."
+    scope:
+      - "backend: pytest-xdist dev dependency (uv lock: only it and execnet move); backend.yml becomes three jobs: `-n auto --dist loadfile -m 'not load and not perf and not drill'`, lint/types plus a serial `-m '(perf or drill) and not load'` on a second runner at the same time, and the required `backend` job combining both jobs' coverage data and gating it at 80 %; `--durations=30` on both test jobs"
+      - "tests: every wall-clock-budget test carries the `perf` marker (harness hard gates, storage query budgets, banded flush, webhook seam) and the WAL drill `drill`; isolation audit for xdist (temp paths, ports, process-global state, env); the maintenance contention test no longer GIL-starves the cycle it measures (2,334 s in the first serial run)"
+      - "#260: banded flush asserts db_write_cycle_ms against its CI-headroom bound, as every other in-suite timing gate does; row-count assertions unchanged"
+      - "#255: kill drill hardened against Windows process-rundown races (heartbeat survives transient OSError, parent log handle closed, settle wait before the survivor opens the database)"
+      - "docs/DEVELOPMENT.md: the split local commands, capped at -n 4"
+    out_of_scope:
+      - "frontend CI; unrelated test rewrites; the perf.yml sustained runs (already `-m load --no-cov`)"
+    acceptance_criteria:
+      - "backend job <= 6 min on a normal runner, the 80 % coverage gate applied to the whole suite"
+      - "perf and drill tests run only in the serial step; the default `uv run pytest` still runs everything"
+    required_tests: [existing backend suite under xdist, kill drill, banded flush]
+    expected_artifacts:
+      - .github/workflows/backend.yml
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - docs/DEVELOPMENT.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issues #305, #260, #255. Measured on PR #308: backend 15m14s (dev run 46176576979) -> 5m34s (run 46238103772)."
+
+  - id: "107"
+    title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
+    phase: 9
+    branch: "107-feeders-not-sending-watchdog-health"
+    status: merged
+    depends_on: ["077", "101", "103"]
+    objective: "Stop the Feeders page calling piaware and OpenSky healthy while they forward nothing because the local decoder is down (issue #290), and surface the optional host SDR watchdog's status on the Health page (issue #291)."
+    scope:
+      - "backend feeders: a derived, additive `not_sending` overlay ({reason, since}) on feeders that forward the local decoder's data (piaware, fr24, ultrafeeder, opensky_logs) while their own state is up/degraded and the decoder is down (ingest decoder connection down or the readsb feeder down) or silent (readsb decoded no messages in the last minute); OpenSky also judged on data actually sent (cumulative bytes sent unchanged between two statistics blocks); no new committed state, no episodes, no activity events"
+      - "diagnostics: `feeders.not_sending` count; a new `sdr_watchdog` section from a schema-versioned, allowlisting, tolerant reader of /run/flightsite-sdr-watchdog/status.json (not_installed / ok / stale / unreadable / unsupported); never moves the overall status"
+      - "compose: an opt-in, commented read-only bind mount of /run/flightsite-sdr-watchdog (the directory, not the file); demo mode scripts both"
+      - "frontend: Feeders card and Receiver summary show `Not sending` (icon + word, not colour-only) with the reason; Health Feeders card counts it; new SDR watchdog Health card"
+      - "docs: ADR-0017 and ADR-0018 amendments, API.md §3.11/§3.12, INSTALL.md, SECURITY.md"
+    out_of_scope:
+      - "per-entry configuration of which feeders depend on the local decoder"
+      - "changing feeder history, availability or activity events for not-sending spans"
+      - "any change to the watchdog itself (slice 105)"
+    acceptance_criteria:
+      - "with the decoder down, piaware/OpenSky/fr24/ultrafeeder cards read `Not sending` with the reason, not `Up`, and recover with the decoder"
+      - "`GET /api/v1/feeders` and `GET /api/v1/diagnostics` changes are additive and documented"
+      - "compose starts in demo mode without the watchdog directory; an absent status file reads `not_installed`; nothing but allowlisted fields reaches the API"
+    required_tests: [not-sending overlay per reason, overlay limited to dependent kinds and up/degraded states, OpenSky bytes-sent judgement, watchdog reader (absent, valid, stale, unknown version, malformed, unknown fields, oversized), diagnostics sections, frontend Feeders card and Health cards]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/service.py
+      - backend/src/flightsite/diagnostics/sdr_watchdog.py
+      - frontend/src/features/health/components/SdrWatchdogHealthCard.tsx
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/API.md
+      - compose.yaml
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #290 and #291, follow-ups of slice 103's 18 h 41 m decoder outage on fermi. Coupled with slice 105 (watchdog changes, may add status.json fields): the reader tolerates unknown fields and reads only the version-1 fields that exist today. Added by Fable outside the phase plan."
+
+  - id: "108"
+    title: "Frontend and dev-tooling polish: StrictMode recentre, alerts URL state, shared error helpers, visual volumes, basemap e2e"
+    phase: 9
+    branch: "108-frontend-polish"
+    status: merged
+    depends_on: []
+    objective: "Resolve five small frontend/dev-tooling issues in one slice: #267, #211, #212, #244, #210."
+    scope:
+      - "#267: the map's one-time camera recentre is keyed on the construction centre's value, not effect run count, so React StrictMode no longer spends it on the placeholder; the Vite `/api` proxy forwards WebSocket upgrades (`ws: true`, already present on dev)"
+      - "#211: the Alerts history severity filter and page offset live in the URL search params"
+      - "#212: alertMatches/diagnostics fetch helpers wrap transport failures in NetworkError via a shared `fetchOrNetworkError`; the analytics-local helper is renamed `describeCardError` (the fold onto the shared `describeError` was deliberately not done: the contracts differ, a card shows its own fallback text)"
+      - "#244: visual-regression node_modules volumes are stamped with the lockfile hash and re-installed when it differs"
+      - "#210: Playwright cases for the basemap switch and the tile-outage overlay"
+    out_of_scope:
+      - "any user-visible behaviour change beyond the above"
+    acceptance_criteria:
+      - "each issue's described behaviour is implemented and tested; frontend lint, typecheck and tests green; the visual baseline is unchanged"
+    required_tests: [existing frontend suite, e2e 03-live-map]
+    expected_artifacts:
+      - frontend/src/features/map/MapLibreMap.tsx
+      - e2e/tests/03-live-map.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #267, #211, #212, #244, #210."
+
+  - id: "109"
+    title: "Live aircraft manufacture year and age in the detail panel"
+    phase: 9
+    branch: "109-live-aircraft-age"
+    status: merged
+    depends_on: []
+    objective: "Let the Live Map's aircraft detail panel show manufacture year and age (issue #209) by carrying the already-resolved `manufacture_year` on the §3.3 live aircraft object."
+    scope:
+      - "backend: `manufacture_year` (nullable int) and its provenance entry on the live aircraft payload, read from the in-memory resolved metadata the payload already holds (no new lookup)"
+      - "frontend: `LiveAircraft.manufacture_year`; Manufacture section (year, derived age via `formatAircraftAge`) in AircraftDetailPanel"
+      - "demo: manufacture years for the named demo airframes so the rows are visible in demo mode"
+      - "docs/API.md §3.3"
+    out_of_scope:
+      - "any new metadata source or lookup"
+    acceptance_criteria:
+      - "the panel shows year and age for an aircraft whose metadata resolves a year, and Unknown for both otherwise"
+    required_tests: [serializer payload and provenance, panel with and without a year]
+    expected_artifacts:
+      - docs/API.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Resolves #209."
+
+  - id: "110"
+    title: "Sightings query cost: plan stability under ANALYZE and the slice-100 sort keys"
+    phase: 9
+    branch: "110-sightings-query-cost"
+    status: merged
+    depends_on: ["100"]
+    objective: "Keep the unfiltered /api/v1/sightings first page on its index once ANALYZE statistics exist (issue #241), and measure — and bound where unusable — the slice-100 sort keys over Since T0 on the slice-050 three-year fixture (issue #272)."
+    scope:
+      - "reproduce #241 on the slice-050 three-year Scenario A sightings volume; EXPLAIN QUERY PLAN before and after ANALYZE; a fix whose plan is the same with and without sqlite_stat1"
+      - "time ended_at, lowest/highest_altitude_ft, position_count, tail, aircraft_type, operator in both directions for preset=t0; add them to tests/api/test_sightings_perf.py"
+      - "a plan regression test that runs ANALYZE on a modest dataset and asserts EXPLAIN QUERY PLAN"
+      - "design note with the measured tables"
+      - "fix: page_query is a deferred join (the page's ids chosen from sightings, the display join over just those rows); every filter phrased on sightings (icao as an aircraft_id subquery); aircraft LEFT JOINed. No index, no migration"
+      - "review fixes: a window, icao or open bounds the read through its own index (max_range_nm ordered as +max_range_nm there, closing a one-sided-window full scan); the Sightings page pauses auto-refresh while the last list response took over 2 s, with a status note"
+    out_of_scope:
+      - "/analytics/types and /analytics/aircraft cost (bounded by airframes and types, not sightings)"
+      - "Pi 4 timing of the text sorts over Since T0 and a server-side statement budget — issue #321"
+    acceptance_criteria:
+      - "the default sightings first page reads ix_sightings_started with and without ANALYZE statistics"
+      - "every sort key has a measured Since T0 figure recorded in the design note and PR"
+    required_tests: [plan regression under ANALYZE, perf sanity for every sort key]
+    expected_artifacts:
+      - backend/src/flightsite/api/sightings.py
+      - backend/tests/api/test_sightings_perf.py
+      - backend/tests/perf/storage/test_sightings_plans.py
+      - backend/tests/perf/storage/test_list_search.py
+      - docs/design/110-sightings-query-cost.md
+      - frontend/src/features/history/lib/useSlowResponse.ts
+      - frontend/src/features/sightings/SightingsPage.tsx
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #241 and #272. Measured on a sightings-only regeneration of slice 050's three-year Scenario A history (1,642,515 sightings) on the development machine; follow-up #321 for a Pi 4."
+
+  - id: "111"
+    title: "Alert webhook: one optional out-of-browser channel"
+    phase: 9
+    branch: "111-alert-webhook"
+    status: merged
+    depends_on: ["088"]
+    objective: "Deliver receiver self-alerts (decoder_down and the rest) — and optionally every alert — to an owner-configured URL as a small JSON POST, off by default, so an outage is noticed without a FlightSite tab open (issue #293; owner decision 2026-11-28 amending SPEC §48/§79)."
+    scope:
+      - "config: `webhook` section (enabled, url and header_value as secrets, header_name, scope self_alerts|all, min_severity, link_base_url); hot-applied, read late; no migration"
+      - "backend: flightsite.webhook — an activity-feed listener that enqueues without blocking; a bounded queue, one delivery task, timeout, limited retries with backoff, drop-and-count on overflow; no redirects, response body not read; per-condition coalescing (one message per condition per 5 min, final state always delivered) and an hourly cap on aircraft alerts; resolution messages for self-alerts"
+      - "api: POST /api/internal/webhook/test; diagnostics `webhook` block (counts, last error, never the URL)"
+      - "frontend: Settings → Webhook section (masked URL and header value, scope, send test)"
+      - "docs: ADR-0019, SPEC §48/§79 amendment, API.md payload and diagnostics, CONFIGURATION.md, SECURITY.md §10"
+    out_of_scope:
+      - "email, native push, vendor-specific integrations (Slack/Home Assistant apps), templated payloads"
+    acceptance_criteria:
+      - "webhook off by default; a decoder_down raise and its restore each POST once to the configured URL"
+      - "a slow, failing or flooding receiver never blocks the activity pass or ingestion; overflow is dropped and counted"
+      - "the URL and header value never appear in logs, diagnostics or API responses (sentinel tests)"
+      - "send test reports success or a sanitized error"
+    required_tests: [payload wording, coalescing and hourly cap, delivery against a local HTTP server (success, 5xx retry, 4xx no retry, redirect not followed, timeout), queue overflow, secret sentinels, settings section]
+    expected_artifacts:
+      - backend/src/flightsite/webhook/
+      - docs/adr/0019-alert-webhook.md
+      - planning/SPEC.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issue #293. Owner decision 2026-11-28 (given to Fable in chat): admit a minimal generic webhook channel."
+
+  - id: "112"
+    title: "Dependency refresh: consolidate the open Dependabot PRs"
+    phase: 9
+    branch: "112-deps-refresh"
+    status: merged
+    depends_on: []
+    objective: "Land the backlog of Dependabot PRs (#285, #191, #190, #266, #303, #238, #304, plus the vitest group #236 applied by hand) in one slice and one CI cycle, align the hard-pinned uv version with the docker image, and stop Dependabot reopening PRs that cannot land (TypeScript 7, node 25)."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #285, #191, #190, #266, #303, #238, #304 so GitHub recognises them as merged"
+      - "vitest and @vitest/coverage-v8 to 5.1.2 by hand (#236 conflicted with #304)"
+      - "uv 0.12.8 -> 0.13.10 in the backend, host-tools, perf and security workflows, matching the backend Dockerfile image"
+      - ".github/dependabot.yml: ignore typescript semver-major (issue #309), explicit node ranges instead of the 25.x wildcard, and create the labels the config references"
+    out_of_scope:
+      - "TypeScript 7 (#192) and node 25 (#195)"
+    acceptance_criteria:
+      - "lockfiles pass `uv lock --check` / `npm ci` under the pinned versions; all CI workflows green"
+    required_tests: [existing backend suite, existing frontend suite]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - backend/uv.lock
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: medium
+    notes: "Fable-reviewed consolidation. Largest jumps: fastapi 0.141 -> 0.165, maplibre-gl 6.6 -> 6.19. fastapi >=0.142 adds a hard runtime dependency on opentelemetry-api (1.45.2, now in the Pi image) with native ASGI instrumentation; no SDK is installed so spans are no-ops, exporter auto-config is opt-in (FASTAPI_OTEL_AUTO_CONFIGURE) and we set no OTEL_* variables, so there is no egress. The 0.151 JSON-null-vs-omitted body change and the 0.148 unvalidated-defaults change were checked: the only nullable Body is POST /decoder/test, where null and omitted are equivalent, and there are no custom Query validators. uv 0.13 pulls python-build-standalone 3.12.16 (SQLite 3.54.1), which no longer plans a multi-index OR for prefix-range AND LIKE terms: the aircraft q search is now one UNION ALL branch per column, and the sightings q search uses a UNION ALL candidate list only when unbounded (a window, icao or open keeps the OR form, which stays 1-4 ms); production uses Debian SQLite 3.40.1 and was not affected. Follow-ups: #326 (one-sided window with no q scans aircraft once stats exist), #323 (aircraft q + type/classification without sqlite_stat1), #314 (maplibre-gl-shared.mjs placeholder, before maplibre 7), #315 (Dependabot npm entry for /e2e), #309 (TypeScript 7)."
+
+  - id: "113"
+    title: "Not-sending pill contrast and deterministic e2e"
+    phase: 9
+    branch: "113-not-sending-contrast"
+    status: merged
+    depends_on: ["107"]
+    objective: "Fix the axe color-contrast failure on the warn-tone StatusPill (shown for Not sending during the demo's hourly :30-:37 decoder outage) and make the e2e accessibility check exercise that state deterministically."
+    scope:
+      - "frontend: StatusPill warn tone uses the --warning design token (AA in both themes)"
+      - "frontend: ConnectionStatusChip escalated text uses --warning; the Feeders/Health refresh-failed banner text uses the foreground colour (text-warning on the tinted banner was 4.39:1)"
+      - "e2e: accessibility spec scans Receiver, Feeders and Health with patched real /api/v1/feeders and /api/v1/diagnostics responses (not-sending and degraded) in both themes"
+    out_of_scope:
+      - "any change to the demo outage schedule"
+    acceptance_criteria:
+      - "the accessibility spec passes at any wall-clock minute, and covers the not-sending state on purpose"
+    required_tests: [StatusPill tone class, e2e accessibility with mocked not-sending feeders]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

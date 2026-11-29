@@ -29,6 +29,10 @@ behaviours are scripted because the page exists to show them:
 * **AeroDataBox's MLAT peers flap between 0 and 1**, as the real server does,
   never for long enough to cross the zero-peer tolerance — the chip shows the
   flapping while the feeder stays ``up``.
+
+During the self-alerts' scripted decoder outage
+(:mod:`flightsite.demo.decoder_outage`) the receiver also reports no messages
+decoded, so the decoder-fed feeders read "not sending" (slice 107).
 """
 
 from __future__ import annotations
@@ -41,6 +45,7 @@ from typing import Final
 
 from pydantic import SecretStr
 
+from flightsite.demo.decoder_outage import decoder_outage
 from flightsite.feeders.docker import DockerClient
 from flightsite.feeders.model import (
     AdsbOutStatus,
@@ -225,14 +230,19 @@ def demo_result(entry: FeederEntry, now_ms: int) -> ProbeResult:
     kind, name = entry.kind, entry.name
     wave = _wave(now_ms, name, 3600)
     if kind == FeederKind.READSB:
-        messages = int(24_000 + 14_000 * wave)
+        # During the self-alerts' scripted decoder outage the receiver decodes
+        # nothing, as a real readsb with a dead dongle would report it, so the
+        # Feeders page never shows the receiver up beside "decoder is down"
+        # (slice 107). The probe reads that as degraded, like the real one.
+        silent = decoder_outage(now_ms)
+        messages = 0 if silent else int(24_000 + 14_000 * wave)
         uplink = ReceiverUplink(
-            bytes_out_rate_per_s=round(1800 + 2400 * wave, 1),
+            bytes_out_rate_per_s=0.0 if silent else round(1800 + 2400 * wave, 1),
             messages_per_min=messages,
             positions_per_min=int(messages * 0.18),
-            aircraft=int(40 + 30 * wave),
-            aircraft_with_pos=int(32 + 26 * wave),
-            mlat_inbound=int(2 + 4 * wave),
+            aircraft=0 if silent else int(40 + 30 * wave),
+            aircraft_with_pos=0 if silent else int(32 + 26 * wave),
+            mlat_inbound=0 if silent else int(2 + 4 * wave),
             dropped_samples=0,
             max_range_nm=round(180 + 40 * wave, 1),
             gain_db=43.9,
@@ -242,9 +252,10 @@ def demo_result(entry: FeederEntry, now_ms: int) -> ProbeResult:
             updated_ms=now_ms,
         )
         return ProbeResult(
-            state=FeederState.UP,
+            state=FeederState.DEGRADED if silent else FeederState.UP,
             observability=Observability.HTTP,
-            last_data_sent_ms=now_ms,
+            message="No messages decoded in the last minute" if silent else None,
+            last_data_sent_ms=None if silent else now_ms,
             detail={
                 "uptime_s": uplink.uptime_s,
                 "messages_per_min": messages,
