@@ -17,6 +17,9 @@ const THEME_PRESENTATION: Record<Theme, { icon: LucideIcon; label: string }> = {
   system: { icon: Monitor, label: "System theme" },
 };
 
+/** Appended to the state label so the name also says what clicking does. */
+const ACTION_SUFFIX = "— click to change theme";
+
 /**
  * A single button that cycles Dark -> Light -> System -> Dark
  * (`useUiStore.toggleTheme`). A three-way cycle rather than a three-option
@@ -25,11 +28,13 @@ const THEME_PRESENTATION: Record<Theme, { icon: LucideIcon; label: string }> = {
  * exactly one icon button — while still making System reachable from
  * anywhere the toggle already lives.
  *
- * The accessible name is one `aria-label`, always current, rather than a
- * mix of visible text and an `sr-only` span (SPEC §80: state is carried by
- * text, not by the icon alone) — with three possible states there is no
- * single fixed sr-only phrase that reads correctly regardless of which one
- * is active.
+ * The accessible name always starts with the current state ("Dark theme")
+ * and ends with what the button does (SPEC §80: state is carried by text,
+ * not by the icon alone). Expanded, the visible label is part of the name and
+ * a fixed `sr-only` suffix adds the action, so the name contains the visible
+ * text (WCAG 2.5.3 Label in Name; axe 4.14 enforces it as
+ * `label-content-name-mismatch`). Collapsed, there is no visible text, so an
+ * `aria-label` carries the same name.
  */
 export function ThemeToggle({ collapsed = false }: ThemeToggleProps) {
   const theme = useUiStore((state) => state.theme);
@@ -43,10 +48,14 @@ export function ThemeToggle({ collapsed = false }: ThemeToggleProps) {
       size={collapsed ? "icon" : "default"}
       className={collapsed ? undefined : "w-full justify-start"}
       onClick={toggleTheme}
-      aria-label={`Toggle theme (currently ${label}). Click to cycle.`}
+      aria-label={collapsed ? `${label} ${ACTION_SUFFIX}` : undefined}
     >
       <Icon className="size-4" aria-hidden="true" />
-      {!collapsed && <span aria-hidden="true">{label}</span>}
+      {!collapsed && (
+        <>
+          <span>{label}</span> <span className="sr-only">{ACTION_SUFFIX}</span>
+        </>
+      )}
     </Button>
   );
 }
