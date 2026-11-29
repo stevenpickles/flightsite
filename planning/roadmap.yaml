@@ -3164,6 +3164,75 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "105"
+    title: "SDR watchdog hardening: arming gate, incomplete restarts, budget reserve, stats cadence, inspect cost"
+    phase: 9
+    branch: "105-sdr-watchdog-hardening"
+    status: merged
+    depends_on: ["103"]
+    objective: "Close the slice-103 adversarial-review follow-ups on the host SDR watchdog so a misconfiguration or an edge case cannot make it restart a healthy decoder, leave the decoder stopped, or starve a dead decoder of its restart budget."
+    scope:
+      - "#296: verify on Docker 29 whether a killed `docker restart` client leaves the decoder stopped (evidence in the design note); detect an incomplete watchdog restart and, as defence-in-depth, issue one guarded `docker start` only for the container the watchdog itself just restarted (persisted in state.json)"
+      - "#294: arming gate — no restart until a stats.json advance has been seen for the configured stats URL on this host; persisted outside /run (systemd StateDirectory) so a reboot mid-outage still acts; unit, install.sh and uninstall.sh updated"
+      - "#298: reserve one slot of the hourly budget for `not_live` restarts"
+      - "#299: ambiguous -> single with no earlier unambiguous sighting is a first sighting, not a reappearance"
+      - "#297: measure the stats.json document cadence; warn above liveness_window/2, refuse `not_live` restarts above the window"
+      - "#295: one `docker inspect` call for the decoder and all feeders per tick (partial output handled); measured before/after"
+    out_of_scope:
+      - "USB port-cycle escalation — issue #292 (needs hardware evidence first)"
+      - "any change to FlightSite containers, backend or frontend"
+    acceptance_criteria:
+      - "a wrong SDRWD_STATS_URL never restarts a healthy decoder; a host that was armed once still restarts a decoder that is dead from boot"
+      - "a watchdog restart that leaves the decoder stopped is logged and followed by at most one `docker start` of that container; an operator stop is undone only if it lands within about one tick after an answered restart, or, for an unanswered one, before the first observation that sees the decoder (at most 45 s after the call returned, 90 s after issue across a watchdog restart)"
+      - "the issue #298 probe scenario: the dead-decoder restart is not blocked by reappearance restarts using up the budget"
+      - "ambiguous -> single at start logs dongle_present, not dongle_reappeared, and no reappearance restart"
+      - "a stats cadence slower than half the liveness window is warned about; slower than the window blocks not_live restarts"
+      - "one docker inspect process per tick; host-tools green on 3.11 and 3.13; shellcheck clean"
+    required_tests: [arming gate persisted and keyed by stats URL, incomplete restart detection and guarded start, budget reserve probe scenario, ambiguous-then-single first sighting, stats cadence warn and refuse, combined inspect with partial output]
+    expected_artifacts:
+      - deploy/sdr-watchdog/
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/design/105-sdr-watchdog-hardening.md
+      - docs/design/103-sdr-watchdog.md
+      - docs/SECURITY.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
+
+  - id: "107"
+    title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
+    phase: 9
+    branch: "107-feeders-not-sending-watchdog-health"
+    status: merged
+    depends_on: ["077", "101", "103"]
+    objective: "Stop the Feeders page calling piaware and OpenSky healthy while they forward nothing because the local decoder is down (issue #290), and surface the optional host SDR watchdog's status on the Health page (issue #291)."
+    scope:
+      - "backend feeders: a derived, additive `not_sending` overlay ({reason, since}) on feeders that forward the local decoder's data (piaware, fr24, ultrafeeder, opensky_logs) while their own state is up/degraded and the decoder is down (ingest decoder connection down or the readsb feeder down) or silent (readsb decoded no messages in the last minute); OpenSky also judged on data actually sent (cumulative bytes sent unchanged between two statistics blocks); no new committed state, no episodes, no activity events"
+      - "diagnostics: `feeders.not_sending` count; a new `sdr_watchdog` section from a schema-versioned, allowlisting, tolerant reader of /run/flightsite-sdr-watchdog/status.json (not_installed / ok / stale / unreadable / unsupported); never moves the overall status"
+      - "compose: an opt-in, commented read-only bind mount of /run/flightsite-sdr-watchdog (the directory, not the file); demo mode scripts both"
+      - "frontend: Feeders card and Receiver summary show `Not sending` (icon + word, not colour-only) with the reason; Health Feeders card counts it; new SDR watchdog Health card"
+      - "docs: ADR-0017 and ADR-0018 amendments, API.md §3.11/§3.12, INSTALL.md, SECURITY.md"
+    out_of_scope:
+      - "per-entry configuration of which feeders depend on the local decoder"
+      - "changing feeder history, availability or activity events for not-sending spans"
+      - "any change to the watchdog itself (slice 105)"
+    acceptance_criteria:
+      - "with the decoder down, piaware/OpenSky/fr24/ultrafeeder cards read `Not sending` with the reason, not `Up`, and recover with the decoder"
+      - "`GET /api/v1/feeders` and `GET /api/v1/diagnostics` changes are additive and documented"
+      - "compose starts in demo mode without the watchdog directory; an absent status file reads `not_installed`; nothing but allowlisted fields reaches the API"
+    required_tests: [not-sending overlay per reason, overlay limited to dependent kinds and up/degraded states, OpenSky bytes-sent judgement, watchdog reader (absent, valid, stale, unknown version, malformed, unknown fields, oversized), diagnostics sections, frontend Feeders card and Health cards]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/service.py
+      - backend/src/flightsite/diagnostics/sdr_watchdog.py
+      - frontend/src/features/health/components/SdrWatchdogHealthCard.tsx
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/API.md
+      - compose.yaml
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #290 and #291, follow-ups of slice 103's 18 h 41 m decoder outage on fermi. Coupled with slice 105 (watchdog changes, may add status.json fields): the reader tolerates unknown fields and reads only the version-1 fields that exist today. Added by Fable outside the phase plan."
+
   - id: "108"
     title: "Frontend and dev-tooling polish: StrictMode recentre, alerts URL state, shared error helpers, visual volumes, basemap e2e"
     phase: 9

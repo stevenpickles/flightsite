@@ -3,7 +3,9 @@
 **Status:** Accepted (2026-11-28; owner decision recorded in the SPEC §11 amendment of
 the same date, implemented in slice 103, issue
 [#289](https://github.com/stevenpickles/flightsite/issues/289); amended the same day
-with the restart after a dongle reappearance, decision 5, after the bias-tee finding.)
+with the restart after a dongle reappearance, decision 5, after the bias-tee finding.
+Decision 8, slice 105's hardening, accepted 2026-11-29 (Fable decision on the review of
+PR #319).)
 
 ## Context
 
@@ -108,6 +110,55 @@ containers any power over the host. The full analysis, budgets and hardware test
 7. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
    image changes; FlightSite does not read the watchdog's state (a Health card for it is
    issue [#291](https://github.com/stevenpickles/flightsite/issues/291)).
+   *Amended 2026-11-28, slice 107, issue #291 — **Accepted**, Fable decision,
+   2026-11-29:* FlightSite may **read** the watchdog's `status.json`, and
+   nothing else, through an **opt-in, read-only** bind mount of
+   `/run/flightsite-sdr-watchdog` into the backend container — commented out in
+   `compose.yaml` by default, so an install without the watchdog is untouched and
+   `dev`'s demo stack needs no host directory. The directory is mounted, not the file,
+   because the watchdog replaces the file atomically each tick. The backend's reader
+   interprets `status.json` version 1 only, ignores unknown fields (so additions in
+   later slices do not break it), publishes an allowlisted subset as diagnostics'
+   `sdr_watchdog` section (never the dongle's device path) and dates the document by
+   the file's mtime, since the watchdog's own timestamps are monotonic; a document older
+   than 300 s (above a tick's worst case of an ~80 s observe plus an ~80 s restart) reads
+   `stale`. It reads slice 105's optional top-level `armed` flag when present. The
+   section never moves the overall health status. The watchdog itself, its unit and its files are
+   unchanged; the mount gives FlightSite no write path to the watchdog or the decoder,
+   and `state.json` (mode `0600`, root) stays unreadable to the backend user.
+8. **Hardening (slice 105, accepted 2026-11-29, Fable decision; design
+   [105-sdr-watchdog-hardening.md](../design/105-sdr-watchdog-hardening.md)).**
+   (a) *Arming gate* (#294): no restart until a stats.json advance has been seen for
+   the configured stats URL on this host, recorded durably in
+   `/var/lib/flightsite-sdr-watchdog/armed.json` (systemd `StateDirectory=`), so a wrong
+   `SDRWD_STATS_URL` cannot restart a healthy decoder while a reboot mid-outage still
+   acts. (b) *One guarded `docker start`* (#296), the only exception to decision 3's
+   "never starts a stopped container": on Docker 29.9.3 the daemon completed every
+   restart whose client was killed (7/7, CLI and Engine API), but Docker 24–28 was not
+   tested. So when the watchdog's **own** restart leaves the decoder existing, not
+   running and with the `StartedAt` it had before that restart, the watchdog runs
+   `docker start` on it once. It decides on the first observation after
+   `docker restart` returned with the daemon's answer (any exit code); only when the
+   client got no answer (timeout, or the watchdog died during the call) does it wait
+   until 45 s after the restart was issued for the stop phase to end; such a check
+   expires 45 s after the call returned, or, loaded from `state.json` across a
+   watchdog restart, 90 s after issue. An answered check is dropped if that first
+   observation fails (Docker unreachable, a failed tick). A decoder seen running
+   after the restart's answer, started by anything after it, or missing, is never
+   started. The remaining window in which an operator's `docker stop` could be undone
+   is therefore: between `docker restart` returning and the next observation (about
+   one tick), or, for an unanswered restart, during the call and until the first
+   observation that sees the decoder (at most 45 s after the call returned; 90 s
+   after issue across a watchdog restart); both are logged (`restart_incomplete`).
+   (c) One slot of the hourly budget is reserved for a
+   dead decoder (#298). (d) The measured stats.json cadence is warned about above half
+   the liveness window and blocks dead-decoder restarts above the window (#297).
+   Samples are cross-checked against the monotonic clock and age out when documents
+   stop, and `SDRWD_TICK_S` must be at most half the liveness window.
+   (e) ambiguous → single without an earlier unambiguous sighting (and without an
+   absence before it) is a first sighting (#299). (f) One `docker inspect` per tick
+   for all containers, matched by name, or by id prefix for a value of 12–64 hex
+   digits (#295).
 
 ## Consequences
 
@@ -127,7 +178,8 @@ containers any power over the host. The full analysis, budgets and hardware test
   bias tee can set `SDRWD_RESTART_ON_REAPPEARANCE=0`.
 - **The watchdog holds root-equivalent power.** It runs as root and talks to the Docker
   socket, which on most hosts is equivalent to root (ADR-0017). It uses that power for
-  two commands only — `docker inspect` and `docker restart` on names from its own
+  three commands only — `docker inspect`, `docker restart` and the guarded follow-up
+  `docker start` of decision 8 — on names from its own
   config file, validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$` — but the
   capability is the socket's. The unit is hardened so that a bug can touch little else:
   `ProtectSystem=strict` (only its runtime directory is writable), `ProtectHome`,

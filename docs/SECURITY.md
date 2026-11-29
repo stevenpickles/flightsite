@@ -253,7 +253,8 @@ Slice 103 ships two optional pieces for the **decoder stack**, not for FlightSit
 lets ultrafeeder see a re-enumerated RTL-SDR dongle ("layer 0"), and a host systemd
 service that restarts the decoder container when it has stopped processing samples
 (`deploy/sdr-watchdog/`). Neither is installed by FlightSite's `compose.yaml`, and
-neither changes a FlightSite container, image or API.
+neither changes a FlightSite container, image or API. Slice 107 added an opt-in,
+read-only view of the watchdog's status for the Health page (below).
 
 ### Layer 0: the decoder container can open every USB device
 
@@ -271,14 +272,14 @@ the host's USB devices; otherwise keep `devices:` and rely on the watchdog alone
 | | |
 |---|---|
 | Runs as | `root`, as `flightsite-sdr-watchdog.service`, on the host's system python (standard library only, nothing installed from PyPI) |
-| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers and `docker restart -t 20` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. It never starts a stopped container, never restarts feeders, never reboots the host and never touches USB devices. |
+| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers, `docker restart -t 20` on the decoder and — only when its own restart left the decoder stopped with its pre-restart start time, once (ADR-0018 decision 8) — `docker start` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. A container stopped by someone else is started only if that stop lands in the short window ADR-0018 decision 8 states (about one tick after the restart returned, or, for an unanswered restart, until the first observation that sees the decoder, at most 45 s after the call returned); it never restarts feeders, never reboots the host and never touches USB devices. |
 | Reads | `/etc/flightsite/sdr-watchdog.env` (its own settings; holds no secrets), `/sys/bus/usb/devices/*` (vendor, product, serial, bus and device numbers), `/proc/sys/kernel/random/boot_id`, the readsb `stats.json` URL, and its own state file |
 | Never reads | The decoder stack's compose file or `.env` (feeder keys), or any feeder secret |
-| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there. Journal lines go to stdout. |
+| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`, the pending restart check) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there; and `/var/lib/flightsite-sdr-watchdog/armed.json` (the stats URL it is armed for and when, world-readable, no secrets). Journal lines go to stdout. |
 | Network | One HTTP `GET` to the configured `SDRWD_STATS_URL` per tick (default `http://127.0.0.1:8080/data/stats.json`, on the host), with a timeout and environment proxies ignored. **No outbound traffic.** |
 
 The unit is hardened so that a bug can touch little besides the socket:
-`ProtectSystem=strict` (the whole filesystem read-only except its runtime directory),
+`ProtectSystem=strict` (the whole filesystem read-only except its runtime and state directories),
 `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces`,
 `RestrictSUIDSGID`, and the kernel-tunables, kernel-modules, kernel-logs,
@@ -291,6 +292,21 @@ Running it is a trust decision of the same kind as the opt-in socket in §10: a
 compromise of the watchdog process would be a compromise of the host. To pause it for
 maintenance, `sudo systemctl stop flightsite-sdr-watchdog`; to remove it,
 `deploy/sdr-watchdog/uninstall.sh`.
+
+### The Health page's watchdog card (slice 107, opt-in)
+
+The one place FlightSite touches the watchdog is a **read-only** bind mount of its
+runtime directory into the backend container, commented out in `compose.yaml` by
+default ([INSTALL.md](INSTALL.md#sdr-dongle-resilience), step 3). It is a one-way,
+read-only view, unlike the Docker socket in §10: the backend can read `status.json` and
+cannot write the directory, so it gains no power over the watchdog or the decoder. The
+directory also holds `state.json`, which is mode `0600` and root-owned, so the
+unprivileged backend user cannot read it (and FlightSite never tries). Of `status.json`,
+`GET /api/v1/diagnostics` publishes an allowlist only (`docs/API.md` §3.11): dongle
+presence and reappearance count, decoder liveness, the last action's time, container
+name, reason and outcome, the hourly budget left and the dry-run flag. The dongle's
+sysfs path and bus/device numbers and the restart's exit code are never published, and
+the two free-text fields are matched against strict token patterns first.
 
 ## 12. Reporting
 

@@ -66,6 +66,33 @@ describe("FeedersSummaryCard", () => {
     expect(await screen.findByText("Down")).toBeInTheDocument();
   });
 
+  it("does not count a not-sending feeder as up (slice 107)", async () => {
+    installFeedersApiMock({
+      feeders: feedersResponse({
+        feeders: [
+          feeder({ name: "receiver", kind: "readsb", state: "up" }),
+          feeder({
+            name: "flightaware",
+            state: "up",
+            not_sending: {
+              reason: "decoder_down",
+              since: "2026-09-26T14:00:00.000Z",
+            },
+          }),
+        ],
+      }),
+    });
+
+    renderCard();
+
+    expect(
+      await screen.findByText("1 of 2 feeds up, 1 not sending"),
+    ).toBeInTheDocument();
+    expect(
+      within(card()).getByText("Not sending", { selector: "[data-tone]" }),
+    ).toHaveAttribute("data-tone", "warn");
+  });
+
   it("is discoverable, not hidden, when no feeders are configured", async () => {
     installFeedersApiMock({ feeders: feedersResponse({ feeders: [] }) });
 

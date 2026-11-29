@@ -26,6 +26,7 @@ from sdr_watchdog.policy import (
     backoff_for_attempt,
     decide,
     initial_state,
+    reappearance_budget,
 )
 from tests.fakes import BOOT_B, FakeContainer, FakeDocker, Harness
 
@@ -754,7 +755,7 @@ def test_state_from_another_boot_is_discarded(tmp_path: Path) -> None:
     start = h2.clock.now
     h2.tick()
     assert h2.named("state_discarded") == [
-        {"event": "state_discarded", "reason": "boot_id_mismatch"}
+        {"event": "state_discarded", "reason": "boot_id_mismatch", "file": "state.json"}
     ]
     assert h2.results[0].state.persisted == Persisted()
     h2.run_for(CFG.startup_grace_s + CFG.tick_s)
@@ -776,7 +777,9 @@ def test_invalid_state_is_discarded(tmp_path: Path, content: str, reason: str) -
     (tmp_path / "run" / "state.json").write_text(content)
     h = Harness(tmp_path)
     h.start()
-    assert h.named("state_discarded") == [{"event": "state_discarded", "reason": reason}]
+    assert h.named("state_discarded") == [
+        {"event": "state_discarded", "reason": reason, "file": "state.json"}
+    ]
 
 
 def test_backoff_resets_only_after_continuous_liveness(tmp_path: Path) -> None:
@@ -1199,13 +1202,14 @@ def test_owner_restart_while_the_budget_is_exhausted_clears_the_pending_restart(
 ) -> None:
     h = started(tmp_path)
     times = record_restarts(h)
-    for i in range(CFG.budget_per_hour):
+    allowed = reappearance_budget(CFG)  # one slot stays reserved for a dead decoder
+    for i in range(allowed):
         before = len(times)
         reappear(h, devnum=10 + i)
         while len(times) == before:
             h.step()
-    reappear(h, devnum=20)  # the 7th replug in the hour
-    while skip_reason(h) != "budget":
+    reappear(h, devnum=20)  # one replug more than reappearances may use in the hour
+    while skip_reason(h) != "budget_reserve":
         h.step()
     assert pending(h) is True
     h.run_for(60)
@@ -1213,8 +1217,8 @@ def test_owner_restart_while_the_budget_is_exhausted_clears_the_pending_restart(
     h.step()
     assert pending(h) is False
     h.run_for(2 * 3600)
-    assert len(times) == CFG.budget_per_hour
-    assert restart_reasons(h) == ["reappeared"] * CFG.budget_per_hour
+    assert len(times) == allowed
+    assert restart_reasons(h) == ["reappeared"] * allowed
 
 
 def test_container_start_while_the_dongle_is_absent_keeps_the_restart_pending(
@@ -1390,8 +1394,14 @@ def test_status_document_schema(tmp_path: Path) -> None:
         "last_action",
         "budget_left",
         "dry_run",
+        "armed",
+        "stats_cadence_s",
+        "restart_unconfirmed",
     }
     assert status["version"] == 1
+    assert status["armed"] is True
+    assert status["stats_cadence_s"] == 10.0
+    assert status["restart_unconfirmed"] is False  # the restart was seen to complete
     assert status["updated_mono"] == h.clock.now
     assert status["dongle"] == {
         "present": True,
@@ -1433,7 +1443,7 @@ def test_decide_is_pure_and_deterministic() -> None:
 
 
 def test_decide_emits_restart_only_when_every_gate_holds() -> None:
-    s = initial_state(0.0)
+    s = initial_state(0.0, armed=True)  # a host that has seen an advance before
     t = 0.0
     actions: list[object] = []
     for i in range(40):  # stuck document: never advances
