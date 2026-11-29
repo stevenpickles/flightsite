@@ -16,11 +16,12 @@ What it guarantees
   while the process runs (:mod:`flightsite.webhook.policy`). The receiver is
   never left holding a state that a later, undelivered message contradicts.
   Across a restart: ``stop()`` makes one short, bounded attempt to deliver
-  what is still pending, and ``start()`` re-announces every self-alert that is
-  still active (suffixed "Still active after a FlightSite restart"), so a
-  receiver that missed the raise hears it — and one that did not hears it
-  twice. A restore that was pending at a shutdown whose final attempt failed
-  is lost; the next process has nothing active to announce.
+  what is still pending, and a grace (90 s) after ``start()`` — or after the
+  receiver changes — every self-alert that is still active is re-announced
+  (suffixed "Still active after a FlightSite restart"), so a receiver that
+  missed the raise hears it — and one that did not hears it twice. A restore
+  that was pending at a shutdown whose final attempt failed is lost; the next
+  process has nothing active to announce.
 * **Aircraft alerts** are best-effort: at most one delivery attempt sequence
   (three attempts), dropped and counted when the queue is full or the hourly
   cap is reached (``critical`` is never capped).
@@ -64,6 +65,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
 import json
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
@@ -101,6 +103,11 @@ DEFAULT_MAX_ATTEMPTS: Final = 3
 DEFAULT_BACKOFF_S: Final[tuple[float, ...]] = (2.0, 10.0)
 #: Total budget for the last attempt at shutdown.
 DEFAULT_SHUTDOWN_BUDGET_S: Final = 2.5
+#: How long after start (or after the receiver changes) still-active
+#: self-alerts are re-announced. Long enough that a condition which clears
+#: right after a restart sends nothing, and that a crash loop faster than this
+#: never re-announces at all.
+DEFAULT_ANNOUNCE_GRACE_S: Final = 90.0
 #: Minimum spacing of two **Send test** requests.
 TEST_COOLDOWN_S: Final = 2.0
 
@@ -202,24 +209,28 @@ class WebhookService:
         clock: UTC epoch milliseconds, for timestamps and the policy.
         sleep: awaited between retries; injected so tests do not wait.
         queue_size, max_attempts, backoff_s, timeout_s, shutdown_budget_s,
-        test_cooldown_s: the bounds above.
+        announce_grace_s, test_cooldown_s: the bounds above.
         policy: the coalescing and rate rules; injectable for tests.
     """
 
     __slots__ = (
         "_active",
+        "_announce_at_ms",
         "_backoff_s",
         "_client",
         "_client_factory",
         "_clock",
+        "_grace_ms",
         "_last_test",
         "_max_attempts",
         "_overflowing",
         "_policy",
         "_queue",
+        "_receiver",
         "_settings",
         "_shutdown_budget_s",
         "_sleep",
+        "_started_ms",
         "_task",
         "_test_cooldown_s",
         "_test_lock",
@@ -248,6 +259,7 @@ class WebhookService:
         backoff_s: Sequence[float] = DEFAULT_BACKOFF_S,
         timeout_s: float = DEFAULT_TIMEOUT_S,
         shutdown_budget_s: float = DEFAULT_SHUTDOWN_BUDGET_S,
+        announce_grace_s: float = DEFAULT_ANNOUNCE_GRACE_S,
         test_cooldown_s: float = TEST_COOLDOWN_S,
         policy: DeliveryPolicy | None = None,
     ) -> None:
@@ -264,6 +276,10 @@ class WebhookService:
         self._backoff_s = tuple(backoff_s)
         self._timeout_s = timeout_s
         self._shutdown_budget_s = shutdown_budget_s
+        self._grace_ms = int(announce_grace_s * 1000)
+        self._started_ms: int | None = None
+        self._announce_at_ms: int | None = None
+        self._receiver: str | None = None
         self._test_cooldown_s = test_cooldown_s
         self._policy = policy if policy is not None else DeliveryPolicy()
         self._queue: asyncio.Queue[WebhookMessage] = asyncio.Queue(maxsize=queue_size)
@@ -372,11 +388,52 @@ class WebhookService:
     # ------------------------------------------------------------- lifecycle
 
     async def start(self) -> None:
-        """Announce still-active self-alerts, then start the delivery task. Idempotent."""
+        """Start the delivery task, with a still-active announcement due. Idempotent.
+
+        The announcement is *deferred* by the grace (``announce_grace_s``): a
+        condition that clears within it sends nothing beyond its own restore,
+        and the condition's interval is not stamped, so a quick recovery is
+        not held back. A process restarting faster than the grace never
+        re-announces.
+        """
         if self.running:
             return
-        self._announce_active()
+        now_ms = self._clock()
+        self._started_ms = now_ms
+        self._receiver = self._receiver_id()
+        if self._active is not None:
+            self._announce_at_ms = now_ms + self._grace_ms
         self._task = asyncio.create_task(self._run(), name="flightsite-webhook")
+
+    def _receiver_id(self) -> str | None:
+        """Identifies the receiver in use: ``None`` while off, else a URL digest."""
+        hook = self._hook()
+        if hook is None or not hook.enabled or hook.url is None:
+            return None
+        return hashlib.sha256(hook.url.get_secret_value().encode("utf-8")).hexdigest()
+
+    def apply_settings(self) -> None:
+        """A configuration save happened: react if the receiver changed.
+
+        Called from ``PUT /api/internal/config``'s apply step. Turning the
+        webhook on, or pointing it at another URL, is a *new* receiver: what
+        the old one was told says nothing about it, so the policy forgets it,
+        and the self-alerts active now are announced — once the start grace
+        has passed, or immediately if it already has.
+        """
+        self._check_receiver()
+        self._wake.set()
+
+    def _check_receiver(self) -> None:
+        receiver = self._receiver_id()
+        if receiver == self._receiver:
+            return
+        self._receiver = receiver
+        if receiver is None:
+            return
+        self._policy.forget_receiver()
+        if self._active is not None and self._started_ms is not None:
+            self._announce_at_ms = max(self._clock(), self._started_ms + self._grace_ms)
 
     def _announce_active(self) -> None:
         """Re-announce what is active now: the monitor resumed it silently.
@@ -431,42 +488,54 @@ class WebhookService:
                 await client.aclose()
 
     async def _final_attempt(self) -> None:
-        pending = self._policy.drain(self._clock())
-        if not pending:
-            return
+        """One attempt per pending self-alert, one at a time, within the budget."""
+        tried: set[str] = set()
         try:
             async with asyncio.timeout(self._shutdown_budget_s):
-                for message in pending:
+                while message := self._policy.next_due(
+                    self._clock(), ignore_interval=True, exclude=tried
+                ):
+                    if message.coalesce_key is not None:
+                        tried.add(message.coalesce_key)
                     await self._deliver(message, attempts=1)
         except TimeoutError:
             logger.warning("webhook_shutdown_budget_exhausted")
-        finally:
-            for message in pending:
-                # Anything the budget cut short is simply not delivered.
-                self._policy.discard(message)
 
     async def _run(self) -> None:
         while True:
             await self._wait()
             try:
-                for message in self._policy.due(self._clock()):
-                    await self._deliver(message)
-                if not self._queue.empty():
-                    candidate = self._queue.get_nowait()
-                    admitted = self._policy.admit(candidate, self._clock())
-                    if admitted is not None:
-                        await self._deliver(admitted)
+                await self._pass()
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # pragma: no cover - defensive: keep the task alive
+                # `_deliver` has already handed its message back.
                 logger.warning("webhook_delivery_error", error_type=type(exc).__name__)
 
+    async def _pass(self) -> None:
+        self._check_receiver()
+        if self._announce_at_ms is not None and self._clock() >= self._announce_at_ms:
+            self._announce_at_ms = None
+            self._announce_active()
+        # One keyed message at a time: each `next_due` sees every newer
+        # message that arrived while the previous one was being posted.
+        while (message := self._policy.next_due(self._clock())) is not None:
+            await self._deliver(message)
+        if not self._queue.empty():
+            candidate = self._queue.get_nowait()
+            admitted = self._policy.admit(candidate, self._clock())
+            if admitted is not None:
+                await self._deliver(admitted)
+
     async def _wait(self) -> None:
-        """Until a message is waiting or a slot falls due."""
+        """Until a message is waiting, a slot falls due, or the announcement does."""
         if not self._queue.empty():
             return
         now_ms = self._clock()
-        due = self._policy.next_due_ms(now_ms)
+        deadlines = [
+            t for t in (self._policy.next_due_ms(now_ms), self._announce_at_ms) if t is not None
+        ]
+        due = min(deadlines) if deadlines else None
         if due is not None and due <= now_ms:
             return
         timeout = None if due is None else (due - now_ms) / 1000.0
@@ -484,13 +553,23 @@ class WebhookService:
         or its URL removed in the meantime.
         """
         try:
-            await self._attempt(message, attempts)
-        except asyncio.CancelledError:
-            # Stopped mid-delivery: back into its slot, for stop()'s last attempt.
+            result = await self._attempt(message, attempts)
+        except BaseException:
+            # Stopped (or broken) mid-delivery: back into its slot, so stop()'s
+            # last attempt or the next pass still has it.
             self._policy.delivered(message, ok=False)
             raise
+        if result is None:
+            # Switched off mid-flight: not a failure, and nothing to retry.
+            self._policy.discard(message)
+            return
+        self._policy.delivered(message, ok=result.ok)
+        self._record(message, result)
 
-    async def _attempt(self, message: WebhookMessage, attempts: int | None) -> None:
+    async def _attempt(
+        self, message: WebhookMessage, attempts: int | None
+    ) -> DeliveryResult | None:
+        """The attempts for one message; ``None`` if the webhook was switched off."""
         body = _encode(message)
         limit = self._max_attempts if attempts is None else attempts
         result: DeliveryResult | None = None
@@ -502,9 +581,7 @@ class WebhookService:
             hook = self._hook()
             parts = _request_parts(hook) if hook is not None and hook.enabled else None
             if parts is None:
-                # Switched off mid-flight: not a failure, and nothing to retry.
-                self._policy.discard(message)
-                return
+                return None
             url, headers = parts
             if self._client is None:
                 self._client = self._client_factory()
@@ -512,7 +589,9 @@ class WebhookService:
             if result.ok or not result.retryable:
                 break
         assert result is not None
-        self._policy.delivered(message, ok=result.ok)
+        return result
+
+    def _record(self, message: WebhookMessage, result: DeliveryResult) -> None:
         self.last_status = result.status_code
         if result.ok:
             self.sent += 1

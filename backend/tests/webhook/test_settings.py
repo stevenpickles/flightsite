@@ -9,7 +9,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
-from flightsite.config import ConfigStore, Settings
+from flightsite.config import ConfigStore, Settings, WebhookSettings
 from flightsite.webhook import WebhookService
 
 pytestmark = pytest.mark.usefixtures("isolated_data_dir")
@@ -112,3 +112,16 @@ class TestSendTestGuards:
         third = await service.send_test()
         assert third.error == "wait a moment before testing again"
         assert len(opened) == 1
+
+
+def test_the_section_model_itself_never_echoes_a_rejected_secret() -> None:
+    """Pins ``hide_input_in_errors`` on ``_ConfigModel``, not only on ``Settings``:
+    a section validated on its own (``validate_assignment``, a test, a tool)
+    must not print the value either."""
+    with pytest.raises(ValidationError) as caught:
+        WebhookSettings.model_validate({"url": f"htps://discord.com/api/webhooks/1/{SENTINEL}"})
+    assert SENTINEL not in str(caught.value)
+    hook = WebhookSettings()
+    with pytest.raises(ValidationError) as assigned:
+        hook.header_value = f"t\u00f6k{SENTINEL}"  # type: ignore[assignment]
+    assert SENTINEL not in str(assigned.value)

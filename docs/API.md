@@ -1618,8 +1618,10 @@ in `webhook.url` ([CONFIGURATION.md](CONFIGURATION.md)), with `Content-Type:
 application/json`, `User-Agent: FlightSite/<version> (alert webhook)`, and the optional
 `webhook.header_name: webhook.header_value` header. Any `2xx` is success. A `3xx` is a
 failure (redirects are never followed); `429` and `5xx`, timeouts and connection
-failures are retried — three attempts in all, 2 s then 10 s apart, each attempt bounded
-at 5 s; any other `4xx` is not retried. The response body is never read.
+failures are retried — three attempts in all, 2 s then 10 s apart; any other `4xx` is
+not retried. Each attempt has 5 s connect/read timeouts under a hard 10 s cap, so a
+receiver that accepts connections and never answers costs up to about 42 s per round
+(3 × 10 s + 2 s + 10 s). The response body is never read.
 
 ```json
 {
@@ -1673,11 +1675,17 @@ seam as the WebSocket `activity_batch` frame (§4.4), so each event reaches it o
   retried — at most once per 5 minutes, three attempts each time — **until delivered**
   while FlightSite runs. "What the receiver was told" moves only when a delivery
   succeeds, so a lost message is never mistaken for a delivered one.
-- *Across a restart:* at shutdown FlightSite makes one last attempt (≈2.5 s in total)
-  to deliver what is still pending; at start-up it re-announces every self-alert that is
-  still active, with `message` ending "Still active after a FlightSite restart" and
-  `event_id: null`. A receiver may therefore see a raise twice across a restart. A
-  *restore* still pending at a shutdown whose last attempt failed is lost.
+- *Across a restart:* at shutdown FlightSite makes one last attempt (≈2.5 s in total,
+  one try per condition) to deliver what is still pending. **90 s after start-up** it
+  re-announces every self-alert that is still active, with `message` ending "Still
+  active after a FlightSite restart" and `event_id: null`; one that cleared within those
+  90 s is not announced (its restore is sent as usual). A receiver may therefore see a
+  raise twice across a restart, and a restore for a raise this process never sent. A
+  *restore* still pending at a shutdown whose last attempt failed is lost. A crash loop
+  faster than 90 s never re-announces.
+- *A new receiver:* switching the webhook on, or saving a different URL, forgets what the
+  previous receiver was told and announces the self-alerts active now (after the same
+  90 s start-up grace, or at once if it has passed).
 - *Aircraft alerts* are best-effort: one round of three attempts, then dropped.
 
 **Rate limits.** At most one message per self-alert condition every 5 minutes: a

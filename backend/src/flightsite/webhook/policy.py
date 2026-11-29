@@ -38,6 +38,7 @@ which are never rate-limited and do not use up the cap.
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Collection
 from dataclasses import dataclass
 from typing import Final
 
@@ -68,9 +69,13 @@ class _KeyState:
 class DeliveryPolicy:
     """Decides, per message, whether it goes now, later, or not at all.
 
-    The caller's contract: every message returned by :meth:`admit`,
-    :meth:`due` or :meth:`drain` is reported back once through
-    :meth:`delivered` (or :meth:`discard`). Counters (``coalesced``,
+    The caller's contract: every keyed message returned by :meth:`next_due`
+    is reported back once through :meth:`delivered` (or :meth:`discard`)
+    before the next one is taken — one message in flight at a time, so a
+    newer message for any other condition still replaces its pending one
+    while the first is being posted, and a stop or an error mid-delivery can
+    only ever strand the one message it was posting (which the caller hands
+    back). Counters (``coalesced``,
     ``rate_limited``) are cumulative for the process.
     """
 
@@ -125,27 +130,40 @@ class DeliveryPolicy:
         state.last_attempt_ms = now_ms
         return message
 
-    def due(self, now_ms: int) -> list[WebhookMessage]:
-        """Keyed messages to attempt now: interval passed, and still news."""
-        ready: list[WebhookMessage] = []
-        for state in self._keys.values():
-            message = self._take(state, now_ms, ignore_interval=False)
-            if message is not None:
-                ready.append(message)
-        return ready
+    def next_due(
+        self,
+        now_ms: int,
+        *,
+        ignore_interval: bool = False,
+        exclude: Collection[str] = (),
+    ) -> WebhookMessage | None:
+        """The one keyed message to attempt now, or ``None``.
 
-    def drain(self, now_ms: int) -> list[WebhookMessage]:
-        """Every pending keyed message that is still news, ignoring the interval.
-
-        For the shutdown's last attempt: waiting out an interval is not an
-        option for a process that is going away.
+        Interval passed (unless ``ignore_interval``, for the shutdown's last
+        attempt, where waiting is not an option — which then passes the keys
+        it already tried as ``exclude``, so a failure is not retried in a
+        loop), and still news. Taking one at a time is the point: see the
+        class docstring.
         """
-        ready: list[WebhookMessage] = []
-        for state in self._keys.values():
-            message = self._take(state, now_ms, ignore_interval=True)
+        for key, state in self._keys.items():
+            if key in exclude:
+                continue
+            message = self._take(state, now_ms, ignore_interval=ignore_interval)
             if message is not None:
-                ready.append(message)
-        return ready
+                return message
+        return None
+
+    def forget_receiver(self) -> None:
+        """The receiver changed (a new URL, or the webhook re-enabled).
+
+        What the *old* receiver was told says nothing about the new one, so
+        every condition's "told" state and attempt time are cleared: the next
+        message for a condition is news, and goes without waiting out an
+        interval measured against someone else.
+        """
+        for state in self._keys.values():
+            state.told_resolved = None
+            state.last_attempt_ms = None
 
     def delivered(self, message: WebhookMessage, *, ok: bool) -> None:
         """Record the outcome of a message this policy handed out.
@@ -171,7 +189,7 @@ class DeliveryPolicy:
             self._keys[key].in_flight = False
 
     def next_due_ms(self, now_ms: int) -> int | None:
-        """When :meth:`due` next has something to consider, or ``None``."""
+        """When :meth:`next_due` next has something to consider, or ``None``."""
         times = [
             now_ms if state.last_attempt_ms is None else state.last_attempt_ms + self._interval_ms
             for state in self._keys.values()

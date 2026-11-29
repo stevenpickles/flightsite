@@ -46,15 +46,29 @@ default, configurable for self-alerts only or for all alerts.
    - *Self-alerts* are held in one slot per condition and retried until delivered while
      the process runs; "what the receiver was told" is recorded only on success.
    - *Across a restart* — the state is in memory — `stop()` makes one bounded last
-     attempt (≈2.5 s) at what is pending, and `start()` re-announces every self-alert
-     the monitor resumed as active. A receiver can therefore see a raise twice across a
-     restart; a restore pending at a shutdown whose last attempt failed is lost.
+     attempt (≈2.5 s, one try per condition) at what is pending, and 90 s after
+     `start()` every self-alert the monitor still reports active is re-announced. A
+     condition that clears within the grace sends only its restore, and its interval is
+     not stamped, so a quick recovery is not held back. A receiver can therefore see a
+     raise twice across a restart; a restore pending at a shutdown whose last attempt
+     failed is lost.
+   - *Crash loops.* A process restarting more often than every 90 s never
+     re-announces, and its raises and restores flow only as events are created — so a
+     crash loop is bounded to the events themselves, at most one message per condition
+     per 5 min within each process. A process living just past 90 s each time
+     re-announces once per restart: about one message per condition per ~90 s at worst,
+     which is the price of not losing a raise to a restart.
+   - *Restores without a raise* are sent deliberately: after a restart the receiver may
+     still hold the "down" a previous process delivered, and only the restore clears it.
+   - *A new receiver* (webhook switched on, or a different URL saved) starts with no
+     "told" state and is sent the self-alerts active now, after the same grace.
    - *Aircraft alerts* are best-effort: one round of attempts, then dropped.
 3. **It can never block anything.** The listener only builds the message: a self-alert
    goes into its condition's slot (never shed), an aircraft alert is `put_nowait` on a
-   bounded queue (64) that drops and counts. One task delivers serially: 5 s per
-   attempt, three attempts with 2 s / 10 s backoff for timeouts, connection failures,
-   `429` and `5xx`; other `4xx` are final. The configuration is re-read before every
+   bounded queue (64) that drops and counts. One task delivers serially, one message at
+   a time: three attempts with 2 s / 10 s backoff for timeouts, connection failures,
+   `429` and `5xx`, other `4xx` final; each attempt has 5 s httpx timeouts under a hard
+   10 s cap, so a receiver that never answers costs about 42 s per round. The configuration is re-read before every
    attempt, so a retry follows a new URL and stops when the webhook is disabled.
    Ingestion, the alert engine and the activity pass never await it.
 4. **A flapping condition cannot spam.** At most one message per condition (per feeder)

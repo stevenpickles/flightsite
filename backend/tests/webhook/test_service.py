@@ -317,8 +317,9 @@ async def test_retries_follow_a_config_change(receiver: Receiver, started: list[
     assert [r.path for r in receiver.requests] == ["/old", "/new"]
 
 
+@pytest.mark.parametrize("keep_url", [False, True], ids=["url-removed", "disabled-url-kept"])
 async def test_retries_stop_when_the_webhook_is_disabled(
-    receiver: Receiver, started: list[Harness]
+    receiver: Receiver, started: list[Harness], keep_url: bool
 ) -> None:
     receiver.default = Planned(status=503)
     harness = await run(started, settings_for(receiver.url))
@@ -330,7 +331,10 @@ async def test_retries_stop_when_the_webhook_is_disabled(
     harness.service._sleep = blocking_sleep
     harness.service.on_activity([decoder_down()])
     await harness.settle(lambda: len(receiver.requests) == 1)
-    harness.settings = Settings.model_validate({"webhook": {"enabled": False}})
+    section: dict[str, Any] = {"enabled": False}
+    if keep_url:
+        section["url"] = receiver.url
+    harness.settings = Settings.model_validate({"webhook": section})
     gate.set()
     await asyncio.sleep(0.1)
     assert len(receiver.requests) == 1
@@ -370,10 +374,12 @@ async def test_start_reannounces_a_still_active_self_alert(
         label: str | None = None
         detail: dict[str, Any] = field(default_factory=lambda: {"minutes": 5})
 
-    harness = Harness(settings_for(receiver.url), active=lambda: [Active()])
+    harness = Harness(settings_for(receiver.url), active=lambda: [Active()], announce_grace_s=0.3)
     started.append(harness)
+    began = time.monotonic()
     await harness.service.start()
     await harness.settle(lambda: harness.service.sent == 1)
+    assert time.monotonic() - began >= 0.25
     document = json.loads(receiver.requests[0].body)
     assert document["type"] == "self_alert_raised"
     assert document["message"] == (
@@ -516,3 +522,146 @@ class TestSendTest:
         result = await harness.service.send_test()
         assert result.ok is False
         assert result.error == "no webhook URL is configured"
+
+
+@dataclass
+class ActiveAlert:
+    condition: str = "decoder_down"
+    since_ms: int = 1_794_999_000_000
+    subject: str | None = None
+    label: str | None = None
+    detail: dict[str, Any] = field(default_factory=lambda: {"minutes": 5})
+
+
+async def test_a_condition_that_clears_within_the_grace_sends_nothing(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    active: list[ActiveAlert] = [ActiveAlert()]
+    harness = Harness(settings_for(receiver.url), active=lambda: list(active), announce_grace_s=0.3)
+    started.append(harness)
+    await harness.service.start()
+    active.clear()  # the decoder came back before the grace ended
+    # Its restore arrives through the feed: sent at once, not held by an
+    # interval the (never sent) announcement would have stamped.
+    harness.service.on_activity([decoder_down(False, 9)])
+    await harness.settle(lambda: harness.service.sent == 1)
+    await asyncio.sleep(0.4)
+    assert [json.loads(r.body)["type"] for r in receiver.requests] == ["self_alert_restored"]
+
+
+def feeder(offline: bool, event_id: int) -> StoredActivityEvent:
+    return StoredActivityEvent(
+        id=event_id,
+        ts_ms=1_795_000_000_000,
+        type="feeder_offline" if offline else "feeder_restored",
+        severity="high" if offline else "info",
+        payload={"feeder": "fr24", "label": "FlightRadar24", "since_ms": 1},
+    )
+
+
+def rate(event_id: int) -> StoredActivityEvent:
+    return StoredActivityEvent(
+        id=event_id,
+        ts_ms=1_795_000_000_000,
+        type="self_alert_raised",
+        severity="high",
+        payload={"condition": "message_rate", "minutes": 15},
+    )
+
+
+async def test_stop_mid_batch_loses_no_condition(receiver: Receiver) -> None:
+    """Probe A: three conditions pending, the receiver hangs on the first."""
+    receiver.plan = [Planned(delay_s=1.0)]
+    harness = Harness(settings_for(receiver.url), shutdown_budget_s=2.5)
+    await harness.service.start()
+    harness.service.on_activity([decoder_down(True, 1), rate(2), feeder(True, 3)])
+    await harness.settle(lambda: len(receiver.requests) == 1)
+    await harness.service.stop()
+
+    conditions = sorted(json.loads(r.body)["condition"] for r in receiver.requests)
+    # decoder_down twice: the hung post was cancelled, handed back, and sent
+    # again by stop()'s last attempt — along with the two still waiting.
+    assert conditions == ["decoder_down", "decoder_down", "feeder_offline", "message_rate"]
+
+
+async def test_a_restore_supersedes_a_stale_raise_waiting_behind_another(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    """Probe B: fr24 recovers while decoder_down's message is being posted."""
+    receiver.plan = [Planned(delay_s=0.5)]
+    harness = await run(started, settings_for(receiver.url))
+    harness.service.on_activity([decoder_down(True, 1), feeder(True, 2)])
+    await harness.settle(lambda: len(receiver.requests) == 1)
+    harness.service.on_activity([feeder(False, 3)])
+    await harness.settle(lambda: harness.service.sent == 2)
+    await asyncio.sleep(0.1)
+    assert [json.loads(r.body)["type"] for r in receiver.requests] == [
+        "self_alert_raised",
+        "feeder_restored",
+    ]
+
+
+async def test_enabling_the_webhook_announces_what_is_active(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    """Probe C: switched on while a self-alert is active."""
+    harness = Harness(
+        Settings.model_validate({"webhook": {"enabled": False, "url": receiver.url}}),
+        active=lambda: [ActiveAlert()],
+        announce_grace_s=0.0,
+    )
+    started.append(harness)
+    await harness.service.start()
+    await asyncio.sleep(0.1)
+    assert receiver.requests == []
+
+    harness.settings = settings_for(receiver.url)
+    harness.service.apply_settings()
+    await harness.settle(lambda: harness.service.sent == 1)
+    assert json.loads(receiver.requests[0].body)["condition"] == "decoder_down"
+
+
+async def test_a_new_url_hears_the_current_state_even_if_the_old_one_did(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    harness = Harness(
+        settings_for(f"{receiver.url}/old"),
+        active=lambda: [ActiveAlert()],
+        announce_grace_s=0.0,
+    )
+    started.append(harness)
+    await harness.service.start()
+    await harness.settle(lambda: harness.service.sent == 1)
+
+    harness.settings = settings_for(f"{receiver.url}/new")
+    harness.service.apply_settings()
+    await harness.settle(lambda: harness.service.sent == 2)
+    assert [r.path for r in receiver.requests] == ["/old", "/new"]
+
+
+async def test_an_unchanged_save_announces_nothing(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    harness = Harness(
+        settings_for(receiver.url), active=lambda: [ActiveAlert()], announce_grace_s=0.0
+    )
+    started.append(harness)
+    await harness.service.start()
+    await harness.settle(lambda: harness.service.sent == 1)
+    harness.service.apply_settings()
+    await asyncio.sleep(0.2)
+    assert harness.service.sent == 1
+
+
+async def test_stop_tries_a_failing_condition_once_not_in_a_loop(receiver: Receiver) -> None:
+    receiver.default = Planned(status=503)
+    harness = Harness(settings_for(receiver.url), shutdown_budget_s=2.0, max_attempts=1)
+    await harness.service.start()
+    harness.service.on_activity([decoder_down()])
+    await harness.settle(lambda: harness.service.failed == 1)
+    began = time.monotonic()
+    await harness.service.stop()
+    # One attempt in the run, one in stop()'s last attempt — and no spinning
+    # until the budget runs out.
+    assert len(receiver.requests) == 2
+    assert time.monotonic() - began < 1.0

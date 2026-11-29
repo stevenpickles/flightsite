@@ -559,14 +559,16 @@ What to expect:
   you were last told, so the latest state always arrives. Aircraft alerts are capped at
   30 an hour (emergencies are never capped).
 - **Self-alerts are retried until delivered** — every five minutes while the receiver is
-  unreachable. Across a restart FlightSite makes one short last attempt at shutdown and
-  re-announces any still-active self-alert at start-up ("Still active after a FlightSite
-  restart"), so you may see a raise twice; a "cleared" message pending at a shutdown that
+  unreachable. Across a restart FlightSite makes one short last attempt at shutdown and,
+  90 s after start-up, re-announces any self-alert still active ("Still active after a
+  FlightSite restart"), so you may see a raise twice. Switching the webhook on or
+  changing its URL announces what is active to the new receiver; a "cleared" message pending at a shutdown that
   could not deliver it is lost. Aircraft alerts are best-effort. The exact guarantee is
   in [API.md §7](API.md#7-alert-webhook-payload--slice-111).
 - **Never blocks anything.** Delivery runs on its own task; a slow or dead receiver costs
-  only its own messages (5 s per attempt, three attempts, 2 s and 10 s apart, for
-  timeouts, connection failures, `429` and `5xx`). Redirects are not followed.
+  only its own messages (three attempts, 2 s and 10 s apart, for timeouts, connection
+  failures, `429` and `5xx`; each attempt capped at 10 s, so a receiver that never
+  answers costs about 42 s per round). Redirects are not followed.
 - **`enabled: true` needs the URL to be present.** With the webhook enabled in
   `config.yaml` but no `webhook.url` in `secrets.yaml` (or the environment), FlightSite
   refuses to start — the same rule as `enrichment.aerodatabox_enabled`. Restoring a

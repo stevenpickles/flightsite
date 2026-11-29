@@ -37,9 +37,13 @@ def aircraft(n: int, severity: str = "high") -> WebhookMessage:
 
 def send(policy: DeliveryPolicy, now: int, *, ok: bool = True) -> list[WebhookMessage]:
     """Take what is due and report every one delivered (or failed)."""
-    taken = policy.due(now)
-    for message in taken:
+    taken: list[WebhookMessage] = []
+    while (message := policy.next_due(now)) is not None:
         policy.delivered(message, ok=ok)
+        taken.append(message)
+        if not ok:
+            # A failed message is back in its slot; stop rather than loop.
+            break
     return taken
 
 
@@ -131,7 +135,8 @@ class TestDeliveryFailures:
     def test_a_newer_message_arriving_during_a_failed_attempt_wins(self) -> None:
         policy = DeliveryPolicy(key_interval_ms=5 * MIN)
         policy.offer(self_alert(False))
-        [in_flight] = policy.due(0)
+        in_flight = policy.next_due(0)
+        assert in_flight is not None
         newer = self_alert(True)
         policy.offer(newer)
         policy.delivered(in_flight, ok=False)
@@ -145,7 +150,34 @@ class TestDeliveryFailures:
         send(policy, 0)
         restore = self_alert(True)
         policy.offer(restore)
-        assert policy.drain(1) == [restore]
+        assert policy.next_due(1) is None
+        assert policy.next_due(1, ignore_interval=True) is restore
+
+
+def test_one_message_is_in_flight_at_a_time() -> None:
+    """A newer message for another condition replaces its pending one while the
+    first is being posted, instead of the stale one being already taken."""
+    policy = DeliveryPolicy(key_interval_ms=5 * MIN)
+    policy.offer(self_alert(False, "decoder_down"))
+    policy.offer(self_alert(False, "feeder_offline:fr24"))
+    first = policy.next_due(0)
+    assert first is not None and first.coalesce_key == "decoder_down"
+    # While it is in flight, fr24 recovers before its raise ever went out.
+    restore = self_alert(True, "feeder_offline:fr24")
+    policy.offer(restore)
+    policy.delivered(first, ok=True)
+    assert policy.next_due(0) is restore
+
+
+def test_a_new_receiver_forgets_what_the_old_one_was_told() -> None:
+    policy = DeliveryPolicy(key_interval_ms=5 * MIN)
+    policy.offer(self_alert(False))
+    send(policy, 0)
+    policy.forget_receiver()
+    raise_again = self_alert(False)
+    policy.offer(raise_again)
+    # Neither coalesced against the old receiver's state nor held by its interval.
+    assert send(policy, 1) == [raise_again]
 
 
 def test_conditions_are_independent() -> None:

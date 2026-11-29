@@ -248,6 +248,23 @@ async def _apply_live_settings(app: FastAPI, settings: Settings) -> None:
     await _apply_ingestion_start(app)
     await _apply_enrichment(app, settings)
     await _apply_feeders(app, settings)
+    _apply_webhook(app)
+
+
+def _apply_webhook(app: FastAPI) -> None:
+    """Slice 111: tell the webhook a save happened (it reads the section late).
+
+    The only thing it acts on is a *new receiver* — the webhook switched on
+    or pointed at another URL — which resets what it believes the receiver
+    was told and announces the self-alerts active now.
+    """
+    webhook = getattr(app.state, "webhook", None)
+    if webhook is None:
+        return
+    try:
+        webhook.apply_settings()
+    except Exception as exc:
+        _apply_failed("webhook", exc)
 
 
 def _apply_failed(setting: str, exc: Exception, **fields: Any) -> None:
