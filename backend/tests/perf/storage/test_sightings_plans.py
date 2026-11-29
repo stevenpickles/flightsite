@@ -79,6 +79,14 @@ METADATA_SORTS = {"tail", "aircraft_type", "operator"}
 
 #: A window's lower bound — any value works for planning.
 WINDOW_FROM_MS = 1_754_000_000_000
+WINDOW_TO_MS = 1_756_600_000_000
+
+#: Window shapes, and how ``EXPLAIN QUERY PLAN`` names the range each reads.
+WINDOWS: tuple[tuple[dict[str, int], str], ...] = (
+    ({"from_ms": WINDOW_FROM_MS, "to_ms": WINDOW_TO_MS}, "started_ms>? and started_ms<?"),
+    ({"from_ms": WINDOW_FROM_MS}, "started_ms>?"),
+    ({"to_ms": WINDOW_TO_MS}, "started_ms<?"),
+)
 
 
 def _sql(**params: Any) -> str:
@@ -145,15 +153,34 @@ async def _assert_plans(database: Database, *, exact_full_pass: bool = True) -> 
             assert "aircraft" not in inner, label
             assert inner.endswith("use temp b-tree for order by"), label
 
-    # A time window (the page's default since slice 098) never reads every row.
+    # A time window (the page's default since slice 098) is entered by its
+    # range, whatever the sort — two-sided and one-sided alike. No index walk
+    # at all: a one-sided window once let `ix_sightings_max_range` drive and
+    # read all history when the window held less than a page (8-9 s).
+    for window, signature in WINDOWS:
+        for sort, order in SORTS:
+            rendered = await plan(database, _sql(sort=sort, order=order, **window))
+            inner, outer = _split(rendered)
+            _assert_display_join(outer, rendered)
+            label = f"{sort} {order} over {window}: {rendered}"
+            assert f"ix_sightings_started ({signature})" in inner, label
+            assert "scan sightings" not in inner, label
+            assert not scans_without_an_index(rendered, "aircraft"), label
+
+    # The open filter and one aircraft's log are entered by their own index,
+    # whatever the sort.
     for sort, order in SORTS:
-        rendered = await plan(database, _sql(sort=sort, order=order, from_ms=WINDOW_FROM_MS))
+        rendered = await plan(database, _sql(sort=sort, order=order, open_only=True))
         inner, outer = _split(rendered)
         _assert_display_join(outer, rendered)
-        assert not scans_without_an_index(inner, "sightings"), f"{sort} {order}: {rendered}"
-        assert not scans_without_an_index(rendered, "aircraft"), f"{sort} {order}: {rendered}"
-    windowed = await plan(database, _sql(from_ms=WINDOW_FROM_MS))
-    assert "search sightings using covering index ix_sightings_started (started_ms>?)" in windowed
+        assert "ix_sightings_open (ended_ms=?)" in inner, f"{sort} {order}: {rendered}"
+        assert "scan sightings" not in inner, f"{sort} {order}: {rendered}"
+
+        rendered = await plan(database, _sql(sort=sort, order=order, icao="abc123"))
+        inner, outer = _split(rendered)
+        _assert_display_join(outer, rendered)
+        assert "ix_sightings_aircraft (aircraft_id=?)" in inner, f"{sort} {order}: {rendered}"
+        assert "scan sightings" not in inner, f"{sort} {order}: {rendered}"
 
     # A search inside a window stays bounded: by the window's range, or by
     # the search's own index reads — never a walk of all history.

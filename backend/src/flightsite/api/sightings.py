@@ -5,8 +5,8 @@ Mirrors :mod:`flightsite.api.history`'s shape: every read goes through
 can never become a second writer and never blocks the persistence worker that
 owns these same tables.
 
-One query shape, three callers
--------------------------------
+One query shape, two callers
+-----------------------------
 
 :func:`page_query` is the single ``SELECT`` the sightings list and the
 per-aircraft sightings list (its ``icao`` filter used alone) both issue. Its
@@ -156,6 +156,7 @@ from typing import Any, Final, Literal
 from sqlalchemy import ColumnElement, Select, Subquery, UnaryExpression, func, or_, select
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.operators import custom_op
 
 from flightsite.api.search import normalize_query, prefix_match
 from flightsite.db import Database
@@ -198,6 +199,14 @@ SORT_COLUMNS: Final[Mapping[str, Any]] = {
 #: The sort keys that read joined metadata rather than ``sightings`` alone, so
 #: the page-choosing query (:func:`page_query`) has to join for them.
 _METADATA_SORTS: Final[frozenset[str]] = frozenset({"tail", "aircraft_type", "operator"})
+
+#: The sort keys with an index of their own that a bounding filter's index
+#: must not compete with (:func:`page_query`). `started_at` is not one:
+#: `ix_sightings_started` *is* the window's index, `ix_sightings_aircraft`
+#: orders by it within an airframe, and the open filter's partial index is
+#: preferred over it (``tests/perf/storage/test_sightings_plans.py`` pins all
+#: three).
+_SORT_INDEXED_OUTSIDE_BOUNDS: Final[frozenset[str]] = frozenset({"max_range_nm"})
 
 #: §3.6's documented default.
 DEFAULT_SORT: Final[Literal["started_at"]] = "started_at"
@@ -408,6 +417,19 @@ def page_query(
     # so paginating a tied sort key never repeats or skips a row.
     ordering = (_direction(SORT_COLUMNS[sort], order), Sighting.id.asc())
 
+    # A window, an address or the open filter bounds the read through its own
+    # index. A sort key with an index of its own must not compete with it:
+    # given a one-sided window, SQLite walked `ix_sightings_max_range` from
+    # the smallest range to fill a page from the window's rows — all of
+    # history when the window holds fewer than a page (8-9 s at three
+    # years). The unary plus makes the key an expression no index serves, so
+    # the bounding index drives and the window's rows are sorted. Unbounded,
+    # the sort index is exactly what should drive, and is left alone.
+    bounded = from_ms is not None or to_ms is not None or icao is not None or bool(open_only)
+    chooser_ordering = ordering
+    if bounded and sort in _SORT_INDEXED_OUTSIDE_BOUNDS:
+        chooser_ordering = (_direction(_unindexed(SORT_COLUMNS[sort]), order), Sighting.id.asc())
+
     chooser = select(Sighting.id).select_from(Sighting)
     if sort in _METADATA_SORTS:
         chooser = chooser.outerjoin(Aircraft, Aircraft.id == Sighting.aircraft_id).outerjoin(
@@ -415,9 +437,14 @@ def page_query(
         )
     if conditions:
         chooser = chooser.where(*conditions)
-    page = chooser.order_by(*ordering).limit(limit).offset(offset).subquery("page")
+    page = chooser.order_by(*chooser_ordering).limit(limit).offset(offset).subquery("page")
 
     return _joined_query(page).order_by(*ordering)
+
+
+def _unindexed(column: Any) -> ColumnElement[Any]:
+    """``column`` as SQLite's unary-plus expression, which no index can serve."""
+    return UnaryExpression(column, operator=custom_op("+"), type_=column.type)
 
 
 class SightingsRepository:
