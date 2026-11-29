@@ -141,7 +141,15 @@ export function MapLibreMap({
   // center) and only act on a genuine, later change — and then never
   // again, so it recenters exactly once and never fights a user's manual
   // pan/zoom or the setup wizard's LocationStep typing after that.
-  const isInitialConfigRef = useRef(true);
+  //
+  // "The render it mounted with" is identified by the construction centre's
+  // *value*, not by counting effect runs (issue #267): React StrictMode
+  // double-invokes effects at mount in dev builds, so a run-count flag was
+  // spent by the first run and the second jumped to the placeholder.
+  const constructionCenterRef = useRef({
+    lat: config.receiver.lat,
+    lon: config.receiver.lon,
+  });
   const hasRecenteredOnceRef = useRef(false);
   const [tilesUnavailable, setTilesUnavailable] = useState(false);
   // True when MapLibre itself cannot run here at all (no WebGL context —
@@ -368,11 +376,14 @@ export function MapLibreMap({
     if (!map) {
       return;
     }
-    if (isInitialConfigRef.current) {
-      isInitialConfigRef.current = false;
+    if (hasRecenteredOnceRef.current) {
       return;
     }
-    if (hasRecenteredOnceRef.current) {
+    const constructionCenter = constructionCenterRef.current;
+    if (
+      config.receiver.lat === constructionCenter.lat &&
+      config.receiver.lon === constructionCenter.lon
+    ) {
       return;
     }
     hasRecenteredOnceRef.current = true;

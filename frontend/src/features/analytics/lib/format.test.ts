@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   convertDistance,
-  describeError,
+  describeCardError,
   distanceUnitLabel,
   escapeHtml,
   formatCalendarDay,
@@ -170,24 +170,24 @@ describe("formatCalendarDay", () => {
   });
 });
 
-describe("describeError", () => {
+describe("describeCardError", () => {
   it("returns undefined when the query is not in error", () => {
-    expect(describeError(false, null, "fallback")).toBeUndefined();
+    expect(describeCardError(false, null, "fallback")).toBeUndefined();
   });
 
   it("always uses the human fallback as the message, never the raw error text", () => {
-    const described = describeError(true, new Error("boom"), "fallback");
+    const described = describeCardError(true, new Error("boom"), "fallback");
     expect(described?.message).toBe("fallback");
     expect(described?.detail).toBe("boom");
   });
 
   it("has a null detail when the error carries no message", () => {
-    const described = describeError(true, new Error(""), "fallback");
+    const described = describeCardError(true, new Error(""), "fallback");
     expect(described?.detail).toBeNull();
   });
 
   it("has a null detail when there is no Error object at all", () => {
-    const described = describeError(true, null, "fallback");
+    const described = describeCardError(true, null, "fallback");
     expect(described?.detail).toBeNull();
   });
 });
