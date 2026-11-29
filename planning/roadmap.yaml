@@ -3164,6 +3164,31 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "112"
+    title: "Dependency refresh: consolidate the open Dependabot PRs"
+    phase: 9
+    branch: "112-deps-refresh"
+    status: in_progress
+    depends_on: []
+    objective: "Land the backlog of Dependabot PRs (#285, #191, #190, #266, #303, #238, #304, plus the vitest group #236 applied by hand) in one slice and one CI cycle, align the hard-pinned uv version with the docker image, and stop Dependabot reopening PRs that cannot land (TypeScript 7, node 25)."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #285, #191, #190, #266, #303, #238, #304 so GitHub recognises them as merged"
+      - "vitest and @vitest/coverage-v8 to 5.1.2 by hand (#236 conflicted with #304)"
+      - "uv 0.12.8 -> 0.13.10 in the backend, host-tools, perf and security workflows, matching the backend Dockerfile image"
+      - ".github/dependabot.yml: ignore typescript semver-major (issue #309), explicit node ranges instead of the 25.x wildcard, and create the labels the config references"
+    out_of_scope:
+      - "TypeScript 7 (#192) and node 25 (#195)"
+    acceptance_criteria:
+      - "lockfiles pass `uv lock --check` / `npm ci` under the pinned versions; all CI workflows green"
+    required_tests: [existing backend suite, existing frontend suite]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - backend/uv.lock
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: medium
+    notes: "Fable-reviewed consolidation. Largest jumps: fastapi 0.141 -> 0.165, maplibre-gl 6.6 -> 6.19."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
