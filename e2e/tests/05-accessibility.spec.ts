@@ -203,6 +203,14 @@ for (const theme of THEMES) {
             .filter({ hasText: "Not sending" })
             .first(),
         ).toBeVisible();
+        if (flow.name === "Health") {
+          await expect(
+            page
+              .locator('[data-tone="warn"]')
+              .filter({ hasText: "Last delivery failed" })
+              .first(),
+          ).toBeVisible();
+        }
         if (flow.name === "Feeders") {
           await expect(
             page

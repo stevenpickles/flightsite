@@ -74,7 +74,7 @@ describe("WebhookHealthCard", () => {
     });
     const scoped = within(card);
 
-    expect(pill(card)).toHaveTextContent("Failing");
+    expect(pill(card)).toHaveTextContent("Last delivery failed");
     expect(pill(card)).toHaveAttribute("data-tone", "warn");
     expect(scoped.getByText("Last error").nextSibling).toHaveTextContent(
       /^HTTP 503$/,
@@ -83,6 +83,38 @@ describe("WebhookHealthCard", () => {
       "2",
     );
     expect(card.textContent).not.toMatch(/https?:\/\//i);
+  });
+
+  it("reports a failure with no success on record as failed", () => {
+    const card = renderCard({
+      sent: 0,
+      failed: 1,
+      last_success_at: null,
+      last_failure_at: "2026-08-31T13:50:00.000Z",
+      last_error: "timeout",
+    });
+
+    expect(pill(card)).toHaveTextContent("Last delivery failed");
+    expect(pill(card)).toHaveAttribute("data-tone", "warn");
+  });
+
+  it("warns, in words, when the worker is not running", () => {
+    const card = renderCard({ running: false });
+
+    expect(pill(card)).toHaveTextContent("Not running");
+    expect(pill(card)).toHaveAttribute("data-tone", "warn");
+    expect(pill(card)).not.toHaveTextContent("Delivering");
+  });
+
+  it("says Ready when nothing has been delivered yet", () => {
+    const card = renderCard({
+      sent: 0,
+      last_success_at: null,
+      last_error: null,
+    });
+
+    expect(pill(card)).toHaveTextContent("Ready");
+    expect(pill(card)).toHaveAttribute("data-tone", "ok");
   });
 
   it("calls a failure older than the last success recovered", () => {

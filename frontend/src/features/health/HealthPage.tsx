@@ -11,10 +11,10 @@ import { EnrichmentHealthCard } from "@/features/health/components/EnrichmentHea
 import { FeedersHealthCard } from "@/features/health/components/FeedersHealthCard";
 import { NotificationHealthCard } from "@/features/health/components/NotificationHealthCard";
 import { RecentErrorsSection } from "@/features/health/components/RecentErrorsSection";
-import { WebhookHealthCard } from "@/features/health/components/WebhookHealthCard";
 import { SdrWatchdogHealthCard } from "@/features/health/components/SdrWatchdogHealthCard";
 import { SelfAlertsHealthCard } from "@/features/health/components/SelfAlertsHealthCard";
 import { StatusPill } from "@/features/health/components/StatusPill";
+import { WebhookHealthCard } from "@/features/health/components/WebhookHealthCard";
 import {
   formatAgeAgo,
   formatBytes,
