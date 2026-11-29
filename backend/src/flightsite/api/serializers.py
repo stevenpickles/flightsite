@@ -16,7 +16,8 @@ What the aircraft payload does and does not contain
 slices. Slice 010 built the live-state half of it — identity, position,
 kinematics, receiver-relative range, lifecycle state and the open sighting id —
 with the metadata half (``registration``, ``aircraft_type``, ``model``,
-``operator``, ``operator_group``, ``classification``) present and ``null``.
+``manufacture_year``, ``operator``, ``operator_group``, ``classification``)
+present and ``null``.
 Slice 024 fills those in from the metadata cache, and the shape did not have to
 change to accommodate it: §2.7 makes ``null`` the honest statement of
 "unknown", so emitting the full key set from the start meant a client written

@@ -126,7 +126,7 @@ MILITARY_AIRFRAMES: Final[tuple[DemoAirframe, ...]] = (
         "United States Marine Corps", "F35", "Lockheed F-35B Lightning II", "169590", 2016
     ),
     DemoAirframe("US Navy", "F18", "Boeing F/A-18E Super Hornet", "168875", 2017),
-    DemoAirframe("United States Air Force", "E3TF", "Boeing E-3G Sentry", "77-0351", 1983),
+    DemoAirframe("United States Air Force", "E3TF", "Boeing E-3G Sentry", "77-0351", 1977),
     DemoAirframe("Royal Air Force", "EUFI", "Eurofighter Typhoon FGR4", "ZK356", 2013),
     DemoAirframe("United States Air Force", "C130", "Lockheed C-130H Hercules", "92-1532", 1992),
     DemoAirframe("US Navy", "P3", "Lockheed P-3C Orion", "161764", 1987),

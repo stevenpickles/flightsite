@@ -191,6 +191,25 @@ describe("AircraftDetailPanel", () => {
     );
   });
 
+  it("renders Unknown when the server omits the manufacture_year key", () => {
+    renderPanel();
+    // An older server, or a replayed fixture, sends no key at all.
+    const aircraft: Partial<ReturnType<typeof makeAircraft>> = makeAircraft({
+      icao: "aaaaaa",
+    });
+    delete aircraft.manufacture_year;
+    seedSnapshot([aircraft as ReturnType<typeof makeAircraft>]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+
+    const section = screen.getByText("Manufacture").closest("section");
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getAllByText("Unknown")).toHaveLength(
+      2,
+    );
+  });
+
   it("shows the enriched route with its provenance", () => {
     renderPanel();
     seedSnapshot([

@@ -349,7 +349,7 @@ Aircraft object (the same shape used by the WebSocket):
   },
   "provenance": {
     "registration": "mictronics",
-    "manufacture_year": "faa",
+    "manufacture_year": "mictronics",
     "operator": "mictronics",
     "classification": "mictronics",
     "distance_nm": "derived",
