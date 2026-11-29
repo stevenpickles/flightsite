@@ -271,14 +271,14 @@ the host's USB devices; otherwise keep `devices:` and rely on the watchdog alone
 | | |
 |---|---|
 | Runs as | `root`, as `flightsite-sdr-watchdog.service`, on the host's system python (standard library only, nothing installed from PyPI) |
-| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers and `docker restart -t 20` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. It never starts a stopped container, never restarts feeders, never reboots the host and never touches USB devices. |
+| Power | The Docker CLI, i.e. the Docker socket — **root-equivalent on most hosts** (see §10's Docker socket notes). It issues only `docker inspect` on the decoder and feeder containers, `docker restart -t 20` on the decoder and — only when its own restart demonstrably left the decoder stopped, once (ADR-0018 decision 8) — `docker start` on the decoder, by argv (no shell), with names from its own config validated against `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`. It never starts a container anyone else stopped, never restarts feeders, never reboots the host and never touches USB devices. |
 | Reads | `/etc/flightsite/sdr-watchdog.env` (its own settings; holds no secrets), `/sys/bus/usb/devices/*` (vendor, product, serial, bus and device numbers), `/proc/sys/kernel/random/boot_id`, the readsb `stats.json` URL, and its own state file |
 | Never reads | The decoder stack's compose file or `.env` (feeder keys), or any feeder secret |
-| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there. Journal lines go to stdout. |
+| Writes | Only `/run/flightsite-sdr-watchdog/` (tmpfs): `state.json` (restart history, backoff, `boot_id`, the pending restart check) and `status.json` (last observation and action, world-readable, no secrets), plus the Docker CLI's config directory there; and `/var/lib/flightsite-sdr-watchdog/armed.json` (the stats URL it is armed for and when, world-readable, no secrets). Journal lines go to stdout. |
 | Network | One HTTP `GET` to the configured `SDRWD_STATS_URL` per tick (default `http://127.0.0.1:8080/data/stats.json`, on the host), with a timeout and environment proxies ignored. **No outbound traffic.** |
 
 The unit is hardened so that a bug can touch little besides the socket:
-`ProtectSystem=strict` (the whole filesystem read-only except its runtime directory),
+`ProtectSystem=strict` (the whole filesystem read-only except its runtime and state directories),
 `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `NoNewPrivileges`,
 `RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6`, `RestrictNamespaces`,
 `RestrictSUIDSGID`, and the kernel-tunables, kernel-modules, kernel-logs,
