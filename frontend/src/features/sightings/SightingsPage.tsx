@@ -37,6 +37,10 @@ import {
 import { RefreshStatus } from "@/features/history/components/RefreshStatus";
 import { TimezoneNote } from "@/features/history/components/TimezoneNote";
 import { LIST_REFRESH_MS } from "@/features/history/lib/refresh";
+import {
+  useResponseTimer,
+  useSlowResponseFlag,
+} from "@/features/history/lib/useSlowResponse";
 import { GroupSelector } from "@/features/sightings/components/GroupSelector";
 import { WindowSummary } from "@/features/sightings/components/WindowSummary";
 import { useSightingsTableState } from "@/features/sightings/hooks/useSightingsTableState";
@@ -148,8 +152,24 @@ export function SightingsPage() {
   const receiverQuery = useReceiverQuery();
   const { preset, group } = state;
   const offset = (state.page - 1) * PAGE_SIZE;
-  // Page 1 only, as on `/aircraft` (`features/history/lib/refresh.ts`).
-  const refetchInterval = state.page === 1 ? LIST_REFRESH_MS : false;
+  // What is on screen: a different key is a different request, and resumes
+  // auto-refresh until its own response has been timed.
+  const requestKey = JSON.stringify([
+    group,
+    preset,
+    state.sort,
+    state.order,
+    state.icao,
+    state.q,
+    state.open,
+    state.type,
+    state.page,
+  ]);
+  const slowResponse = useSlowResponseFlag(requestKey);
+  // Page 1 only, as on `/aircraft` (`features/history/lib/refresh.ts`), and
+  // not while the list's last response was slow (`useSlowResponse.ts`).
+  const refetchInterval =
+    state.page === 1 && !slowResponse.slow ? LIST_REFRESH_MS : false;
 
   const countsQuery = useAnalyticsCountsQuery(
     { preset },
@@ -203,6 +223,8 @@ export function SightingsPage() {
       : group === "aircraft"
         ? aircraftQuery
         : typesQuery;
+  useResponseTimer(activeQuery.isFetching, requestKey, slowResponse.record);
+  const autoRefreshPaused = state.page === 1 && slowResponse.slow;
 
   const units = receiverQuery.data?.units ?? "aviation";
   const timezone = receiverQuery.data?.timezone ?? "UTC";
@@ -269,6 +291,16 @@ export function SightingsPage() {
             }}
             intervalMs={refetchInterval === false ? null : refetchInterval}
           />
+          {autoRefreshPaused && (
+            <p
+              role="status"
+              data-testid="auto-refresh-paused"
+              className="mt-1 text-xs text-muted-foreground"
+            >
+              Auto-refresh paused: this sort is slow over this range. Refresh by
+              hand, or choose a shorter window.
+            </p>
+          )}
         </div>
         <PresetSelector
           preset={preset}

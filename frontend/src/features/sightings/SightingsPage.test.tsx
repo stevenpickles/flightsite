@@ -8,6 +8,7 @@ import { renderApp } from "@/test/test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function lastFetchedSightingsUrl(fetchMock: ReturnType<typeof vi.fn>): URL {
@@ -113,6 +114,62 @@ describe("SightingsPage", () => {
       "Still open · running for 16m 04s",
     );
     expect(duration.closest("td")).not.toHaveTextContent("Unknown");
+  });
+
+  it("pauses auto-refresh while the list answers slowly, and resumes on a fast sort (slice 110)", async () => {
+    const { fetchMock } = installSightingsApiMock({
+      list: {
+        items: [sightingRow()],
+        total: null,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    // Every `sort=tail` response "takes" three seconds: the clock jumps as
+    // it arrives.
+    let offsetMs = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await fetchMock(input, init);
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/sightings" &&
+          url.searchParams.get("sort") === "tail"
+        ) {
+          offsetMs += 3_000;
+        }
+        return response;
+      },
+    );
+    const user = userEvent.setup();
+    renderApp("/sightings");
+    await screen.findByText("N302DN");
+    expect(screen.queryByTestId("auto-refresh-paused")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tail / callsign" }));
+
+    const note = await screen.findByTestId("auto-refresh-paused");
+    expect(note).toHaveAttribute("role", "status");
+    expect(note).toHaveTextContent(/auto-refresh paused/i);
+    expect(screen.getByRole("button", { name: /refresh/i })).toHaveAttribute(
+      "title",
+      "Fetch the latest data now",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Duration" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("auto-refresh-paused"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /refresh/i })).toHaveAttribute(
+      "title",
+      "Refreshes automatically every 30s",
+    );
   });
 
   it("sorts by a clicked sortable column, descending first, and toggles on a second click", async () => {
