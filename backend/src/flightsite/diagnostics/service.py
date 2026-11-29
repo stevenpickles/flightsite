@@ -18,6 +18,7 @@ database still leaves the decoder, version and error sections intact.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
@@ -49,6 +50,8 @@ from flightsite.diagnostics.errors import (
 from flightsite.diagnostics.errors import (
     error_ring as default_error_ring,
 )
+from flightsite.diagnostics.sdr_watchdog import STATUS_UNREADABLE as WATCHDOG_UNREADABLE
+from flightsite.diagnostics.sdr_watchdog import empty_section as empty_watchdog_section
 from flightsite.maintenance.stats import gather_stats
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
@@ -653,6 +656,7 @@ def _feeders_section(app: FastAPI) -> tuple[dict[str, Any], str]:
     socket_path = getattr(feeder_settings, "docker_socket", None)
 
     counts = dict.fromkeys(_FEEDER_STATES, 0)
+    not_sending = 0
     socket_state = DOCKER_SOCKET_UNSET if socket_path is None else DOCKER_SOCKET_AVAILABLE
     configured = len(entries)
 
@@ -670,6 +674,8 @@ def _feeders_section(app: FastAPI) -> tuple[dict[str, Any], str]:
             state = _field(feeder, "state")
             state = str(getattr(state, "value", state))
             counts[state if state in counts else "unknown"] += 1
+            if _field(feeder, "not_sending") is not None:
+                not_sending += 1
         reported = _field(report, "docker_socket")
         reported = getattr(reported, "value", reported)
         if socket_path is not None and reported in _DOCKER_SOCKET_STATES:
@@ -682,9 +688,31 @@ def _feeders_section(app: FastAPI) -> tuple[dict[str, Any], str]:
     section = {
         "configured": configured,
         **counts,
+        "not_sending": not_sending,
         "docker_socket": socket_state,
     }
+    # ``not_sending`` (slice 107) moves nothing: the decoder outage behind it
+    # already rolls the status up through the decoder section.
     return section, STATUS_DEGRADED if counts["down"] > 0 else STATUS_OK
+
+
+async def _sdr_watchdog_section(app: FastAPI, now: datetime) -> dict[str, Any]:
+    """Slice 107: the optional host SDR watchdog's ``status.json`` (ADR-0018).
+
+    Read off the event loop (it is a file, if a tiny one). An app with no
+    source configured — a test harness — reads ``not_installed``, as does every
+    install without the opt-in mount. Never moves the overall ``status``: the
+    watchdog is an optional host tool, and the decoder outage it would act on
+    is already the decoder section's.
+    """
+    source = _state(app, "sdr_watchdog")
+    if not callable(source):
+        return empty_watchdog_section()
+    try:
+        section: dict[str, Any] = await asyncio.to_thread(source, now)
+    except Exception:  # pragma: no cover - defensive: diagnostics must render
+        return empty_watchdog_section(WATCHDOG_UNREADABLE)
+    return section
 
 
 def _self_alerts_section(app: FastAPI) -> dict[str, Any] | None:
@@ -800,6 +828,7 @@ async def collect_diagnostics(
     recovery, recovery_status = _recovery_section(app)
     metadata, metadata_status = await _metadata_section(app, moment)
     feeders, feeders_status = _feeders_section(app)
+    sdr_watchdog = await _sdr_watchdog_section(app, moment)
 
     database_status = _worst(
         quick_check_status,
@@ -832,6 +861,7 @@ async def collect_diagnostics(
         "enrichment": _enrichment_section(app, counter_values, moment),
         "websocket": _websocket_section(app, counter_values),
         "feeders": feeders,
+        "sdr_watchdog": sdr_watchdog,
         "self_alerts": _self_alerts_section(app),
         "webhook": _webhook_section(app),
         "counters": dict(counter_values),

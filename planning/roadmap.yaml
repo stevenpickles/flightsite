@@ -3164,6 +3164,40 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "107"
+    title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
+    phase: 9
+    branch: "107-feeders-not-sending-watchdog-health"
+    status: merged
+    depends_on: ["077", "101", "103"]
+    objective: "Stop the Feeders page calling piaware and OpenSky healthy while they forward nothing because the local decoder is down (issue #290), and surface the optional host SDR watchdog's status on the Health page (issue #291)."
+    scope:
+      - "backend feeders: a derived, additive `not_sending` overlay ({reason, since}) on feeders that forward the local decoder's data (piaware, fr24, ultrafeeder, opensky_logs) while their own state is up/degraded and the decoder is down (ingest decoder connection down or the readsb feeder down) or silent (readsb decoded no messages in the last minute); OpenSky also judged on data actually sent (cumulative bytes sent unchanged between two statistics blocks); no new committed state, no episodes, no activity events"
+      - "diagnostics: `feeders.not_sending` count; a new `sdr_watchdog` section from a schema-versioned, allowlisting, tolerant reader of /run/flightsite-sdr-watchdog/status.json (not_installed / ok / stale / unreadable / unsupported); never moves the overall status"
+      - "compose: an opt-in, commented read-only bind mount of /run/flightsite-sdr-watchdog (the directory, not the file); demo mode scripts both"
+      - "frontend: Feeders card and Receiver summary show `Not sending` (icon + word, not colour-only) with the reason; Health Feeders card counts it; new SDR watchdog Health card"
+      - "docs: ADR-0017 and ADR-0018 amendments, API.md §3.11/§3.12, INSTALL.md, SECURITY.md"
+    out_of_scope:
+      - "per-entry configuration of which feeders depend on the local decoder"
+      - "changing feeder history, availability or activity events for not-sending spans"
+      - "any change to the watchdog itself (slice 105)"
+    acceptance_criteria:
+      - "with the decoder down, piaware/OpenSky/fr24/ultrafeeder cards read `Not sending` with the reason, not `Up`, and recover with the decoder"
+      - "`GET /api/v1/feeders` and `GET /api/v1/diagnostics` changes are additive and documented"
+      - "compose starts in demo mode without the watchdog directory; an absent status file reads `not_installed`; nothing but allowlisted fields reaches the API"
+    required_tests: [not-sending overlay per reason, overlay limited to dependent kinds and up/degraded states, OpenSky bytes-sent judgement, watchdog reader (absent, valid, stale, unknown version, malformed, unknown fields, oversized), diagnostics sections, frontend Feeders card and Health cards]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/service.py
+      - backend/src/flightsite/diagnostics/sdr_watchdog.py
+      - frontend/src/features/health/components/SdrWatchdogHealthCard.tsx
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/API.md
+      - compose.yaml
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #290 and #291, follow-ups of slice 103's 18 h 41 m decoder outage on fermi. Coupled with slice 105 (watchdog changes, may add status.json fields): the reader tolerates unknown fields and reads only the version-1 fields that exist today. Added by Fable outside the phase plan."
+
   - id: "108"
     title: "Frontend and dev-tooling polish: StrictMode recentre, alerts URL state, shared error helpers, visual volumes, basemap e2e"
     phase: 9

@@ -242,3 +242,18 @@ async def test_no_socket_means_no_docker_client(
         await app.state.database.dispose()
 
     assert sockets == []
+
+
+def test_the_decoder_down_reading_needs_a_decoder_that_once_connected() -> None:
+    """Slice 107: a fresh ``AdapterHealth()`` reads ``down`` by default — no evidence."""
+    from flightsite.app import decoder_down_reading
+    from flightsite.ingest.health import AdapterHealth, HealthState
+
+    def reading(health: AdapterHealth | None) -> bool:
+        return decoder_down_reading(lambda: health)()
+
+    assert reading(None) is False
+    assert reading(AdapterHealth()) is False  # never polled / never answered
+    assert reading(AdapterHealth(state=HealthState.DOWN, total_successes=12)) is True
+    assert reading(AdapterHealth(state=HealthState.DEGRADED, total_successes=12)) is False
+    assert reading(AdapterHealth(state=HealthState.CONNECTED, total_successes=12)) is False

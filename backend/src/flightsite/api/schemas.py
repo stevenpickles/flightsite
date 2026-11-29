@@ -1677,7 +1677,69 @@ class DiagnosticsFeeders(_Model):
     degraded: int = 0
     down: int = 0
     unknown: int = 0
+    #: Slice 107 (issue #290): feeders that read ``up``/``degraded`` but are
+    #: judged to be forwarding nothing — a subset of ``up + degraded``, not a
+    #: fifth state. Does not move the overall ``status``.
+    not_sending: int = 0
     docker_socket: Literal["available", "unset", "unreachable"] = "unset"
+
+
+# ---------------------------------------- diagnostics: host SDR watchdog (107)
+
+
+#: How the optional host SDR watchdog's ``status.json`` read (slice 107).
+SdrWatchdogStatusLiteral = Literal[
+    "not_installed", "ok", "stale", "unreadable", "unsupported_version"
+]
+
+
+class DiagnosticsSdrWatchdogDongle(_Model):
+    """The RTL-SDR dongle as the watchdog last saw it. No device path is published."""
+
+    present: bool | None = None
+    reappearances: int | None = None
+
+
+class DiagnosticsSdrWatchdogDecoder(_Model):
+    """The decoder's liveness as the watchdog judges it (samples advancing)."""
+
+    live: bool | None = None
+    last_advance_age_s: float | None = None
+
+
+class DiagnosticsSdrWatchdogAction(_Model):
+    """The watchdog's most recent decoder restart (or dry-run of one)."""
+
+    at: IsoTimestamp | None = None
+    target: str | None = None
+    reason: str | None = None
+    attempt: int | None = None
+    dry_run: bool | None = None
+    ok: bool | None = None
+
+
+class DiagnosticsSdrWatchdog(_Model):
+    """Slice 107 (issue #291): the optional host SDR watchdog (ADR-0018).
+
+    Read from the watchdog's own ``status.json`` through an opt-in read-only
+    bind mount; ``not_installed`` whenever the file is absent, which is every
+    install that has not opted in. Allowlisted fields only. Never moves the
+    overall ``status``.
+    """
+
+    status: SdrWatchdogStatusLiteral = "not_installed"
+    schema_version: int | None = None
+    updated_at: IsoTimestamp | None = None
+    age_s: float | None = None
+    dry_run: bool | None = None
+    #: Slice 105's optional flag: ``false`` until the watchdog has seen the
+    #: decoder live once (it will not restart before that); ``null`` when the
+    #: watchdog does not publish it.
+    armed: bool | None = None
+    budget_left: int | None = None
+    dongle: DiagnosticsSdrWatchdogDongle | None = None
+    decoder: DiagnosticsSdrWatchdogDecoder | None = None
+    last_action: DiagnosticsSdrWatchdogAction | None = None
 
 
 # --------------------------------------------- diagnostics: self-alerts (088)
@@ -1795,6 +1857,7 @@ class DiagnosticsResponse(_Model):
     enrichment: DiagnosticsEnrichment = Field(default_factory=DiagnosticsEnrichment)
     websocket: DiagnosticsWebSocket = Field(default_factory=DiagnosticsWebSocket)
     feeders: DiagnosticsFeeders = Field(default_factory=DiagnosticsFeeders)
+    sdr_watchdog: DiagnosticsSdrWatchdog = Field(default_factory=DiagnosticsSdrWatchdog)
     #: ``null`` only from an app built without the monitor (a test harness).
     self_alerts: DiagnosticsSelfAlerts | None = None
     #: ``null`` only from an app built without the webhook service.
@@ -1869,6 +1932,21 @@ class FeederAdsbOut(_Model):
     since: IsoTimestamp | None = None
 
 
+#: Why a feeder is judged to be forwarding nothing (slice 107, issue #290).
+FeederNotSendingReasonLiteral = Literal["decoder_down", "decoder_silent", "no_data_sent"]
+
+
+class FeederNotSendingView(_Model):
+    """A feeder whose own state is fine but which is forwarding nothing.
+
+    An overlay on ``up``/``degraded``, never on ``down``/``unknown``; ``since``
+    is when this run of not sending began.
+    """
+
+    reason: FeederNotSendingReasonLiteral
+    since: IsoTimestamp | None = None
+
+
 class FeederView(_Model):
     """One configured feeder — one card on the Feeders page.
 
@@ -1893,6 +1971,8 @@ class FeederView(_Model):
     detail: dict[str, str | int | float | bool | None] = Field(default_factory=dict)
     web_url: str | None = None
     stats_link: bool = False
+    #: Slice 107: ``null`` unless the feeder is judged to be forwarding nothing.
+    not_sending: FeederNotSendingView | None = None
 
 
 class FeederLocalPage(_Model):
