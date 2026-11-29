@@ -39,6 +39,7 @@ import {
 import type {
   FeederEntryDraft,
   LocalPageDraft,
+  UsesLocalDecoderChoice,
 } from "@/features/settings/types";
 import { usePutConfigMutation } from "@/lib/api/config";
 import type { FeederKind, FlightSiteConfig } from "@/lib/api/config";
@@ -493,6 +494,35 @@ export function FeedersSection({ config, secretsSet }: FeedersSectionProps) {
                                 </div>
                               </div>
                             </>
+                          )}
+                          {fields.decoderChoice && (
+                            <label className="flex flex-col gap-0.5 text-xs text-muted-foreground">
+                              <span>Fed by the local decoder</span>
+                              <select
+                                aria-label={`Feeder ${index + 1} fed by the local decoder`}
+                                aria-describedby={`feeders-entry-${index}-decoder-help`}
+                                value={entry.usesLocalDecoder}
+                                onChange={(event) => {
+                                  updateEntry(index, {
+                                    usesLocalDecoder: event.target
+                                      .value as UsesLocalDecoderChoice,
+                                  });
+                                }}
+                                className={INPUT_CLASS}
+                              >
+                                <option value="default">
+                                  Default (by kind)
+                                </option>
+                                <option value="yes">Yes</option>
+                                <option value="no">No</option>
+                              </select>
+                              <span id={`feeders-entry-${index}-decoder-help`}>
+                                {FEEDER_KIND_LABELS[entry.kind]} is fed by the
+                                local decoder by default. Choose No if this
+                                feeder has its own receiver input, so a decoder
+                                outage is not reported as it not sending.
+                              </span>
+                            </label>
                           )}
                           {!fields.url &&
                             !fields.container &&

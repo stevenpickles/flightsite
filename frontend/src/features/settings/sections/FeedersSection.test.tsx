@@ -336,6 +336,94 @@ describe("FeedersSection", () => {
     ]);
   });
 
+  describe("uses_local_decoder", () => {
+    const PIAWARE_ENTRY = {
+      name: "flightaware",
+      label: "FlightAware",
+      kind: "piaware" as const,
+      url: "http://host.docker.internal:8081/status.json",
+    };
+
+    async function savedEntries(
+      fetchMock: ReturnType<typeof installConfigApiMock>["fetchMock"],
+    ) {
+      const putCalls = fetchMock.mock.calls.filter(
+        ([, init]) => (init as RequestInit | undefined)?.method === "PUT",
+      );
+      const [, putInit] = putCalls[0] as [string, RequestInit];
+      const body = JSON.parse(String(putInit.body)) as {
+        feeders: { entries: Record<string, unknown>[] };
+      };
+      return body.feeders.entries;
+    }
+
+    it("renders a labelled tri-state control defaulting to by-kind, with help text", () => {
+      installConfigApiMock();
+      renderSection(configWithFeeders({ entries: [PIAWARE_ENTRY] }));
+
+      const select = screen.getByLabelText(
+        /feeder 1 fed by the local decoder/i,
+      );
+      expect(select).toHaveValue("default");
+      expect(
+        within(select)
+          .getAllByRole("option")
+          .map((o) => o.textContent),
+      ).toEqual(["Default (by kind)", "Yes", "No"]);
+      expect(select).toHaveAccessibleDescription(
+        /fed by the local decoder by default/i,
+      );
+    });
+
+    it("is not offered for a kind with no data flow from the decoder", () => {
+      installConfigApiMock();
+      renderSection(configWithFeeders({ entries: [RECEIVER_ENTRY] }));
+      expect(
+        screen.queryByLabelText(/feeder 1 fed by the local decoder/i),
+      ).not.toBeInTheDocument();
+    });
+
+    it("saves an untouched row without writing the key", async () => {
+      const { fetchMock } = installConfigApiMock({
+        config: configWithFeeders({ entries: [PIAWARE_ENTRY] }),
+      });
+      const user = userEvent.setup();
+      renderSection(configWithFeeders({ entries: [PIAWARE_ENTRY] }));
+
+      await user.type(screen.getByLabelText(/feeder 1 label/i), "!");
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(await screen.findByText(/^saved$/i)).toBeInTheDocument();
+
+      const [entry] = await savedEntries(fetchMock);
+      expect(entry).not.toHaveProperty("uses_local_decoder");
+    });
+
+    it("round-trips: loads false as No, then saves a changed choice as true", async () => {
+      const { fetchMock } = installConfigApiMock({
+        config: configWithFeeders({
+          entries: [{ ...PIAWARE_ENTRY, uses_local_decoder: false }],
+        }),
+      });
+      const user = userEvent.setup();
+      renderSection(
+        configWithFeeders({
+          entries: [{ ...PIAWARE_ENTRY, uses_local_decoder: false }],
+        }),
+      );
+
+      const select = screen.getByLabelText(
+        /feeder 1 fed by the local decoder/i,
+      );
+      expect(select).toHaveValue("no");
+
+      await user.selectOptions(select, "yes");
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(await screen.findByText(/^saved$/i)).toBeInTheDocument();
+      const [entry] = await savedEntries(fetchMock);
+      expect(entry).toMatchObject({ uses_local_decoder: true });
+    });
+  });
+
   it("removes a local page and saves the shorter list", async () => {
     const { getCurrentConfig } = installConfigApiMock({
       config: configWithFeeders({

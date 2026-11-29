@@ -53,6 +53,12 @@ function feederEntryToDraft(
         ? String(entry.beast_port)
         : "",
     webUrl: entry.web_url ?? "",
+    usesLocalDecoder:
+      entry.uses_local_decoder === true
+        ? "yes"
+        : entry.uses_local_decoder === false
+          ? "no"
+          : "default",
     statsUrlInput: "",
     statsUrlTouched: false,
     statsUrlStored: secretsSet[`feeders.stats_urls.${entry.name}`] ?? false,
@@ -421,6 +427,12 @@ function feederEntryDraftToConfig(entry: FeederEntryDraft): FeederEntryConfig {
     beast_port:
       fields.hostPorts && beastPort !== null ? Math.trunc(beastPort) : null,
     web_url: entry.webUrl.trim().length > 0 ? entry.webUrl.trim() : null,
+    // "Default" leaves the key out rather than writing `null`: an entry that
+    // never had it must save without it, and a kind with no data flow from the
+    // decoder never sends it (the backend rejects `true` there).
+    ...(fields.decoderChoice && entry.usesLocalDecoder !== "default"
+      ? { uses_local_decoder: entry.usesLocalDecoder === "yes" }
+      : {}),
   };
 }
 

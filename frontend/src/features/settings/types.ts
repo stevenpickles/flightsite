@@ -20,6 +20,8 @@ import type {
  * entry's `name` at load/save time) because the section holds a table of
  * these, not one secret.
  */
+export type UsesLocalDecoderChoice = "default" | "yes" | "no";
+
 export interface FeederEntryDraft {
   name: string;
   label: string;
@@ -30,6 +32,8 @@ export interface FeederEntryDraft {
   mlatPort: string;
   beastPort: string;
   webUrl: string;
+  /** Tri-state `uses_local_decoder`: `default` is the key absent (by kind). */
+  usesLocalDecoder: UsesLocalDecoderChoice;
   statsUrlInput: string;
   statsUrlTouched: boolean;
   statsUrlStored: boolean;
