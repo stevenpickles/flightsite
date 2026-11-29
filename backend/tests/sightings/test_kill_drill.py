@@ -43,6 +43,7 @@ from typing import cast
 
 import pytest
 from sqlalchemy import select
+from sqlalchemy.exc import OperationalError
 
 from flightsite.db import Database, Sighting, SightingTrackCheckpoint, database_path
 from flightsite.db.clock import utc_now_ms
@@ -82,6 +83,14 @@ HANG_CEILING_S = 600.0
 #: time it is used the child has either called ``os._exit`` or been killed, and
 #: all that remains is the operating system reaping it.
 EXIT_TIMEOUT_S = 120.0
+
+#: Longest the first open after a kill waits for Windows to release what the
+#: terminated child held (see :func:`quick_check_after_kill`). A bound on the
+#: operating system's teardown, not on any work of ours.
+KILL_SETTLE_S = 30.0
+
+#: Pause between attempts at that first open.
+KILL_SETTLE_POLL_S = 0.25
 
 #: Checkpoint rows that must exist before the kill, so that recovery has a path
 #: to repair rather than a set of empty sightings.
@@ -129,8 +138,13 @@ def _pulse() -> None:
         count += 1
         try:
             _BEAT.write_text(str(count))
-        except OSError:  # the data directory went away with the fixture
-            return
+        except OSError:
+            # The data directory went away with the fixture: stop. Anything
+            # else is transient -- on Windows a scanner or the parent's own
+            # read can hold the file for a moment -- and must not silence the
+            # pulse for good, or a slow start reads as a wedge (issue #255).
+            if not _BEAT.parent.exists():
+                return
         _time.sleep({interval})
 
 
@@ -247,14 +261,18 @@ def spawn(script: str, data_dir: Path, *arguments: str) -> subprocess.Popen[byte
     """
     environment = dict(os.environ)
     environment.update(FLIGHTSITE_DATA_DIR=str(data_dir), FLIGHTSITE_DEMO="1")
-    log = (data_dir / "drill.log").open("wb")
-    return subprocess.Popen(
-        [sys.executable, "-c", with_heartbeat(script), *arguments],
-        env=environment,
-        stdout=log,
-        stderr=subprocess.STDOUT,
-        stdin=subprocess.DEVNULL,
-    )
+    # The child gets its own duplicate of the handle, so the parent's copy is
+    # closed straight away rather than left for the garbage collector: on
+    # Windows an open handle keeps the file -- and the temporary directory --
+    # pinned for as long as it lives (issue #255).
+    with (data_dir / "drill.log").open("wb") as log:
+        return subprocess.Popen(
+            [sys.executable, "-c", with_heartbeat(script), *arguments],
+            env=environment,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            stdin=subprocess.DEVNULL,
+        )
 
 
 async def wait_while_progressing(
@@ -389,6 +407,35 @@ def long_after_the_gap() -> int:
     rather than the gap rule.
     """
     return utc_now_ms() + int((CLOSE_S + 60.0) * 1_000)
+
+
+async def quick_check_after_kill(database: Database) -> list[str]:
+    """``PRAGMA quick_check`` on the first open after a kill, once Windows lets go.
+
+    ``process.wait()`` returning means the child is dead, not that the
+    operating system has finished tearing it down. On Windows the byte-range
+    locks and the mapped ``-shm`` view a terminated process held are released
+    asynchronously — ``LockFileEx``'s documentation: "the time it takes for the
+    operating system to unlock these locks depends upon available system
+    resources" — and a first connection that tries to rebuild the shared
+    memory index before that has happened fails with ``disk I/O error``. On an
+    idle machine the window is too short to hit; in a loaded full-suite run it
+    is not (issue #255). The next boot of the real product never races its own
+    predecessor's teardown, so the drill waits it out rather than reporting it,
+    on Windows only and with a bound: a database that is genuinely damaged
+    still fails, just :data:`KILL_SETTLE_S` later. Nothing is written before the
+    open succeeds, so a failed attempt leaves the wreckage exactly as it was.
+    """
+    deadline = time.monotonic() + KILL_SETTLE_S
+    while True:
+        try:
+            return list(await database.quick_check())
+        except OperationalError as error:
+            transient = "disk I/O error" in str(error) or "database is locked" in str(error)
+            if sys.platform != "win32" or not transient or time.monotonic() > deadline:
+                raise
+        await database.dispose()
+        await asyncio.sleep(KILL_SETTLE_POLL_S)
 
 
 async def recover(path: Path) -> tuple[PersistenceWorker, Database]:
@@ -527,7 +574,7 @@ async def test_a_killed_app_recovers_on_the_next_start(isolated_data_dir: Path) 
     assert checkpointed >= REQUIRED_CHECKPOINTS
     survivor = Database(path)
     try:
-        assert list(await survivor.quick_check()) == [QUICK_CHECK_OK]
+        assert await quick_check_after_kill(survivor) == [QUICK_CHECK_OK]
         left_open = await open_sightings(survivor)
         # Demo mode fills the sky, so a kill lands across many sightings at
         # once — the shape a power cut has in the field, not a single row.
@@ -560,6 +607,7 @@ async def test_a_killed_app_recovers_on_the_next_start(isolated_data_dir: Path) 
         await database.dispose()
 
 
+@pytest.mark.drill
 async def test_a_never_checkpointed_wal_is_replayed_and_then_recovered(
     isolated_data_dir: Path,
 ) -> None:
