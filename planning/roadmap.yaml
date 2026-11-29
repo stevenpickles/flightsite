@@ -3164,6 +3164,39 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "105"
+    title: "SDR watchdog hardening: arming gate, incomplete restarts, budget reserve, stats cadence, inspect cost"
+    phase: 9
+    branch: "105-sdr-watchdog-hardening"
+    status: in_progress
+    depends_on: ["103"]
+    objective: "Close the slice-103 adversarial-review follow-ups on the host SDR watchdog so a misconfiguration or an edge case cannot make it restart a healthy decoder, leave the decoder stopped, or starve a dead decoder of its restart budget."
+    scope:
+      - "#296: verify on Docker 29 whether a killed `docker restart` client leaves the decoder stopped (evidence in the design note); detect an incomplete watchdog restart and, as defence-in-depth, issue one guarded `docker start` only for the container the watchdog itself just restarted (persisted in state.json)"
+      - "#294: arming gate — no restart until a stats.json advance has been seen for the configured stats URL on this host; persisted outside /run (systemd StateDirectory) so a reboot mid-outage still acts; unit, install.sh and uninstall.sh updated"
+      - "#298: reserve one slot of the hourly budget for `not_live` restarts"
+      - "#299: ambiguous -> single with no earlier unambiguous sighting is a first sighting, not a reappearance"
+      - "#297: measure the stats.json document cadence; warn above liveness_window/2, refuse `not_live` restarts above the window"
+      - "#295: one `docker inspect` call for the decoder and all feeders per tick (partial output handled); measured before/after"
+    out_of_scope:
+      - "USB port-cycle escalation — issue #292 (needs hardware evidence first)"
+      - "any change to FlightSite containers, backend or frontend"
+    acceptance_criteria:
+      - "a wrong SDRWD_STATS_URL never restarts a healthy decoder; a host that was armed once still restarts a decoder that is dead from boot"
+      - "a watchdog restart that leaves the decoder stopped is logged and followed by at most one `docker start` of that container; an operator stop is never undone"
+      - "the issue #298 probe scenario: the dead-decoder restart is not blocked by reappearance restarts using up the budget"
+      - "ambiguous -> single at start logs dongle_present, not dongle_reappeared, and no reappearance restart"
+      - "a stats cadence slower than half the liveness window is warned about; slower than the window blocks not_live restarts"
+      - "one docker inspect process per tick; host-tools green on 3.11 and 3.13; shellcheck clean"
+    required_tests: [arming gate persisted and keyed by stats URL, incomplete restart detection and guarded start, budget reserve probe scenario, ambiguous-then-single first sighting, stats cadence warn and refuse, combined inspect with partial output]
+    expected_artifacts:
+      - deploy/sdr-watchdog/
+      - docs/adr/0018-host-sdr-watchdog.md
+      - docs/design/105-sdr-watchdog-hardening.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
