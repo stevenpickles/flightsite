@@ -170,6 +170,9 @@ export function SightingsPage() {
   // not while the list's last response was slow (`useSlowResponse.ts`).
   const refetchInterval =
     state.page === 1 && !slowResponse.slow ? LIST_REFRESH_MS : false;
+  // Nor on refocusing the tab, on any page: that would re-run the same slow
+  // request. Spread only while paused, so each hook keeps its own default.
+  const whilePaused = slowResponse.slow ? { refetchOnWindowFocus: false } : {};
 
   const countsQuery = useAnalyticsCountsQuery(
     { preset },
@@ -191,7 +194,7 @@ export function SightingsPage() {
       preset,
       open: state.open ? true : undefined,
     },
-    { refetchInterval, enabled: group === "sightings" },
+    { refetchInterval, ...whilePaused, enabled: group === "sightings" },
   );
   const aircraftQuery = useAnalyticsSeenAircraftQuery(
     {
@@ -205,7 +208,7 @@ export function SightingsPage() {
           : "sightings",
       order: state.order,
     },
-    { refetchInterval, enabled: group === "aircraft" },
+    { refetchInterval, ...whilePaused, enabled: group === "aircraft" },
   );
   const typesQuery = useAnalyticsSeenTypesQuery(
     {
@@ -215,7 +218,7 @@ export function SightingsPage() {
       sort: group === "types" ? (state.sort as SeenTypeSortKey) : "sightings",
       order: state.order,
     },
-    { refetchInterval, enabled: group === "types" },
+    { refetchInterval, ...whilePaused, enabled: group === "types" },
   );
   const activeQuery =
     group === "sightings"

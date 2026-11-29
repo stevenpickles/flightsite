@@ -284,6 +284,9 @@ export interface RefreshOptions {
   /** `false` holds the request back — the Sightings page only asks for the
    * grouping that is on screen (slice 098). */
   enabled?: boolean;
+  /** `false` stops a tab refocus from re-running the request — the Sightings
+   * page's slow-response pause (slice 110). Defaults to `true`. */
+  refetchOnWindowFocus?: boolean;
 }
 
 /** One page of the Sightings table. `placeholderData: keepPreviousData`
@@ -299,7 +302,7 @@ export function useSightingListQuery(
     enabled: options.enabled ?? true,
     refetchInterval: options.refetchInterval ?? false,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: options.refetchOnWindowFocus ?? true,
   });
 }
 
