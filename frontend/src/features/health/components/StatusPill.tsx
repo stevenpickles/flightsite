@@ -26,7 +26,7 @@ const TONE_PRESENTATION: Record<
   ok: { icon: CheckCircle2, className: "text-success-on-surface" },
   warn: {
     icon: AlertTriangle,
-    className: "text-amber-600 dark:text-amber-500",
+    className: "text-warning",
   },
   bad: { icon: XCircle, className: "text-destructive" },
   unknown: { icon: HelpCircle, className: "text-muted-foreground" },

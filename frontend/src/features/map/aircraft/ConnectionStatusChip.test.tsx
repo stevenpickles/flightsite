@@ -217,6 +217,21 @@ describe("ConnectionStatusChip escalation (R1-03, R1-04)", () => {
     expect(chip).toHaveAttribute("data-escalated", "true");
   });
 
+  it("tints escalated text with the contrast-checked warning token", () => {
+    // Raw `text-amber-600` is 3.14:1 on the light card, under WCAG AA for
+    // 11px text (issue #324); `--warning` is tuned per theme.
+    render(<ConnectionStatusChip />);
+    act(() => {
+      useLiveAircraftStore
+        .getState()
+        .setConnection("connecting", ESCALATE_AFTER_ATTEMPTS);
+    });
+
+    const chip = screen.getByRole("status");
+    expect(chip.className).toContain("text-warning");
+    expect(chip.className).not.toMatch(/text-amber/);
+  });
+
   it("does not escalate on an ordinary blip below the threshold", () => {
     render(<ConnectionStatusChip />);
     act(() => {
