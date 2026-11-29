@@ -184,17 +184,20 @@ async def _assert_plans(database: Database, *, exact_full_pass: bool = True) -> 
 
     # A search inside a window stays bounded: by the window's range, or by
     # the search's own index reads — never a walk of all history.
-    for window, signature in WINDOWS:
-        for q in ("dal", "zz9"):
+    # With `q`, `_filters` closes a one-sided window (slice 112), so every
+    # shape reads a two-sided `started_ms` range — never the multi-index `OR`
+    # over the callsign indexes (every match in all history) nor the
+    # unbounded `UNION ALL` candidate list.
+    for window, _signature in WINDOWS:
+        for q in ("dal", "a", "zz9"):
             rendered = await plan(database, _sql(q=q, **window))
             inner, outer = _split(rendered)
             _assert_display_join(outer, rendered)
-            bounded = f"ix_sightings_started ({signature})" in inner or (
-                "ix_sightings_callsign " in inner and "ix_sightings_callsign_first" in inner
-            )
-            assert bounded, f"q={q!r} over {window} is not bounded: {rendered}"
-            assert not scans_without_an_index(inner, "sightings"), rendered
-            assert "scan sightings using index ix_sightings_started" not in inner, rendered
+            label = f"q={q!r} over {window}: {rendered}"
+            assert "ix_sightings_started (started_ms>? and started_ms<?)" in inner, label
+            assert "multi-index or" not in inner, label
+            assert "compound query" not in inner, label
+            assert not scans_without_an_index(inner, "sightings"), label
             # The plan dev's single joined SELECT chose for a one-sided window
             # under statistics: every airframe, then its sightings.
             assert not scans_without_an_index(rendered, "aircraft"), rendered

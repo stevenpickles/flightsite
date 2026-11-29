@@ -88,21 +88,25 @@ live on *sightings*, not on ``aircraft`` — adds an index seek
 into ``sightings`` per row on top: measured at about a second per query over
 120,640 airframes and 1.64M sightings (slice 050's three-year Scenario A row
 counts), paid twice because ``total`` counts the same filter. Instead
-:func:`_search_condition` builds ``aircraft.id IN (…)`` from three branches
-that each start from an index range, so the work is bounded by how many rows
-*match* rather than by how much history exists:
+:func:`_search_condition` builds ``aircraft.id IN (…)`` from one branch per column,
+each starting from an index range, so the work is bounded by how many rows
+*match* rather than by how much history exists. Each searched column is its own
+``UNION ALL`` branch:
 
 * the ICAO address, from ``aircraft``'s own unique index;
-* registration, type and operator, from the resolved-metadata indexes
-  (rev 0018 adds the two ``NOCASE`` ones; type reads ``ix_amr_type``);
-* the callsign, from ``ix_sightings_callsign`` and
+* registration, type and operator, one branch each, from the
+  resolved-metadata indexes (rev 0018 adds the two ``NOCASE`` ones; type reads
+  ``ix_amr_type``);
+* the callsign, one branch each from ``ix_sightings_callsign`` and
   ``ix_sightings_callsign_first`` (rev 0018): every airframe with *any*
   sighting whose first or last callsign starts with the query. An airliner
   flies a different flight number most days, so the callsign someone
   remembers from last week is rarely the one it flies today; "ever flown"
-  finds it, "most recent" would not. SQLite answers the two callsigns as a
-  multi-index ``OR`` over those ranges, so the work is the matching
-  sightings, not the table. Over the three-year row counts this measured
+  finds it, "most recent" would not. Splitting a table's ``OR`` into
+  one branch per column is deliberate: SQLite 3.54 stopped planning the
+  multi-index ``OR`` for prefix-range ``AND LIKE`` terms and scanned the
+  table, where a branch with one range reads its index on every version. The
+  work is the matching sightings, not the table. Over the three-year row counts this measured
   under 10 ms for a typical prefix, ~80 ms for an airline prefix matching
   ~4,000 airframes, and ~430 ms page-plus-count for a single letter.
 
@@ -126,7 +130,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, or_, select, union_all
+from sqlalchemy import ColumnElement, Select, UnaryExpression, func, select, union_all
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
 
@@ -280,28 +284,31 @@ def _search_condition(term: str) -> ColumnElement[bool]:
     flown = aliased(Sighting)
 
     icao_branch = select(by_icao.id).where(prefix_match(by_icao.icao24, term, fold="lower"))
-    metadata_branch = (
-        select(by_metadata.id)
-        .select_from(metadata)
-        .join(by_metadata, by_metadata.icao24 == metadata.icao24)
-        .where(
-            or_(
-                prefix_match(metadata.registration, term, fold="nocase"),
-                prefix_match(metadata.type_code, term, fold="upper"),
-                prefix_match(metadata.operator_name, term, fold="nocase"),
-            )
+
+    # One branch per matched column rather than one `OR` per table: SQLite
+    # 3.54 stopped planning the multi-index `OR` for a prefix-range `AND LIKE`
+    # term, and fell back to scanning the whole table. A branch with a single
+    # range reads its index on every SQLite version.
+    def metadata_branch(predicate: ColumnElement[bool]) -> Select[tuple[int]]:
+        return (
+            select(by_metadata.id)
+            .select_from(metadata)
+            .join(by_metadata, by_metadata.icao24 == metadata.icao24)
+            .where(predicate)
         )
+
+    # Any callsign ever flown: first or last of any sighting, each answered
+    # from `ix_sightings_callsign` / `ix_sightings_callsign_first` — bounded
+    # by the matching sightings.
+    branches = (
+        icao_branch,
+        metadata_branch(prefix_match(metadata.registration, term, fold="nocase")),
+        metadata_branch(prefix_match(metadata.type_code, term, fold="upper")),
+        metadata_branch(prefix_match(metadata.operator_name, term, fold="nocase")),
+        select(flown.aircraft_id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
+        select(flown.aircraft_id).where(prefix_match(flown.callsign_first, term, fold="nocase")),
     )
-    # Any callsign ever flown: first or last of any sighting, answered as a
-    # multi-index `OR` over `ix_sightings_callsign` and
-    # `ix_sightings_callsign_first` — bounded by the matching sightings.
-    callsign_branch = select(flown.aircraft_id).where(
-        or_(
-            prefix_match(flown.callsign_last, term, fold="nocase"),
-            prefix_match(flown.callsign_first, term, fold="nocase"),
-        )
-    )
-    return Aircraft.id.in_(union_all(icao_branch, metadata_branch, callsign_branch))
+    return Aircraft.id.in_(union_all(*branches))
 
 
 def _filters(

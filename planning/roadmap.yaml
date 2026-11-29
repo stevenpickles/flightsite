@@ -3199,6 +3199,34 @@ slices:
     risk_level: medium
     notes: "Issues #294, #295, #296, #297, #298, #299 (slice-103 adversarial-review follow-ups). #292 stays open (hardware evidence first)."
 
+  - id: "106"
+    title: "Backend CI: parallel pytest (xdist) with a serial perf/drill job; timing and kill-drill flakes"
+    phase: 9
+    branch: "106-backend-ci-parallel"
+    status: merged
+    depends_on: []
+    objective: "Cut the backend CI job from ~16 min to <= 6 min (issue #305) by running the suite under pytest-xdist with the wall-clock (`perf`) and subprocess (`drill`) tests in their own serial job and one combined 80 % coverage gate, and remove the two recurring backend flakes: the banded coverage flush budget (#260) and the Windows kill drill (#255)."
+    scope:
+      - "backend: pytest-xdist dev dependency (uv lock: only it and execnet move); backend.yml becomes three jobs: `-n auto --dist loadfile -m 'not load and not perf and not drill'`, lint/types plus a serial `-m '(perf or drill) and not load'` on a second runner at the same time, and the required `backend` job combining both jobs' coverage data and gating it at 80 %; `--durations=30` on both test jobs"
+      - "tests: every wall-clock-budget test carries the `perf` marker (harness hard gates, storage query budgets, banded flush, webhook seam) and the WAL drill `drill`; isolation audit for xdist (temp paths, ports, process-global state, env); the maintenance contention test no longer GIL-starves the cycle it measures (2,334 s in the first serial run)"
+      - "#260: banded flush asserts db_write_cycle_ms against its CI-headroom bound, as every other in-suite timing gate does; row-count assertions unchanged"
+      - "#255: kill drill hardened against Windows process-rundown races (heartbeat survives transient OSError, parent log handle closed, settle wait before the survivor opens the database)"
+      - "docs/DEVELOPMENT.md: the split local commands, capped at -n 4"
+    out_of_scope:
+      - "frontend CI; unrelated test rewrites; the perf.yml sustained runs (already `-m load --no-cov`)"
+    acceptance_criteria:
+      - "backend job <= 6 min on a normal runner, the 80 % coverage gate applied to the whole suite"
+      - "perf and drill tests run only in the serial step; the default `uv run pytest` still runs everything"
+    required_tests: [existing backend suite under xdist, kill drill, banded flush]
+    expected_artifacts:
+      - .github/workflows/backend.yml
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - docs/DEVELOPMENT.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issues #305, #260, #255. Measured on PR #308: backend 15m14s (dev run 46176576979) -> 5m34s (run 46238103772)."
+
   - id: "107"
     title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
     phase: 9
@@ -3342,6 +3370,31 @@ slices:
     preferred_agent: opus
     risk_level: medium
     notes: "Issue #293. Owner decision 2026-11-28 (given to Fable in chat): admit a minimal generic webhook channel."
+
+  - id: "112"
+    title: "Dependency refresh: consolidate the open Dependabot PRs"
+    phase: 9
+    branch: "112-deps-refresh"
+    status: merged
+    depends_on: []
+    objective: "Land the backlog of Dependabot PRs (#285, #191, #190, #266, #303, #238, #304, plus the vitest group #236 applied by hand) in one slice and one CI cycle, align the hard-pinned uv version with the docker image, and stop Dependabot reopening PRs that cannot land (TypeScript 7, node 25)."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #285, #191, #190, #266, #303, #238, #304 so GitHub recognises them as merged"
+      - "vitest and @vitest/coverage-v8 to 5.1.2 by hand (#236 conflicted with #304)"
+      - "uv 0.12.8 -> 0.13.10 in the backend, host-tools, perf and security workflows, matching the backend Dockerfile image"
+      - ".github/dependabot.yml: ignore typescript semver-major (issue #309), explicit node ranges instead of the 25.x wildcard, and create the labels the config references"
+    out_of_scope:
+      - "TypeScript 7 (#192) and node 25 (#195)"
+    acceptance_criteria:
+      - "lockfiles pass `uv lock --check` / `npm ci` under the pinned versions; all CI workflows green"
+    required_tests: [existing backend suite, existing frontend suite]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - backend/uv.lock
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: medium
+    notes: "Fable-reviewed consolidation. Largest jumps: fastapi 0.141 -> 0.165, maplibre-gl 6.6 -> 6.19. fastapi >=0.142 adds a hard runtime dependency on opentelemetry-api (1.45.2, now in the Pi image) with native ASGI instrumentation; no SDK is installed so spans are no-ops, exporter auto-config is opt-in (FASTAPI_OTEL_AUTO_CONFIGURE) and we set no OTEL_* variables, so there is no egress. The 0.151 JSON-null-vs-omitted body change and the 0.148 unvalidated-defaults change were checked: the only nullable Body is POST /decoder/test, where null and omitted are equivalent, and there are no custom Query validators. uv 0.13 pulls python-build-standalone 3.12.16 (SQLite 3.54.1), which no longer plans a multi-index OR for prefix-range AND LIKE terms: the aircraft q search is now one UNION ALL branch per column, and the sightings q search uses a UNION ALL candidate list only when unbounded (a window, icao or open keeps the OR form, which stays 1-4 ms); production uses Debian SQLite 3.40.1 and was not affected. Follow-ups: #326 (one-sided window with no q scans aircraft once stats exist), #323 (aircraft q + type/classification without sqlite_stat1), #314 (maplibre-gl-shared.mjs placeholder, before maplibre 7), #315 (Dependabot npm entry for /e2e), #309 (TypeScript 7)."
 
   - id: "113"
     title: "Not-sending pill contrast and deterministic e2e"
