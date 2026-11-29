@@ -3281,6 +3281,26 @@ slices:
     risk_level: low
     notes: "Resolves #209."
 
+  - id: "113"
+    title: "Not-sending pill contrast and deterministic e2e"
+    phase: 9
+    branch: "113-not-sending-contrast"
+    status: in_progress
+    depends_on: ["107"]
+    objective: "Fix the axe color-contrast failure on the warn-tone StatusPill (shown for Not sending during the demo's hourly :30-:37 decoder outage) and make the e2e accessibility check exercise that state deterministically."
+    scope:
+      - "frontend: StatusPill warn tone uses the --warning design token (AA in both themes)"
+      - "e2e: accessibility spec scans Receiver, Feeders and Health with a mocked not-sending /api/v1/feeders response in both themes"
+    out_of_scope:
+      - "any change to the demo outage schedule"
+    acceptance_criteria:
+      - "the accessibility spec passes at any wall-clock minute, and covers the not-sending state on purpose"
+    required_tests: [StatusPill tone class, e2e accessibility with mocked not-sending feeders]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
