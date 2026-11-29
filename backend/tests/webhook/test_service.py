@@ -449,6 +449,7 @@ def _restore_message() -> Any:
     )
 
 
+@pytest.mark.perf
 async def test_the_seam_never_blocks_on_a_slow_receiver(
     receiver: Receiver, started: list[Harness]
 ) -> None:
