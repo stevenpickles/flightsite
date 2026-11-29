@@ -124,11 +124,76 @@ def _assert_sightings_search_is_indexed(rendered: str) -> None:
     )
 
 
+#: The windows the Sightings page can send: its presets resolve to both bounds,
+#: and a hand-built URL may give one. A half-open `started_ms` range once planned
+#: a per-airframe probe of the whole table once `sqlite_stat1` existed.
+WINDOWS: tuple[tuple[str, dict[str, int | None]], ...] = (
+    ("two-sided", {"from_ms": 1_700_000_000_000, "to_ms": 1_800_000_000_000}),
+    ("from only", {"from_ms": 1_700_000_000_000, "to_ms": None}),
+    ("to only", {"from_ms": None, "to_ms": 1_800_000_000_000}),
+)
+
+
+def _windowed_sightings_page(q: str, window: dict[str, int | None]) -> str:
+    """The page the Sightings page actually asks for: ``q`` with a window."""
+    filtered = sightings._joined_query().where(
+        *sightings._filters(
+            icao=None,
+            interesting=None,
+            open_only=None,
+            q=q,
+            **window,
+        )
+    )
+    return _sql(
+        filtered.order_by(
+            sightings._direction(sightings.SORT_COLUMNS["started_at"], "desc"),
+            Sighting.id.asc(),
+        ).limit(50)
+    )
+
+
+def _assert_windowed_search_reads_the_window(rendered: str) -> None:
+    """The window bounds the outer read; the search never sweeps all history.
+
+    A ``sightings.id IN (<every match>)`` candidate list would build the whole
+    history's matches to keep today's — the shape slice 112 reserves for the
+    unbounded read.
+    """
+    assert "search sightings using index ix_sightings_started (started_ms>?" in rendered, rendered
+    assert "compound query" not in rendered, rendered
+    assert not scans_without_an_index(rendered, "sightings"), rendered
+    assert not scans_without_an_index(rendered, "aircraft"), rendered
+    assert "sightings_1" not in rendered, rendered
+
+
+def test_a_windowed_search_keeps_its_callsign_terms_off_the_indexes() -> None:
+    """Version-independent: SQLite 3.54 never plans the multi-index ``OR`` this guards.
+
+    A plain ``OR`` of the indexable callsign terms is planned over those
+    indexes on SQLite 3.40-3.49 whatever the window, so a revert to it passes
+    on 3.54. The unary plus on both terms is what keeps the window's own index
+    the way in, and the unbounded read uses none of it.
+    """
+    for _label, window in WINDOWS:
+        sql = _windowed_sightings_page("dal", window)
+        assert "+ sightings.callsign_last" in sql, sql
+        assert "+ sightings.callsign_first" in sql, sql
+        assert "UNION ALL" not in sql, sql
+    unbounded = _sightings_page("dal")
+    assert "+ sightings" not in unbounded, unbounded
+    assert "UNION ALL" in unbounded, unbounded
+
+
 async def _plans_hold(database: Database) -> None:
     for q in QUERIES:
         _assert_aircraft_search_is_indexed(await plan(database, _aircraft_page(q)))
         _assert_aircraft_search_is_indexed(await plan(database, _aircraft_count(q)))
         _assert_sightings_search_is_indexed(await plan(database, _sightings_page(q)))
+        for _label, window in WINDOWS:
+            _assert_windowed_search_reads_the_window(
+                await plan(database, _windowed_sightings_page(q, window))
+            )
 
 
 async def test_the_searches_are_index_driven_without_statistics(database: Database) -> None:

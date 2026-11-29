@@ -3338,6 +3338,31 @@ slices:
     risk_level: medium
     notes: "Issue #293. Owner decision 2026-11-28 (given to Fable in chat): admit a minimal generic webhook channel."
 
+  - id: "112"
+    title: "Dependency refresh: consolidate the open Dependabot PRs"
+    phase: 9
+    branch: "112-deps-refresh"
+    status: merged
+    depends_on: []
+    objective: "Land the backlog of Dependabot PRs (#285, #191, #190, #266, #303, #238, #304, plus the vitest group #236 applied by hand) in one slice and one CI cycle, align the hard-pinned uv version with the docker image, and stop Dependabot reopening PRs that cannot land (TypeScript 7, node 25)."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #285, #191, #190, #266, #303, #238, #304 so GitHub recognises them as merged"
+      - "vitest and @vitest/coverage-v8 to 5.1.2 by hand (#236 conflicted with #304)"
+      - "uv 0.12.8 -> 0.13.10 in the backend, host-tools, perf and security workflows, matching the backend Dockerfile image"
+      - ".github/dependabot.yml: ignore typescript semver-major (issue #309), explicit node ranges instead of the 25.x wildcard, and create the labels the config references"
+    out_of_scope:
+      - "TypeScript 7 (#192) and node 25 (#195)"
+    acceptance_criteria:
+      - "lockfiles pass `uv lock --check` / `npm ci` under the pinned versions; all CI workflows green"
+    required_tests: [existing backend suite, existing frontend suite]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - backend/uv.lock
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: medium
+    notes: "Fable-reviewed consolidation. Largest jumps: fastapi 0.141 -> 0.165, maplibre-gl 6.6 -> 6.19. fastapi >=0.142 adds a hard runtime dependency on opentelemetry-api (1.45.2, now in the Pi image) with native ASGI instrumentation; no SDK is installed so spans are no-ops, exporter auto-config is opt-in (FASTAPI_OTEL_AUTO_CONFIGURE) and we set no OTEL_* variables, so there is no egress. The 0.151 JSON-null-vs-omitted body change and the 0.148 unvalidated-defaults change were checked: the only nullable Body is POST /decoder/test, where null and omitted are equivalent, and there are no custom Query validators. uv 0.13 pulls python-build-standalone 3.12.16 (SQLite 3.54.1), which no longer plans a multi-index OR for prefix-range AND LIKE terms: the aircraft q search is now one UNION ALL branch per column, and the sightings q search uses a UNION ALL candidate list only when unbounded (a window, icao or open keeps the OR form, which stays 1-4 ms); production uses Debian SQLite 3.40.1 and was not affected. Follow-ups: #326 (one-sided window with no q scans aircraft once stats exist), #323 (aircraft q + type/classification without sqlite_stat1), #314 (maplibre-gl-shared.mjs placeholder, before maplibre 7), #315 (Dependabot npm entry for /e2e), #309 (TypeScript 7)."
+
   - id: "113"
     title: "Not-sending pill contrast and deterministic e2e"
     phase: 9

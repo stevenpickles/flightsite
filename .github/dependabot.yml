@@ -63,6 +63,11 @@ updates:
     labels:
       - "dependencies"
       - "frontend"
+    ignore:
+      # TypeScript 7 (the native port) is blocked on typescript-eslint peer
+      # support; tracked in issue #309. Remove this rule when that lands.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
     groups:
       # vitest and its @vitest/* plugins must move in lock-step — a major bump
       # of one without the other fails `npm ci` on the peer range (slice 079).
@@ -116,8 +121,11 @@ updates:
         versions: [">=3.13"]
       # Only even-numbered Node majors get long-term support; the builder
       # image moves between LTS lines deliberately (slice 079 moved it to 24).
+      # Explicit ranges: "N.x" is not a range in the docker ecosystem (it is
+      # handed to Ruby's Gem::Requirement as a literal), so the old "25.x" rule
+      # never matched and Dependabot kept rebasing #195 after the rule landed.
       - dependency-name: "node"
-        versions: ["23.x", "25.x", "27.x", "29.x"]
+        versions: [">=23.0.0, <24.0.0", ">=25.0.0, <26.0.0", ">=27.0.0, <28.0.0", ">=29.0.0, <30.0.0"]
     groups:
       docker-minor-patch:
         patterns:
