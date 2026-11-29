@@ -131,6 +131,25 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
   UI hint ("sorting all history by this column can take a while") is left to a Pi 4
   measurement — issue #321.
 
+### SQLite 3.54.1
+
+CI's Python (uv's python-build-standalone 3.12.16, from slice 112) bundles SQLite
+3.54.1, which changed OR/LIKE planning. The three-year dataset was regenerated under
+3.12.16 and re-measured. After `ANALYZE`:
+
+- **Dev's statement still flips.** The default page plans `SCAN aircraft` → `SEARCH sightings
+  USING INDEX ix_sightings_aircraft` → sort, and takes 2,451 ms. #241 is not version-specific.
+- **Slice 110's plans are unchanged.** Every plan row in §2 holds.
+- **Timings, Since T0** (desc / asc, ms):
+  - `started_at` 0.3 / 0.3; `max_range_nm` 0.5 / 0.5.
+  - Unindexed numeric keys 249–495.
+  - `tail` 5,158 / 4,895; `aircraft_type` 1,756 / 1,581; `operator` 2,350 / 1,778.
+- **Timings, thirty-day window:** numeric keys 9.9–19 ms; text keys 278–349 ms.
+
+`tests/perf/storage/test_sightings_plans.py` passes on both 3.49.1 and 3.54.1. The
+production image (`python:3.12.16-slim-bookworm`) uses Debian's system SQLite, a third
+version. The plan tests are the guard there, too.
+
 ## 4. Tests
 
 - `tests/perf/storage/test_sightings_plans.py` — the plan regression (#241 and the
