@@ -4,6 +4,9 @@ import type {
   UnitSystem,
 } from "@/lib/api/config";
 
+/** Tri-state `uses_local_decoder` draft value; `default` is the key absent. */
+export type UsesLocalDecoderChoice = "default" | "yes" | "no";
+
 /**
  * One row of the Feeders section's entries editor. Numeric/kind-dependent
  * fields stay strings, same rationale as every other draft field
@@ -30,6 +33,8 @@ export interface FeederEntryDraft {
   mlatPort: string;
   beastPort: string;
   webUrl: string;
+  /** Tri-state `uses_local_decoder`: `default` is the key absent (by kind). */
+  usesLocalDecoder: UsesLocalDecoderChoice;
   statsUrlInput: string;
   statsUrlTouched: boolean;
   statsUrlStored: boolean;

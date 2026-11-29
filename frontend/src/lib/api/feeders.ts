@@ -22,7 +22,7 @@
  */
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
-import { NetworkError } from "@/lib/api/client";
+import { fetchOrNetworkError } from "@/lib/api/client";
 
 /** The per-feeder state machine's four values (design record "Backend
  * package"). `unknown` covers both "not polled yet" and a socket-only
@@ -189,16 +189,7 @@ export class FeedersApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(path);
-  } catch (cause) {
-    // `fetch` rejects (rather than resolving with a non-ok `Response`) only
-    // for transport failures — see `lib/api/client.ts`'s `apiFetch`, which
-    // this mirrors for the same reason: a raw `TypeError: Failed to fetch`
-    // is not meant for a reader, only `describeError`'s fixed message is.
-    throw new NetworkError(cause);
-  }
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

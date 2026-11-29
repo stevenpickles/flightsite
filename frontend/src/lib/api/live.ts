@@ -11,6 +11,8 @@
  * every WebSocket `snapshot` / `delta` frame — one shape, one type.
  */
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** §2.8 / SPEC §21. `none` means tracked without a valid position (Mode S
  * only), which is a first-class live entry rather than an error. */
 export type PositionSource = "adsb" | "mlat" | "none" | "other";
@@ -176,7 +178,7 @@ export const CURRENT_AIRCRAFT_PATH = "/api/v1/aircraft/current";
  * one that must not be shared with any other consumer.
  */
 export async function getCurrentAircraft(): Promise<LiveAircraft[]> {
-  const response = await fetch(CURRENT_AIRCRAFT_PATH);
+  const response = await fetchOrNetworkError(CURRENT_AIRCRAFT_PATH);
   if (!response.ok) {
     throw new Error(`Request failed with status ${response.status}`);
   }

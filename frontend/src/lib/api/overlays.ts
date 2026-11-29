@@ -8,6 +8,8 @@
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import type { FeatureCollection } from "geojson";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** Mirrors the backend's `AirportSizeClass` (`flightsite.airports.overlay`)
  * exactly — the `min_size` query param and the `size_class` GeoJSON
  * property both use this vocabulary. */
@@ -19,7 +21,7 @@ const AIRSPACE_PATH = "/api/v1/airspace";
 async function fetchFeatureCollection(
   path: string,
 ): Promise<FeatureCollection> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     throw new Error(`Request failed with status ${response.status}`);
   }

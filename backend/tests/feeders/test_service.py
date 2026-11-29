@@ -1151,3 +1151,81 @@ async def test_stop_forgets_the_decoder_run(
     await polls(service, clock, 1)
     assert none_marked(service)
     await service.stop()
+
+
+def override_station(overrides: dict[str, bool | None]) -> Settings:
+    """A piaware (decoder-fed by kind) and a docker_health (not), each overridden."""
+    return Settings(
+        entries=(
+            Entry(
+                name="flightaware",
+                label="FlightAware",
+                kind="piaware",
+                uses_local_decoder=overrides.get("flightaware"),
+            ),
+            Entry(
+                name="container",
+                label="Container",
+                kind="docker_health",
+                uses_local_decoder=overrides.get("container"),
+            ),
+        )
+    )
+
+
+@pytest.mark.parametrize(
+    ("overrides", "flightaware_marked", "container_marked"),
+    [
+        ({}, True, False),  # null / absent: by kind
+        ({"flightaware": None, "container": None}, True, False),
+        ({"flightaware": True, "container": True}, True, True),
+        ({"flightaware": False, "container": False}, False, False),
+    ],
+)
+async def test_uses_local_decoder_overrides_the_by_kind_default(
+    database: Database,
+    clock: ManualClock,
+    counters: CounterRegistry,
+    overrides: dict[str, bool | None],
+    flightaware_marked: bool,
+    container_marked: bool,
+) -> None:
+    decoder = DecoderSwitch()
+    service = FeederService(
+        database=database,
+        settings=override_station(overrides),
+        probe_factory=Factory(),
+        decoder_down=decoder,
+        clock=clock,
+        counters=counters,
+    )
+    await service.poll_once()
+    decoder.down = True
+    await polls(service, clock, HOLD_POLLS + 1)
+    marked = not_sending(service)
+    assert (marked["flightaware"] is not None) is flightaware_marked
+    assert (marked["container"] is not None) is container_marked
+    await service.stop()
+
+
+async def test_uses_local_decoder_hot_applies_on_a_settings_save(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    decoder = DecoderSwitch()
+    service = FeederService(
+        database=database,
+        settings=override_station({}),
+        probe_factory=Factory(),
+        decoder_down=decoder,
+        clock=clock,
+        counters=counters,
+    )
+    await service.poll_once()
+    decoder.down = True
+    await polls(service, clock, HOLD_POLLS + 1)
+    assert not_sending(service)["flightaware"] is not None
+
+    await service.apply_settings(override_station({"flightaware": False}))
+    await polls(service, clock, 1)
+    assert not_sending(service)["flightaware"] is None
+    await service.stop()

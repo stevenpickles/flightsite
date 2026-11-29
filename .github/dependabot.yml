@@ -62,6 +62,9 @@ updates:
       # support; tracked in issue #309. Remove this rule when that lands.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+      # @types/node tracks the Node 24 runtime; lift with the next LTS move.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       # vitest and its @vitest/* plugins must move in lock-step — a major bump
       # of one without the other fails `npm ci` on the peer range (slice 079).
@@ -99,6 +102,14 @@ updates:
     labels:
       - "dependencies"
       - "frontend"
+    ignore:
+      # Kept on the same TypeScript major as /frontend, where TypeScript 7 is
+      # blocked on typescript-eslint peer support (#309). Lift both together.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # @types/node tracks the Node 24 runtime; lift with the next LTS move.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       # @playwright/test is pinned exactly and must stay in lockstep with the
       # container image in .github/workflows/visual.yml
