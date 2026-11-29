@@ -91,7 +91,29 @@ except `max_range_nm asc` (1.1–1.5 s; ~10 s at 1.64M). With `q` it does the sa
 from-only and to-only windows and for no `q`, `q=dal` and `q=zz9`: zero
 `SCAN aircraft` steps in every plan, against 21 of 22 on dev. The page-choosing query
 reads `sightings` alone, so it has no join order for statistics to flip. The plan
-tests assert this for every window shape, with and without `q`.
+tests assert this for every window shape, with and without `q`. This closes #326 (the
+no-`q` one-sided case) without closing the range the way #312 does for `q`.
+
+**Merged with #312 (slice 112).** #312's `q` is phrased on `sightings` in both of its
+forms, so it sits inside the page-choosing query unchanged:
+- **Unbounded:** `sightings.id IN (UNION ALL …)`.
+- **Bounded:** an `OR` whose callsign terms carry a unary plus (`_unindexed`, now the
+  one copy both slices use). With `q`, a one-sided window is also closed to two-sided.
+
+I checked Fable's 1.64M-sighting `big_an.db` (`sqlite_stat1` present; a copy) on 3.40.1,
+3.49.1 and 3.54.1. The cases were `q` ∈ {none, `dal`, `a`, `zz9`} × {day, 30 days, YTD,
+from-only and to-only, each over the last/first day and over all history}, plus
+`max_range_nm`, `ended_at` and `tail` sorts without `q`.
+- **All 49 cases are index-driven on every version.** Each reads an
+  `ix_sightings_started` range, with no `SCAN aircraft`, no multi-index `OR`, no compound
+  query and no index walk.
+- **`q`:** 0.4–3.3 ms for `dal` and `a`. A no-match `zz9` walks its window: 12 ms over 30
+  days, ~115 ms over YTD, 420–570 ms over all history.
+- **#326's no-`q` one-sided default page:** 0.3–0.6 ms.
+- **Slowest:** a text sort over a whole-history one-sided window, `tail` 4.3 s (3.40),
+  9.5 s (3.49) and 10.2 s (3.54). It is index-driven, but the metadata lookups arrive in
+  time order. That is the "long window is worse than Since T0" case the auto-refresh
+  pause (§3 Decision) exists for.
 
 The outer half is always `SCAN page` → `SEARCH sightings USING INTEGER PRIMARY KEY` →
 aircraft / metadata / group / classification by key, and a sort of ≤ 50 rows.
@@ -208,11 +230,12 @@ libsqlite3, 3.40.1. I regenerated the three-year dataset inside that image (one 
   - Unindexed numeric keys 206–455.
   - `tail` 1,752 / 1,750; `aircraft_type` 904 / 884; `operator` 866 / 856.
 - **Timings, thirty-day window:** numeric keys 4–16 ms; text keys 117–120 ms.
-- **`q` inside the thirty-day window** (dev's `OR` form of `q`, which #312 reworks): a
-  bounded `MULTI-INDEX OR` over `ix_sightings_aircraft (aircraft_id=? AND
-  started_ms>?)` and the two callsign indexes. `dal` takes 535 ms; `zz9` (no match) under
-  1 ms. The deferred join does not change how `q` is planned. `q` is a `sightings`
-  predicate, so it sits inside the page-choosing query unchanged in either form.
+- **`q` inside the thirty-day window, before #312:** dev's `OR` form planned a
+  `MULTI-INDEX OR` over `ix_sightings_aircraft (aircraft_id=? AND started_ms>?)` and the
+  two callsign indexes. That read every match in all history and took 535 ms for `dal`.
+  Since the merge with #312, `q` uses its bounded form inside a window: the callsign terms
+  carry a unary plus and a one-sided window is closed. So the window's range drives on
+  every version (§2, "Merged with #312").
 
 One 3.40 difference shows up only at toy scale. After `ANALYZE` of the 560-row smoke
 dataset, 3.40 walks `ix_sightings_max_range` for an unindexed numeric sort rather than
