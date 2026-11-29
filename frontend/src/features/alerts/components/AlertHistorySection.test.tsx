@@ -311,6 +311,15 @@ describe("AlertHistorySection", () => {
     expect(screen.getByRole("button", { name: "Newer" })).toBeEnabled();
   });
 
+  it("ignores an offset too large to be a safe integer", async () => {
+    installAlertsApiMock({ matches: manyMatches() });
+
+    renderHistory({}, "/alerts?offset=99999999999999999999999");
+
+    expect(await screen.findByLabelText("Severity")).toHaveValue("");
+    expect(screen.getByRole("button", { name: "Newer" })).toBeDisabled();
+  });
+
   it("ignores an unknown severity or a malformed offset in the URL", async () => {
     installAlertsApiMock({ matches: manyMatches() });
 

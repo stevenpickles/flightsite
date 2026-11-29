@@ -158,7 +158,7 @@ export interface DescribedError {
  * must show *its own* page-specific fallback for every failure and keep the
  * raw text only as a hover detail. Different contracts that happen to share
  * a name; folding them would change what the cards say. */
-export function describeError(
+export function describeCardError(
   isError: boolean,
   error: Error | null,
   fallback: string,

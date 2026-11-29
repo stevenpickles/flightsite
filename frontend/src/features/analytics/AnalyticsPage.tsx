@@ -34,7 +34,7 @@ import { TopGroupCard } from "@/features/analytics/components/cards/TopGroupCard
 import { PresetSelector } from "@/features/analytics/components/PresetSelector";
 import { useAnalyticsPresetState } from "@/features/analytics/hooks/useAnalyticsPresetState";
 import {
-  describeError,
+  describeCardError,
   latestDataUpdatedAt,
 } from "@/features/analytics/lib/format";
 import { singleDayOf } from "@/features/analytics/lib/series";
@@ -73,7 +73,7 @@ function independentCardProps(
   if (allFailed) {
     return { error: SUPPRESSED_CARD_MESSAGE };
   }
-  const described = describeError(true, query.error, fallback);
+  const described = describeCardError(true, query.error, fallback);
   return {
     error: described?.message,
     errorDetail: described?.detail ?? undefined,
@@ -144,7 +144,7 @@ export function AnalyticsPage() {
     : {};
   const dailyDescribed = allFailed
     ? undefined
-    : describeError(dailyQuery.isError, dailyQuery.error, DAILY_ERROR_MESSAGE);
+    : describeCardError(dailyQuery.isError, dailyQuery.error, DAILY_ERROR_MESSAGE);
 
   // R3-06: one freshness caption for the whole page rather than per card —
   // every card either shares `dailyQuery` or refreshes on the same 60 s

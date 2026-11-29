@@ -3174,7 +3174,7 @@ slices:
     scope:
       - "#267: the map's one-time camera recentre is keyed on the construction centre's value, not effect run count, so React StrictMode no longer spends it on the placeholder; the Vite `/api` proxy forwards WebSocket upgrades (`ws: true`, already present on dev)"
       - "#211: the Alerts history severity filter and page offset live in the URL search params"
-      - "#212: the analytics-local describeError folds onto the shared one; alertMatches/diagnostics fetch helpers wrap transport failures in NetworkError"
+      - "#212: alertMatches/diagnostics fetch helpers wrap transport failures in NetworkError via a shared `fetchOrNetworkError`; the analytics-local helper is renamed `describeCardError` (the fold onto the shared `describeError` was deliberately not done: the contracts differ, a card shows its own fallback text)"
       - "#244: visual-regression node_modules volumes are stamped with the lockfile hash and re-installed when it differs"
       - "#210: Playwright cases for the basemap switch and the tile-outage overlay"
     out_of_scope:

@@ -103,8 +103,10 @@ export function AlertsPage() {
       const next = new URLSearchParams(previous);
       next.set("tab", HISTORY_TAB_ID);
       next.set("rule_id", String(rule.id));
-      // A different rule's history starts at its newest page.
+      // A different rule's history starts at its newest page, and shows
+      // everything the rule caught rather than a leftover severity filter.
       next.delete("offset");
+      next.delete("severity");
       return next;
     });
   }
@@ -113,6 +115,11 @@ export function AlertsPage() {
     setSearchParams((previous) => {
       const next = new URLSearchParams(previous);
       next.delete("rule_id");
+      // Where you stood in one rule's history says nothing about where to
+      // stand in every rule's. Reset here, in the same navigation: two
+      // functional `setSearchParams` calls in one tick both start from the
+      // render-time params, so a second one would overwrite the first.
+      next.delete("offset");
       return next;
     });
   }

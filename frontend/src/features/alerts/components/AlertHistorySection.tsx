@@ -42,7 +42,8 @@ function parseOffset(raw: string | null): number {
   if (raw === null || !/^\d+$/.test(raw)) {
     return 0;
   }
-  return Number.parseInt(raw, 10);
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isSafeInteger(parsed) ? parsed : 0;
 }
 
 /**
@@ -306,10 +307,9 @@ export function AlertHistorySection({
               variant="outline"
               size="sm"
               onClick={() => {
-                // Where you stood in one rule's history says nothing about
-                // where to stand in every rule's, so the reset is part of
-                // clearing rather than something the caller must remember.
-                updateHistoryParams({ offset: 0 });
+                // The caller's clear also resets the offset, in the same
+                // navigation — a second `setSearchParams` here would be
+                // overwritten by it.
                 onClearRuleFilter();
               }}
             >
