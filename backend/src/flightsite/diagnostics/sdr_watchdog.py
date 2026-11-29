@@ -24,7 +24,12 @@ What this reader promises
   patterns (the restarted container's name and the restart reason). The
   dongle's sysfs path and bus/device numbers, and the restart's exit code, are
   never read into the payload.
-* **Bounded.** A file over :data:`MAX_STATUS_BYTES` is not parsed.
+* **Bounded.** A file over :data:`MAX_STATUS_BYTES` is not parsed; a number
+  too large to be real (a version, a count, a float that overflows) reads
+  ``None``. The reader never raises.
+* **Arming.** Slice 105 adds an optional top-level ``armed`` flag to version
+  1 (the watchdog will not restart the decoder until it has seen it live
+  once); it is read when present and ``None`` otherwise.
 
 Timestamps
 ----------
@@ -58,9 +63,17 @@ STATUS_PATH: Final = Path("/run/flightsite-sdr-watchdog/status.json")
 #: The only ``status.json`` format this build interprets.
 SUPPORTED_VERSION: Final = 1
 
-#: The watchdog writes every 5 s tick; a tick can take up to ~80 s (an HTTP
-#: timeout plus five ``docker inspect`` calls). Older than this is ``stale``.
-STALE_AFTER_S: Final = 120.0
+#: The watchdog rewrites the file every 5 s tick, but one tick can hold it
+#: back far longer: an observe is bounded at ~80 s (a 30 s HTTP timeout plus
+#: 10 s for each of up to five ``docker inspect`` calls) and a restart in the
+#: same tick at another ~80 s (``SDRWD_DOCKER_TIMEOUT_S``), so a healthy
+#: watchdog can go ~160 s between writes. Older than this — comfortably above
+#: that worst case — is ``stale``.
+STALE_AFTER_S: Final = 300.0
+
+#: Larger versions or counts are not plausible and are not published.
+_MAX_VERSION: Final = 1_000
+_MAX_COUNT: Final = 1_000_000_000
 
 #: Larger than any document the watchdog writes, by two orders of magnitude.
 MAX_STATUS_BYTES: Final = 64 * 1024
@@ -88,6 +101,7 @@ def empty_section(status: str = STATUS_NOT_INSTALLED) -> dict[str, Any]:
         "updated_at": None,
         "age_s": None,
         "dry_run": None,
+        "armed": None,
         "budget_left": None,
         "dongle": None,
         "decoder": None,
@@ -104,7 +118,7 @@ def _bool(value: object) -> bool | None:
 
 
 def _count(value: object) -> int | None:
-    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= _MAX_COUNT:
         return None
     return value
 
@@ -112,7 +126,10 @@ def _count(value: object) -> int | None:
 def _seconds(value: object) -> float | None:
     if isinstance(value, bool) or not isinstance(value, int | float):
         return None
-    number = float(value)
+    try:
+        number = float(value)
+    except OverflowError:  # an integer beyond any float
+        return None
     return number if math.isfinite(number) else None
 
 
@@ -131,7 +148,10 @@ def _last_action(
     mono = _seconds(action.get("mono"))
     at: str | None = None
     if mono is not None and updated_mono is not None and updated_mono >= mono:
-        at = _iso(written_at - timedelta(seconds=updated_mono - mono))
+        try:
+            at = _iso(written_at - timedelta(seconds=updated_mono - mono))
+        except (OverflowError, ValueError):  # a distance no calendar can hold
+            at = None
     return {
         "at": at,
         "target": _token(action.get("target"), _CONTAINER_NAME),
@@ -150,7 +170,8 @@ def parse_status(document: object, *, written_at: datetime, now: datetime) -> di
     if isinstance(version, bool) or not isinstance(version, int):
         return empty_section(STATUS_UNREADABLE)
     if version != SUPPORTED_VERSION:
-        return {**empty_section(STATUS_UNSUPPORTED), "schema_version": version}
+        published = version if 0 < version <= _MAX_VERSION else None
+        return {**empty_section(STATUS_UNSUPPORTED), "schema_version": published}
 
     age_s = max(0.0, (now - written_at).total_seconds())
     dongle = _block(document, "dongle")
@@ -163,6 +184,7 @@ def parse_status(document: object, *, written_at: datetime, now: datetime) -> di
         "updated_at": _iso(written_at),
         "age_s": round(age_s, 1),
         "dry_run": _bool(document.get("dry_run")),
+        "armed": _bool(document.get("armed")),
         "budget_left": _count(document.get("budget_left")),
         "dongle": None
         if dongle is None
@@ -199,7 +221,7 @@ def read_status(path: Path, *, now: datetime) -> dict[str, Any]:
             raw = handle.read(MAX_STATUS_BYTES + 1)
     except (FileNotFoundError, NotADirectoryError):
         return empty_section(STATUS_NOT_INSTALLED)
-    except (OSError, ValueError):
+    except (OSError, OverflowError, ValueError):
         return empty_section(STATUS_UNREADABLE)
     if len(raw) > MAX_STATUS_BYTES:
         return empty_section(STATUS_UNREADABLE)

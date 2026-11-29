@@ -97,6 +97,7 @@ def test_a_version_1_document_is_read_through_the_allowlist(status_path: Path) -
         "updated_at": "2026-11-28T11:59:58.000Z",
         "age_s": 2.0,
         "dry_run": False,
+        "armed": None,
         "budget_left": 5,
         "dongle": {"present": True, "reappearances": 2},
         "decoder": {"live": True, "last_advance_age_s": 1.4},
@@ -166,7 +167,8 @@ def test_a_directory_where_the_file_should_be_is_unreadable(status_path: Path) -
 def test_unknown_fields_are_ignored_and_wrong_types_read_as_null(status_path: Path) -> None:
     """Slice 105 may add fields to version 1; a mistyped one costs only itself."""
     doc = document(
-        armed=True,
+        future_flag=True,
+        armed="yes",
         budget_left=-1,
         dry_run="no",
         dongle={"present": "yes", "reappearances": 1.5, "serial": "00000001"},
@@ -183,7 +185,8 @@ def test_unknown_fields_are_ignored_and_wrong_types_read_as_null(status_path: Pa
     section = read_status(write(status_path, json.dumps(doc)), now=NOW)
 
     assert section["status"] == "ok"
-    assert "armed" not in section
+    assert "future_flag" not in section
+    assert section["armed"] is None
     assert section["budget_left"] is None
     assert section["dry_run"] is None
     assert section["dongle"] == {"present": None, "reappearances": None}
@@ -198,6 +201,43 @@ def test_unknown_fields_are_ignored_and_wrong_types_read_as_null(status_path: Pa
     }
     assert "00000001" not in json.dumps(section)
     DiagnosticsSdrWatchdog.model_validate(section)
+
+
+@pytest.mark.parametrize("armed", [True, False])
+def test_slice_105s_armed_flag_is_read_when_present(status_path: Path, armed: bool) -> None:
+    section = read_status(write(status_path, document(armed=armed)), now=NOW)
+
+    assert section["status"] == "ok"
+    assert section["armed"] is armed
+    DiagnosticsSdrWatchdog.model_validate(section)
+
+
+def test_numbers_too_large_to_be_real_read_as_null_and_never_raise(status_path: Path) -> None:
+    doc = document(
+        updated_mono=1e300,  # the action is 1e300 s before the document
+        budget_left=10**30,
+        decoder={"live": True, "last_advance_age_s": 10**400},
+        dongle={"present": True, "reappearances": 10**12},
+    )
+    section = read_status(write(status_path, json.dumps(doc)), now=NOW)
+
+    assert section["status"] == "ok"
+    assert section["last_action"]["at"] is None
+    assert section["last_action"]["target"] == "ultrafeeder"
+    assert section["budget_left"] is None
+    assert section["decoder"]["last_advance_age_s"] is None
+    assert section["dongle"]["reappearances"] is None
+    DiagnosticsSdrWatchdog.model_validate(section)
+
+
+@pytest.mark.parametrize("version", [10**30, -3, 0])
+def test_an_implausible_version_is_unsupported_and_not_published(
+    status_path: Path, version: int
+) -> None:
+    section = read_status(write(status_path, document(version=version)), now=NOW)
+
+    assert section["status"] == "unsupported_version"
+    assert section["schema_version"] is None
 
 
 def test_missing_blocks_are_null_not_errors(status_path: Path) -> None:

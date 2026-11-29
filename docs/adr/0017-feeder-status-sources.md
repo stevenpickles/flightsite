@@ -120,38 +120,66 @@ coordinates) that must never leave the backend.
   the silence), the feeder is judged on MLAT, and a newer transition is honoured as
   soon as it appears. Every transition acted on is written to the backend log with its
   timestamp and text, so a false outage can be explained after the fact.
-- **A healthy link is not data on it** (amendment *Proposed* 2026-11-28, slice 107,
-  issue [#290](https://github.com/stevenpickles/flightsite/issues/290); awaiting the
-  owner's acceptance in the PR). In the 18 h 41 m decoder outage of 2026-11-27
-  (ADR-0018) the decoder produced nothing, yet piaware read `up` — every light green,
-  its radio light included (the probe reads `up` only then) — and OpenSky's statistics block kept saying "currently online". Both judge
-  their link to the network, not the data on it. So:
-  1. While the decoder is **down** (the ingest connection health that
-     `receiver_offline` and the `decoder_down` self-alert read, or a `readsb` feeder
-     committed `down`) or **silent** (a `readsb` feeder `degraded` with zero messages
-     in the last minute), every feeder of a kind that forwards the local decoder's
-     data — `piaware`, `fr24`, `ultrafeeder`, `opensky_logs` — whose committed state is
-     `up` or `degraded` carries a **`not_sending`** overlay with the reason and when it
-     began. `readsb` is the decoder itself; `docker_health` and `link_only` say nothing
-     about what a container forwards, so they are left alone.
-  2. A probe may also bring its own evidence (`no_data_sent`): OpenSky's cumulative
-     `bytes sent` unchanged between two different statistics blocks while online. Its
-     `bytes sent (rate)` figure is not used, because its averaging window is not
-     documented. piaware publishes no sent-data counter, and its radio light was green
-     throughout the incident, so piaware is judged on the decoder alone.
-  3. It is an **overlay, not a fifth state**. `state` keeps meaning "what the feeder's
-     own status says", so the API change is additive (`not_sending` on each feeder,
-     a `not_sending` count in diagnostics), and a feeder is never shown `down` on
-     FlightSite's inference — "offline" stays reserved for positive evidence from the
+- **A healthy link is not data on it** (amendment of 2026-11-28, slice 107, issue
+  [#290](https://github.com/stevenpickles/flightsite/issues/290); **Accepted**, Fable
+  decision, 2026-11-29). In the 18 h 41 m decoder outage of 2026-11-27 (ADR-0018), the
+  decoder produced nothing, yet piaware read `up`. Every light was green, its radio
+  light included, and the probe reads `up` only then. OpenSky's statistics block kept
+  saying "currently online". Both judge their link to the network, not the data on
+  it. So:
+  1. **The overlay.** The decoder can be **down** in two ways: the ingest connection
+     health that `receiver_offline` and the `decoder_down` self-alert read reports
+     down, or a `readsb` feeder is committed `down`. It can also be **silent**: a
+     `readsb` feeder reads `degraded` with zero messages in the last minute. While
+     the decoder is either, every feeder whose kind forwards the local decoder's data
+     (`piaware`, `fr24`, `ultrafeeder`, `opensky_logs`) and whose committed state is
+     `up` or `degraded` carries a **`not_sending`** overlay with the reason and when
+     it began. The other kinds are left alone: `readsb` is the decoder itself, and
+     `docker_health` and `link_only` say nothing about what a container forwards.
+  2. **Debounced.** The decoder condition must hold across polls for 60 s before any
+     overlay is set. That is longer than a decoder restart (the watchdog's
+     `docker restart -t 20`) and longer than one quiet minute. Once set, the overlay
+     is dated from the first poll that saw the condition, like a `down` episode's
+     first failing poll, and it clears at once on recovery. An ingest health that has
+     never connected (the default before the first poll, or a decoder URL that never
+     answered) is no evidence.
+  3. **Vetoed by a live receiver.** The ingest reading is not used when a `readsb`
+     feeder answered the same poll, reads `up`, has a status no older than 60 s and
+     decoded messages. A fault on FlightSite's own link to the decoder is not the
+     decoder failing to feed the networks.
+  4. **A probe's own evidence** (`no_data_sent`, best effort): OpenSky's cumulative
+     `bytes sent` unchanged between two different statistics blocks at least 5 min
+     apart while online. Two assumptions behind it are read from the log format and
+     not verified against a log captured in a real outage: that the count is
+     cumulative, and that the feeder sends no keepalive bytes while it has nothing to
+     forward. Its `bytes sent (rate)` figure is not used, because its averaging window
+     is not documented. piaware publishes no sent-data counter, and its radio light
+     stayed green throughout the incident, so piaware is judged on the decoder alone.
+  5. **An overlay, not a fifth state.** `state` keeps meaning "what the feeder's own
+     status says", so the API change is additive: `not_sending` on each feeder, and a
+     `not_sending` count in diagnostics. A feeder is never shown `down` on
+     FlightSite's inference; "offline" stays reserved for positive evidence from the
      feeder's own source. The overlay opens no episode, sends no `feeder_offline`
-     event and does not change availability: the outage behind it is the decoder's,
-     which is already recorded, debounced and announced once (one cause, one alert —
-     the rule slice 088's self-alerts follow). It is never set on `down` or `unknown`,
-     where offline and unseen already say more. The UI shows it as *Not sending*, its
-     own word and icon in the warning tone, never colour alone.
-  4. Which kinds depend on the local decoder is fixed by kind, not configurable: a
-     piaware with its own dongle on the same host is the case this gets wrong, and it
-     is not the deployment FlightSite targets.
+     event and leaves the overall status alone. The outage behind it is the
+     decoder's, and that outage is already recorded, debounced and announced once:
+     one cause, one alert, the rule slice 088's self-alerts follow. The overlay is
+     never set on `down` or `unknown`, where offline and unseen already say more. The
+     UI shows it as *Not sending*, with its own word and icon in the warning tone,
+     never colour alone.
+  6. **A dead dongle behind a serving decoder needs a `readsb` entry.** When the dongle
+     dies but readsb keeps serving empty documents, the ingest connection stays
+     `connected`. Only a configured `readsb` feeder entry, reading `degraded` with no
+     messages, sees that case. An install without one detects only a decoder that
+     stops answering.
+
+  **Accepted known limits.**
+  - **History.** Episodes, samples and `availability_pct` still count a not-sending
+    span as up.
+  - **Fixed dependency list.** Which kinds depend on the local decoder is fixed by
+    kind, not configurable. A piaware with its own dongle is misjudged as not sending
+    while the shared decoder is down. Configurability is issue
+    [#320](https://github.com/stevenpickles/flightsite/issues/320) (severity:low).
+  - **OpenSky.** The `no_data_sent` heuristic is best effort (point 4).
 - **Vendor formats will drift.** Each parser is isolated in its own module and tested
   against captured fixtures; a document that stops parsing is a failed poll
   (`feeder_poll_failures`, the `feeders` recent-error category), then `down` after the

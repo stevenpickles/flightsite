@@ -63,6 +63,9 @@ services:
       # deploy/sdr-watchdog is installed on this host. Mount the DIRECTORY,
       # never the file: the watchdog replaces status.json atomically on every
       # tick, and a single-file bind mount would keep showing the first copy.
+      # Keep this short form: /run is a tmpfs and at boot Docker starts the
+      # backend before the watchdog recreates the directory; the short form
+      # creates it, the long `type: bind` form would refuse to start.
       # Without this line (the default) the Health page reads "Not installed".
       # - /run/flightsite-sdr-watchdog:/run/flightsite-sdr-watchdog:ro
     # group_add: ["994"]

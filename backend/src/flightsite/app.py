@@ -451,6 +451,23 @@ def _record_feeder_episode(app: FastAPI) -> Callable[[FeederEpisode], None]:
     return record
 
 
+def decoder_down_reading(health: HealthProbe) -> Callable[[], bool]:
+    """The feeder service's ``decoder_down`` reading over a decoder health probe.
+
+    Down only on evidence: a decoder never yet reached reads ``down`` by
+    default (before the first poll, or a URL that has never answered), and
+    that says nothing about whether it stopped feeding anyone (slice 107).
+    """
+
+    def decoder_down() -> bool:
+        reading = health()
+        return (
+            reading is not None and reading.has_ever_connected and reading.state is HealthState.DOWN
+        )
+
+    return decoder_down
+
+
 def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
     """Construct the feeder status service (slice 077, ADR-0017).
 
@@ -476,10 +493,6 @@ def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
     if demo:
         health = scripted_decoder_health(health)
 
-    def decoder_down() -> bool:
-        reading = health()
-        return reading is not None and reading.state is HealthState.DOWN
-
     options: dict[str, Any] = {
         "database": app.state.database,
         "entries": feeders.entries,
@@ -487,7 +500,7 @@ def _build_feeders(app: FastAPI, settings: Settings) -> FeederService:
         "poll_interval_s": feeders.poll_interval_s,
         "clock": utc_now_ms,
         "on_transition": _record_feeder_episode(app),
-        "decoder_down": decoder_down,
+        "decoder_down": decoder_down_reading(health),
     }
     if demo:
         options["probes"] = demo_probes(feeders.entries)

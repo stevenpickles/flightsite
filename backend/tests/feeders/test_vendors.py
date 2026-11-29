@@ -19,6 +19,7 @@ from flightsite.feeders.docker import DockerClient, LogLine, split_timestamp
 from flightsite.feeders.fr24 import Fr24Probe, parse_monitor
 from flightsite.feeders.model import FeederState, NotSendingReason, Observability
 from flightsite.feeders.opensky import (
+    MIN_IDLE_GAP_MS,
     STALE_AFTER_MS,
     OpenSkyLogsProbe,
     StatisticsBlock,
@@ -715,6 +716,11 @@ def test_opensky_bytes_that_grew_or_reset_or_have_no_baseline_prove_nothing() ->
     assert judge(sent_block(51_234_567, at_ms=_BLOCK_MS), None) is None  # no baseline
     assert judge(sent_block(None, at_ms=_BLOCK_MS)) is None  # count not parsed
     assert judge(previous) is None  # the same block again
+    # Two blocks under five minutes apart are too close to call.
+    close = sent_block(51_234_567, at_ms=_BLOCK_MS - 600_000 + MIN_IDLE_GAP_MS - 1)
+    assert judge(close) is None
+    exactly = sent_block(51_234_567, at_ms=_BLOCK_MS - 600_000 + MIN_IDLE_GAP_MS)
+    assert judge(exactly) is NotSendingReason.NO_DATA_SENT
     grew = block_result(
         sent_block(51_588_567, at_ms=_BLOCK_MS), now_ms=FIXTURE_NOW_MS, previous=previous
     )

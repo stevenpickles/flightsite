@@ -447,13 +447,26 @@ cd /opt/flightsite && docker compose up -d flightsite-backend
 ```
 
 Mount the **directory**, read-only, never the file itself: the watchdog replaces
-`status.json` on every tick, and a single-file mount keeps showing the first copy. The
-file holds no secrets, and FlightSite publishes only an allowlisted subset of it (no
-device paths). Leave the line commented on a host without the watchdog: Docker would
-create an empty `/run/flightsite-sdr-watchdog` there, which is harmless but pointless.
-If you ever uninstall and reinstall the watchdog while FlightSite runs, run the `up -d`
-above once more so the mount points at the new directory. The card reads **Not
-reporting** while the watchdog is stopped for maintenance.
+`status.json` on every tick, and a single-file mount keeps showing the first copy.
+
+Keep the short `host:container:ro` form shown above. `/run` is a tmpfs that is emptied
+on every boot, and at boot Docker usually starts the backend before systemd starts the
+watchdog and creates its directory. The short form lets Docker create the missing
+directory, and the watchdog then adopts it when it starts. The long form
+(`type: bind`) refuses a missing source, so the backend would fail to start after
+every reboot. Recreating the directory at each boot is harmless.
+
+The file holds no secrets, and FlightSite publishes only an allowlisted subset of it
+(no device paths). Leave the line commented on a host without the watchdog: Docker
+would create an empty `/run/flightsite-sdr-watchdog` there, which is harmless but
+pointless.
+
+If you uninstall and reinstall the watchdog while FlightSite runs, the uninstall
+deletes the directory and the reinstall creates a new one. Run
+`docker compose restart flightsite-backend` so the mount points at the new directory.
+
+The card reads **Not reporting** while the watchdog is stopped for maintenance, and
+**Not armed** while a watchdog that reports arming has not yet seen the decoder live.
 
 ---
 

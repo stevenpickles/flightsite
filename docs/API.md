@@ -1164,7 +1164,7 @@ Two contract details worth knowing:
   "sdr_watchdog": {
     "status": "ok", "schema_version": 1,
     "updated_at": "2026-11-28T11:59:58.000Z", "age_s": 2.0,
-    "dry_run": false, "budget_left": 5,
+    "dry_run": false, "armed": true, "budget_left": 5,
     "dongle": {"present": true, "reappearances": 2},
     "decoder": {"live": true, "last_advance_age_s": 1.4},
     "last_action": {"at": "2026-11-28T11:49:58.000Z", "target": "ultrafeeder",
@@ -1173,8 +1173,9 @@ Two contract details worth knowing:
   ```
 
   `status` is `not_installed` (no file: the mount is not set up or the watchdog is not
-  installed — every other field `null`), `ok`, `stale` (the file is older than 120 s:
-  the watchdog is stopped or gone; the last figures it wrote are still reported),
+  installed — every other field `null`), `ok`, `stale` (the file is older than 300 s,
+  above a busy tick's worst case of ~160 s between writes: the watchdog is stopped or
+  gone; the last figures it wrote are still reported, as of that report),
   `unreadable` (unreadable, oversized or not JSON), or `unsupported_version` (a
   `status.json` format other than version 1; only `schema_version` is set).
   `updated_at` is the file's modification time — the watchdog's own timestamps are
@@ -1182,7 +1183,10 @@ Two contract details worth knowing:
   allowlisted and type-checked one by one; unknown fields are ignored and a mistyped
   one reads `null`. The dongle's device path and bus/device numbers are never
   published. `last_action` is `null` until the watchdog acts (or rehearses, under
-  `dry_run`); `reason` is `not_live` or `reappeared`. The block never moves `status`.
+  `dry_run`); `reason` is `not_live` or `reappeared`. `armed` is slice 105's optional
+  flag — `false` until the watchdog has seen the decoder live once, and it will not
+  restart the decoder before then — and `null` from a watchdog that does not publish it.
+  The block never moves `status`.
 - `notifications` carries only what the server can know — the configured severities —
   and `permission_known_by` is always `"client"`. Browser permission is unobservable
   from the backend, so the health page joins this with the frontend notification store
@@ -1339,15 +1343,22 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
 - **`not_sending`** (slice 107, issue #290) is `null`, or `{"reason": …, "since": …}`
   when a feeder whose `state` is `up` or `degraded` is judged to be forwarding nothing —
   its own status says its link to the network is fine, but there is nothing on it.
-  `reason` is `decoder_down` (the decoder connection is down, or the `readsb` feeder
-  reads `down`), `decoder_silent` (the `readsb` feeder decoded no messages in the last
-  minute) — both applied to the kinds that forward the local decoder's data: `piaware`,
-  `fr24`, `ultrafeeder` and `opensky_logs` — or `no_data_sent` (the feeder's own
-  counters show nothing sent: OpenSky's cumulative bytes sent unchanged between two
-  statistics blocks while online). `since` is when this run of not sending began. It
-  is an overlay, not a fifth state: it is never set on `down` or `unknown`, opens no
-  episode, sends no activity event and does not change `availability_pct`
-  ([ADR-0017](adr/0017-feeder-status-sources.md), amendment of 2026-11-28).
+  `reason` is `decoder_down` (the decoder connection has gone down after having
+  connected — unless a `readsb` feeder answered the same poll `up`, fresh and with
+  messages decoded — or the `readsb` feeder reads `down`) or `decoder_silent` (the
+  `readsb` feeder decoded no messages in the last minute). Both apply to the kinds that
+  forward the local decoder's data — `piaware`, `fr24`, `ultrafeeder` and
+  `opensky_logs` — only once the condition has held for 60 s across polls, and `since`
+  is then backdated to the first poll that saw it; recovery clears them at once. A
+  decoder whose dongle has died while readsb keeps serving empty documents is only
+  detected through a configured `readsb` feeder entry. The third reason, `no_data_sent`,
+  is the feeder's own counters showing nothing sent — OpenSky's cumulative bytes sent
+  unchanged between two statistics blocks at least 5 minutes apart while online, a
+  best-effort heuristic — and applies at once. `since` is when this run of not
+  sending began. It is an overlay, not a fifth state: it is never set on `down` or
+  `unknown`, opens no episode, sends no activity event and does not change
+  `availability_pct` ([ADR-0017](adr/0017-feeder-status-sources.md), amendment of
+  2026-11-28).
 - **`observability`** says where the state was read: `http` (the network's own status
   document), `docker` (container logs or health through the opt-in socket), or `none`.
 - **`mlat`** and **`adsb_out`** are `null` for kinds that do not have them, and

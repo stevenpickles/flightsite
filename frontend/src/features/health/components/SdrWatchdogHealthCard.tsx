@@ -37,10 +37,17 @@ const NOTE: Partial<Record<SdrWatchdogStatus, string>> = {
     "The watchdog writes a status format this FlightSite version does not know. Upgrade FlightSite to read it.",
 };
 
-const REASON_LABEL: Record<string, string> = {
-  not_live: "decoder stopped processing samples",
-  reappeared: "dongle reappeared",
-};
+// A Map, not an object literal: the reason is the watchdog's text, and a
+// plain-object lookup of `constructor` or `__proto__` would find a prototype
+// member instead of falling back to the raw token.
+const REASON_LABEL: ReadonlyMap<string, string> = new Map([
+  ["not_live", "decoder stopped processing samples"],
+  ["reappeared", "dongle reappeared"],
+]);
+
+/** Slice 105's arming gate, when the watchdog reports it as unmet. */
+const NOT_ARMED_NOTE =
+  "Not armed: it will not restart the decoder until it has seen the decoder live once.";
 
 function yesNo(
   value: boolean | null | undefined,
@@ -59,7 +66,7 @@ function actionSummary(
   const reason =
     action.reason === null
       ? null
-      : (REASON_LABEL[action.reason] ?? action.reason);
+      : (REASON_LABEL.get(action.reason) ?? action.reason);
   const when =
     action.at === null
       ? null
@@ -88,26 +95,36 @@ export function SdrWatchdogHealthCard({
   watchdog,
   timezone,
 }: SdrWatchdogHealthCardProps) {
-  const status = STATUS[watchdog.status] ?? STATUS.unreadable;
-  const note = NOTE[watchdog.status];
-  const hasFigures = watchdog.status === "ok" || watchdog.status === "stale";
-  const label =
-    watchdog.status === "ok" && watchdog.dry_run === true
-      ? "Running (dry run)"
-      : status.label;
+  const known = STATUS[watchdog.status] ?? STATUS.unreadable;
+  const notArmed = watchdog.status === "ok" && watchdog.armed === false;
+  const status = notArmed
+    ? { tone: "warn" as const, label: "Not armed" }
+    : watchdog.status === "ok" && watchdog.dry_run === true
+      ? { tone: known.tone, label: "Running (dry run)" }
+      : known;
+  const note = notArmed ? NOT_ARMED_NOTE : NOTE[watchdog.status];
+  const stale = watchdog.status === "stale";
+  const hasFigures = watchdog.status === "ok" || stale;
+  // A stale report's figures are history, not the dongle's or decoder's
+  // state now: each one says so, and the block is muted.
+  const asOf = (label: string) =>
+    stale ? `${label} (as of last report)` : label;
 
   return (
     <HealthCard
       titleId="health-sdr-watchdog"
       title="SDR watchdog"
       description="Optional host service that restarts the decoder after a USB dongle drop (ADR-0018)."
-      status={<StatusPill tone={status.tone} label={label} />}
+      status={<StatusPill tone={status.tone} label={status.label} />}
     >
       {note !== undefined && (
         <p className="mb-2 text-xs text-muted-foreground">{note}</p>
       )}
       {hasFigures && (
-        <>
+        <div
+          data-testid="sdr-watchdog-figures"
+          className={stale ? "text-muted-foreground" : undefined}
+        >
           <DetailRow
             label="Last report"
             value={
@@ -117,15 +134,15 @@ export function SdrWatchdogHealthCard({
             }
           />
           <DetailRow
-            label="Dongle"
+            label={asOf("Dongle")}
             value={yesNo(watchdog.dongle?.present, "Present", "Absent")}
           />
           <DetailRow
-            label="Dongle reappearances"
+            label={asOf("Dongle reappearances")}
             value={watchdog.dongle?.reappearances ?? NOT_AVAILABLE}
           />
           <DetailRow
-            label="Decoder"
+            label={asOf("Decoder")}
             value={yesNo(
               watchdog.decoder?.live,
               "Live (samples advancing)",
@@ -134,23 +151,23 @@ export function SdrWatchdogHealthCard({
           />
           {watchdog.decoder?.last_advance_age_s != null && (
             <DetailRow
-              label="Last sample advance"
+              label={asOf("Last sample advance")}
               value={`${formatDurationCompact(watchdog.decoder.last_advance_age_s)} ago`}
             />
           )}
           <DetailRow
-            label="Restarts left this hour"
+            label={asOf("Restarts left this hour")}
             value={watchdog.budget_left ?? NOT_AVAILABLE}
           />
           <DetailRow
-            label="Last action"
+            label={asOf("Last action")}
             value={
               watchdog.last_action === null
                 ? "None since the watchdog started"
                 : actionSummary(watchdog.last_action, timezone)
             }
           />
-        </>
+        </div>
       )}
     </HealthCard>
   );

@@ -81,8 +81,55 @@ describe("SdrWatchdogHealthCard", () => {
     expect(pill(card)).toHaveTextContent("Not reporting");
     expect(pill(card)).toHaveAttribute("data-tone", "warn");
     expect(within(card).getByText(/stopped updating/)).toBeInTheDocument();
-    // The last figures it wrote are still shown.
+    // The last figures it wrote are still shown — but as history, muted.
     expect(within(card).getByText("Present")).toBeInTheDocument();
+    expect(
+      within(card).getByText("Dongle (as of last report)"),
+    ).toBeInTheDocument();
+    expect(
+      within(card).getByText("Decoder (as of last report)"),
+    ).toBeInTheDocument();
+    expect(within(card).getByTestId("sdr-watchdog-figures")).toHaveClass(
+      "text-muted-foreground",
+    );
+  });
+
+  it("labels current figures plainly while the watchdog reports", () => {
+    const card = renderCard();
+    expect(within(card).getByText("Dongle")).toBeInTheDocument();
+    expect(
+      within(card).queryByText(/as of last report/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("warns when slice 105's watchdog is not armed yet", () => {
+    const card = renderCard({ armed: false });
+
+    expect(pill(card)).toHaveTextContent("Not armed");
+    expect(pill(card)).toHaveAttribute("data-tone", "warn");
+    expect(
+      within(card).getByText(/will not restart the decoder until it has seen/),
+    ).toBeInTheDocument();
+  });
+
+  it("reads armed or absent as running", () => {
+    expect(pill(renderCard({ armed: true }))).toHaveTextContent("Running");
+  });
+
+  it("shows an unknown reason token verbatim, even a prototype name", () => {
+    const card = renderCard({
+      last_action: {
+        at: null,
+        target: "ultrafeeder",
+        reason: "constructor",
+        attempt: 1,
+        dry_run: false,
+        ok: true,
+      },
+    });
+    expect(
+      within(card).getByText("Restarted ultrafeeder — constructor"),
+    ).toBeInTheDocument();
   });
 
   it("names an unknown format", () => {

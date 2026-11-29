@@ -158,3 +158,20 @@ async def test_the_demo_drives_the_whole_service(
     assert history is not None
     assert [e["state"] for e in history["episodes"]] == ["up", "down", "up"]
     await service.stop()
+
+
+def test_the_demo_receiver_decodes_nothing_during_the_scripted_decoder_outage() -> None:
+    """Slice 107: never "Receiver up" beside "the local decoder is down"."""
+    from flightsite.demo.decoder_outage import DECODER_CYCLE_S, DECODER_OUTAGE_START_S
+
+    receiver = next(entry for entry in DEMO_ENTRIES if entry.kind == FeederKind.READSB)
+    hour_ms = (CYCLE_START_MS // (DECODER_CYCLE_S * 1000)) * DECODER_CYCLE_S * 1000
+    during = demo_result(receiver, hour_ms + (DECODER_OUTAGE_START_S + 60) * 1000)
+    outside = demo_result(receiver, hour_ms + (DECODER_OUTAGE_START_S - 60) * 1000)
+
+    assert during.state is FeederState.DEGRADED
+    assert during.receiver is not None
+    assert during.receiver.messages_per_min == 0
+    assert outside.state is FeederState.UP
+    assert outside.receiver is not None
+    assert (outside.receiver.messages_per_min or 0) > 0

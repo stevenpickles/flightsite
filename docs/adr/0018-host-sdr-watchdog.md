@@ -108,8 +108,8 @@ containers any power over the host. The full analysis, budgets and hardware test
 7. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
    image changes; FlightSite does not read the watchdog's state (a Health card for it is
    issue [#291](https://github.com/stevenpickles/flightsite/issues/291)).
-   *Amended (Proposed) 2026-11-28, slice 107, issue #291 — awaiting the owner's
-   acceptance in the PR:* FlightSite may **read** the watchdog's `status.json`, and
+   *Amended 2026-11-28, slice 107, issue #291 — **Accepted**, Fable decision,
+   2026-11-29:* FlightSite may **read** the watchdog's `status.json`, and
    nothing else, through an **opt-in, read-only** bind mount of
    `/run/flightsite-sdr-watchdog` into the backend container — commented out in
    `compose.yaml` by default, so an install without the watchdog is untouched and
@@ -118,8 +118,10 @@ containers any power over the host. The full analysis, budgets and hardware test
    interprets `status.json` version 1 only, ignores unknown fields (so additions in
    later slices do not break it), publishes an allowlisted subset as diagnostics'
    `sdr_watchdog` section (never the dongle's device path) and dates the document by
-   the file's mtime, since the watchdog's own timestamps are monotonic. The section never
-   moves the overall health status. The watchdog itself, its unit and its files are
+   the file's mtime, since the watchdog's own timestamps are monotonic; a document older
+   than 300 s (above a tick's worst case of an ~80 s observe plus an ~80 s restart) reads
+   `stale`. It reads slice 105's optional top-level `armed` flag when present. The
+   section never moves the overall health status. The watchdog itself, its unit and its files are
    unchanged; the mount gives FlightSite no write path to the watchdog or the decoder,
    and `state.json` (mode `0600`, root) stays unreadable to the backend user.
 

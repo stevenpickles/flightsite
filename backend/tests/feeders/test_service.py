@@ -31,7 +31,7 @@ from flightsite.feeders.model import (
 )
 from flightsite.feeders.protocol import FeederEntryLike, FeederProbe, ProbeContext
 from flightsite.feeders.repository import FeederRepository
-from flightsite.feeders.service import availability_pct
+from flightsite.feeders.service import NOT_SENDING_HOLD_MS, availability_pct
 
 from .conftest import (
     FIXTURE_NOW_MS,
@@ -781,36 +781,46 @@ async def test_a_cancelled_flush_still_lands_and_stop_does_not_wait_on_the_pool(
 
 # -------------------------------------------------- not sending (issue #290)
 
-SILENT_RECEIVER = ProbeResult(
-    state=FeederState.DEGRADED,
-    observability=Observability.HTTP,
-    message="No messages decoded in the last minute",
-    receiver=ReceiverUplink(messages_per_min=0, updated_ms=FIXTURE_NOW_MS),
-)
-LIVE_RECEIVER = ProbeResult(
-    state=FeederState.UP,
-    observability=Observability.HTTP,
-    receiver=ReceiverUplink(messages_per_min=900, updated_ms=FIXTURE_NOW_MS),
-)
-DEAD_RECEIVER = ProbeResult(
-    state=FeederState.DOWN,
-    observability=Observability.HTTP,
-    message="The decoder stopped updating its status",
-)
+POLL_S = 15
+HOLD_POLLS = NOT_SENDING_HOLD_MS // (POLL_S * 1000)  # polls after the first
 
 
-def station() -> Settings:
-    """The owner's station: the receiver plus every kind it feeds."""
-    return Settings(
-        entries=(
-            Entry(name="receiver", label="Receiver", kind="readsb"),
-            Entry(name="flightaware", label="FlightAware", kind="piaware"),
-            Entry(name="fr24", label="FlightRadar24", kind="fr24"),
-            Entry(name="adsbx", label="ADS-B Exchange", kind="ultrafeeder"),
-            Entry(name="opensky", label="OpenSky", kind="opensky_logs"),
-            Entry(name="container", label="Some container", kind="docker_health"),
+class ReceiverProbe:
+    """The ``readsb`` feeder, scripted by mode and stamped with the poll's clock."""
+
+    kind = "readsb"
+
+    def __init__(self, mode: str = "live") -> None:
+        self.name = "receiver"
+        self.mode = mode
+
+    async def probe(self, now_ms: int) -> ProbeResult:
+        if self.mode == "down":
+            return ProbeResult(
+                state=FeederState.DOWN,
+                observability=Observability.HTTP,
+                message="The decoder stopped updating its status",
+            )
+        silent = self.mode == "silent"
+        return ProbeResult(
+            state=FeederState.DEGRADED if silent else FeederState.UP,
+            observability=Observability.HTTP,
+            receiver=ReceiverUplink(messages_per_min=0 if silent else 900, updated_ms=now_ms),
         )
+
+
+def station(*, receiver: bool = True) -> Settings:
+    """The owner's station: the receiver plus every kind it feeds."""
+    entries: tuple[Entry, ...] = (
+        Entry(name="flightaware", label="FlightAware", kind="piaware"),
+        Entry(name="fr24", label="FlightRadar24", kind="fr24"),
+        Entry(name="adsbx", label="ADS-B Exchange", kind="ultrafeeder"),
+        Entry(name="opensky", label="OpenSky", kind="opensky_logs"),
+        Entry(name="container", label="Some container", kind="docker_health"),
     )
+    if receiver:
+        entries = (Entry(name="receiver", label="Receiver", kind="readsb"), *entries)
+    return Settings(entries=entries)
 
 
 class DecoderSwitch:
@@ -827,14 +837,17 @@ def make_station(
     database: Database,
     clock: ManualClock,
     counters: CounterRegistry,
-    factory: Factory,
+    *,
+    receiver: ReceiverProbe | None = None,
     decoder_down: Callable[[], bool] | None = None,
+    scripts: dict[str, list[ProbeResult]] | None = None,
     transitions: Transitions | None = None,
 ) -> FeederService:
     return FeederService(
         database=database,
-        settings=station(),
-        probe_factory=factory,
+        settings=station(receiver=receiver is not None),
+        probes=[receiver] if receiver is not None else None,
+        probe_factory=Factory(scripts),
         decoder_down=decoder_down,
         on_transition=transitions,
         clock=clock,
@@ -853,39 +866,49 @@ def not_sending(service: FeederService) -> dict[str, tuple[str, int] | None]:
     }
 
 
+def none_marked(service: FeederService) -> bool:
+    return set(not_sending(service).values()) == {None}
+
+
 def state_of(service: FeederService, name: str) -> FeederState:
     status = service.status(name)
     assert status is not None
     return status.state
 
 
-async def test_decoder_down_marks_every_decoder_fed_feeder_not_sending(
+async def polls(service: FeederService, clock: ManualClock, count: int) -> None:
+    for _ in range(count):
+        clock.advance(POLL_S)
+        await service.poll_once()
+
+
+async def test_a_sustained_decoder_outage_marks_feeders_after_the_hold_backdated(
     database: Database, clock: ManualClock, counters: CounterRegistry
 ) -> None:
     decoder = DecoderSwitch()
-    service = make_station(
-        database, clock, counters, Factory({"receiver": [LIVE_RECEIVER]}), decoder
-    )
+    service = make_station(database, clock, counters, decoder_down=decoder)
     await service.poll_once()
-    assert set(not_sending(service).values()) == {None}
+    assert none_marked(service)
 
     decoder.down = True
-    clock.advance(15)
+    await polls(service, clock, 1)
     down_at = clock.now_ms
-    await service.poll_once()
-    clock.advance(15)
-    await service.poll_once()
+    await polls(service, clock, HOLD_POLLS - 1)
+    assert none_marked(service)  # 45 s in: a decoder restart is not an outage
 
+    await polls(service, clock, 1)
     marked = not_sending(service)
     for name in ("flightaware", "fr24", "adsbx", "opensky"):
-        # The feeder's own state is untouched; the overlay dates from the
-        # first poll that saw the decoder down.
+        # The feeder's own state is untouched; the overlay is dated from the
+        # first poll that saw the decoder down, not from the end of the hold.
         assert marked[name] == ("decoder_down", down_at), name
         assert state_of(service, name) is FeederState.UP
-    # The decoder itself, and a container FlightSite cannot tie to it, are not.
-    assert marked["receiver"] is None
+    # A container FlightSite cannot tie to the decoder is not marked.
     assert marked["container"] is None
     assert service.summary()["not_sending"] == 4
+    condition = service.decoder_not_sending()
+    assert condition is not None
+    assert condition.since_ms == down_at
 
     report = {feeder["name"]: feeder for feeder in service.report()["feeders"]}
     assert report["flightaware"]["state"] == "up"
@@ -893,39 +916,80 @@ async def test_decoder_down_marks_every_decoder_fed_feeder_not_sending(
         "reason": "decoder_down",
         "since": "2026-09-21T14:13:35.000Z",
     }
-    assert report["receiver"]["not_sending"] is None
 
+    # Recovery clears at once — no hold on the way back.
     decoder.down = False
-    clock.advance(15)
-    await service.poll_once()
-    assert set(not_sending(service).values()) == {None}
+    await polls(service, clock, 1)
+    assert none_marked(service)
+    assert service.decoder_not_sending() is None
     await service.stop()
 
 
-async def test_a_receiver_feeder_down_or_silent_is_enough_without_ingest_health(
+async def test_a_one_poll_blip_sets_nothing_and_restarts_the_hold(
     database: Database, clock: ManualClock, counters: CounterRegistry
 ) -> None:
-    factory = Factory({"receiver": [SILENT_RECEIVER, DEAD_RECEIVER, DEAD_RECEIVER, LIVE_RECEIVER]})
-    service = make_station(database, clock, counters, factory)
+    decoder = DecoderSwitch()
+    service = make_station(database, clock, counters, decoder_down=decoder)
+    await service.poll_once()
+
+    decoder.down = True
+    await polls(service, clock, HOLD_POLLS - 1)
+    decoder.down = False
+    await polls(service, clock, 1)
+    decoder.down = True
+    await polls(service, clock, HOLD_POLLS)  # the blip reset the clock
+
+    assert none_marked(service)
+    await service.stop()
+
+
+async def test_a_fresh_up_receiver_with_messages_vetoes_ingest_down(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    """FlightSite failing to reach the decoder is not the decoder failing to feed."""
+    decoder = DecoderSwitch()
+    receiver = ReceiverProbe("live")
+    service = make_station(database, clock, counters, receiver=receiver, decoder_down=decoder)
+    await service.poll_once()
+
+    decoder.down = True
+    await polls(service, clock, HOLD_POLLS * 2)
+    assert none_marked(service)
+
+    # Once the receiver itself decodes nothing, nothing vetoes the ingest.
+    receiver.mode = "silent"
+    await polls(service, clock, 1)
+    silent_at = clock.now_ms
+    await polls(service, clock, HOLD_POLLS)
+    assert not_sending(service)["flightaware"] == ("decoder_down", silent_at)
+    assert not_sending(service)["receiver"] is None  # the decoder is not its own feeder
+    await service.stop()
+
+
+async def test_a_receiver_down_or_silent_is_enough_without_ingest_health(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    receiver = ReceiverProbe("silent")
+    service = make_station(database, clock, counters, receiver=receiver)
 
     await service.poll_once()
     silent_at = clock.now_ms
+    await polls(service, clock, HOLD_POLLS - 1)
+    assert none_marked(service)  # one quiet minute is not an outage
+    await polls(service, clock, 1)
     assert not_sending(service)["flightaware"] == ("decoder_silent", silent_at)
 
-    # The first ``down`` reading is held back by the debounce, so the receiver
-    # still reads ``degraded`` (and silent); the second commits ``down``.
-    clock.advance(15)
-    await service.poll_once()
-    assert not_sending(service)["flightaware"] == ("decoder_silent", silent_at)
-    clock.advance(15)
-    await service.poll_once()
+    # The first ``down`` reading is held back by the receiver's own debounce
+    # (still degraded and silent); the second commits ``down``.
+    receiver.mode = "down"
+    await polls(service, clock, 2)
     assert state_of(service, "receiver") is FeederState.DOWN
     # One run of not sending, whatever moves its cause: ``since`` stays put.
     assert not_sending(service)["flightaware"] == ("decoder_down", silent_at)
 
-    clock.advance(15)
-    await service.poll_once()
-    assert not_sending(service)["flightaware"] is None
+    receiver.mode = "live"
+    await polls(service, clock, 1)
+    assert none_marked(service)
     await service.stop()
 
 
@@ -933,18 +997,15 @@ async def test_only_up_or_degraded_feeders_carry_the_overlay(
     database: Database, clock: ManualClock, counters: CounterRegistry
 ) -> None:
     unknown = ProbeResult(state=FeederState.UNKNOWN, observability=Observability.NONE)
-    factory = Factory(
-        {
-            "receiver": [DEAD_RECEIVER],
-            "fr24": [DOWN],
-            "opensky": [unknown],
-            "flightaware": [DEGRADED],
-        }
+    service = make_station(
+        database,
+        clock,
+        counters,
+        receiver=ReceiverProbe("down"),
+        scripts={"fr24": [DOWN], "opensky": [unknown], "flightaware": [DEGRADED]},
     )
-    service = make_station(database, clock, counters, factory)
     await service.poll_once()
-    clock.advance(15)
-    await service.poll_once()
+    await polls(service, clock, HOLD_POLLS + 2)
 
     marked = not_sending(service)
     assert marked["fr24"] is None  # offline says more
@@ -963,15 +1024,16 @@ async def test_a_probes_own_no_data_sent_evidence_is_an_overlay_too(
         observability=Observability.DOCKER,
         not_sending=NotSendingReason.NO_DATA_SENT,
     )
-    factory = Factory({"receiver": [LIVE_RECEIVER], "opensky": [idle, UP]})
-    service = make_station(database, clock, counters, factory)
+    service = make_station(
+        database, clock, counters, receiver=ReceiverProbe(), scripts={"opensky": [idle, UP]}
+    )
 
+    # Already spans two statistics blocks: no hold of its own.
     await service.poll_once()
     assert not_sending(service)["opensky"] == ("no_data_sent", clock.now_ms)
     assert not_sending(service)["flightaware"] is None
 
-    clock.advance(15)
-    await service.poll_once()
+    await polls(service, clock, 1)
     assert not_sending(service)["opensky"] is None
     await service.stop()
 
@@ -981,13 +1043,11 @@ async def test_not_sending_opens_no_episode_and_announces_nothing(
 ) -> None:
     decoder = DecoderSwitch()
     transitions = Transitions()
-    factory = Factory({"receiver": [LIVE_RECEIVER]})
-    service = make_station(database, clock, counters, factory, decoder, transitions)
+    service = make_station(database, clock, counters, decoder_down=decoder, transitions=transitions)
     await service.poll_once()
     decoder.down = True
-    for _ in range(3):
-        clock.advance(15)
-        await service.poll_once()
+    await polls(service, clock, HOLD_POLLS + 2)
+    assert not_sending(service)["flightaware"] is not None
 
     history = await service.history("flightaware", "24h")
     assert history is not None
@@ -1003,10 +1063,9 @@ async def test_a_failing_decoder_reading_is_not_evidence(
     def broken() -> bool:
         raise RuntimeError("ingestion is restarting")
 
-    service = make_station(
-        database, clock, counters, Factory({"receiver": [LIVE_RECEIVER]}), broken
-    )
+    service = make_station(database, clock, counters, decoder_down=broken)
     await service.poll_once()
+    await polls(service, clock, HOLD_POLLS + 1)
 
-    assert set(not_sending(service).values()) == {None}
+    assert none_marked(service)
     await service.stop()

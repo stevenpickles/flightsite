@@ -1730,6 +1730,10 @@ class DiagnosticsSdrWatchdog(_Model):
     updated_at: IsoTimestamp | None = None
     age_s: float | None = None
     dry_run: bool | None = None
+    #: Slice 105's optional flag: ``false`` until the watchdog has seen the
+    #: decoder live once (it will not restart before that); ``null`` when the
+    #: watchdog does not publish it.
+    armed: bool | None = None
     budget_left: int | None = None
     dongle: DiagnosticsSdrWatchdogDongle | None = None
     decoder: DiagnosticsSdrWatchdogDecoder | None = None

@@ -35,7 +35,13 @@ kept saying online (issue #290). So the probe also compares the cumulative
 read: a count that stood still across a block interval while online is
 ``not_sending = no_data_sent`` (an overlay on ``up``, see
 :mod:`flightsite.feeders.service`). A count that went down — the feeder
-restarted — and a first block prove nothing either way.
+restarted — a first block, and two blocks less than
+:data:`MIN_IDLE_GAP_MS` apart prove nothing either way.
+
+This is a **best-effort** heuristic (ADR-0017, 2026-11-28 amendment): that
+``bytes sent`` is cumulative, and that the feeder sends no keepalive bytes
+while it has nothing to forward, are read from the format, not verified
+against a log captured during a real outage.
 """
 
 from __future__ import annotations
@@ -63,6 +69,10 @@ LOOKBACK_S: Final = 30 * 60
 
 #: Log lines asked for per read (the feeder is quiet between blocks).
 LOG_TAIL: Final = 400
+
+#: Two blocks closer than this (a feeder restart re-logging, a clock step)
+#: are too close to call a standing-still count "nothing sent".
+MIN_IDLE_GAP_MS: Final = 5 * 60 * 1000
 
 _HEADER: Final = re.compile(r"\bStatistics\b")
 _ONLINE: Final = re.compile(r"\bcurrently\s+(online|offline)\b", re.IGNORECASE)
@@ -141,7 +151,7 @@ def bytes_stood_still(block: StatisticsBlock, previous: StatisticsBlock | None) 
         return False
     if block.logged_ms is None or previous.logged_ms is None:
         return False
-    if block.logged_ms <= previous.logged_ms:
+    if block.logged_ms - previous.logged_ms < MIN_IDLE_GAP_MS:
         return False
     return block.bytes_sent == previous.bytes_sent
 
@@ -249,6 +259,7 @@ class OpenSkyLogsProbe:
 __all__ = [
     "LOG_TAIL",
     "LOOKBACK_S",
+    "MIN_IDLE_GAP_MS",
     "STALE_AFTER_MS",
     "OpenSkyLogsProbe",
     "StatisticsBlock",

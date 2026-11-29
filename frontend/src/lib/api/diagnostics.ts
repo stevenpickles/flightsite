@@ -309,6 +309,10 @@ export interface DiagnosticsSdrWatchdog {
   updated_at: string | null;
   age_s: number | null;
   dry_run: boolean | null;
+  /** Slice 105's arming gate: `false` until the watchdog has seen the
+   * decoder live once. Absent or `null` from a watchdog (or backend) that
+   * does not report it. */
+  armed?: boolean | null;
   budget_left: number | null;
   dongle: { present: boolean | null; reappearances: number | null } | null;
   decoder: { live: boolean | null; last_advance_age_s: number | null } | null;
