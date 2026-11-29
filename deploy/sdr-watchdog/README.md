@@ -115,7 +115,7 @@ works unmodified.
 
 Recommended: set `SDRWD_USB_SERIAL` to your dongle's serial; without it, two
 matching dongles make the watchdog refuse to act. Name containers by their name
-(`docker ps`), not their id: an id (or id prefix) is matched too, but compose gives a
+(`docker ps`), not their id: an id (or a prefix of 12+ hex digits) is matched too, but compose gives a
 recreated container a new one, after which the watchdog sees it as missing.
 `SDRWD_TICK_S` must be at most half of `SDRWD_LIVENESS_WINDOW_S`. Unknown `SDRWD_*` names and
 out-of-range values are rejected: the service exits with code 2 and the journal

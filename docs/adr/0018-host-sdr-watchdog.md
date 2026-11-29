@@ -124,21 +124,25 @@ containers any power over the host. The full analysis, budgets and hardware test
    `docker start` on it once. It decides on the first observation after
    `docker restart` returned with the daemon's answer (any exit code); only when the
    client got no answer (timeout, or the watchdog died during the call) does it wait
-   until 45 s after the restart was issued for the stop phase to end, kept in
-   `state.json` for at most 90 s across a watchdog restart. A decoder seen running
+   until 45 s after the restart was issued for the stop phase to end; such a check
+   expires 45 s after the call returned, or, loaded from `state.json` across a
+   watchdog restart, 90 s after issue. An answered check is dropped if that first
+   observation fails (Docker unreachable, a failed tick). A decoder seen running
    after the restart's answer, started by anything after it, or missing, is never
    started. The remaining window in which an operator's `docker stop` could be undone
    is therefore: between `docker restart` returning and the next observation (about
-   one tick), or, for an unanswered restart, during the call and up to 45 s (90 s
-   across a watchdog restart) after it was issued; both are logged
-   (`restart_incomplete`). (c) One slot of the hourly budget is reserved for a
+   one tick), or, for an unanswered restart, during the call and until the first
+   observation that sees the decoder (at most 45 s after the call returned; 90 s
+   after issue across a watchdog restart); both are logged (`restart_incomplete`).
+   (c) One slot of the hourly budget is reserved for a
    dead decoder (#298). (d) The measured stats.json cadence is warned about above half
    the liveness window and blocks dead-decoder restarts above the window (#297).
    Samples are cross-checked against the monotonic clock and age out when documents
    stop, and `SDRWD_TICK_S` must be at most half the liveness window.
    (e) ambiguous → single without an earlier unambiguous sighting (and without an
    absence before it) is a first sighting (#299). (f) One `docker inspect` per tick
-   for all containers, matched by name or id prefix (#295).
+   for all containers, matched by name, or by id prefix for a value of 12–64 hex
+   digits (#295).
 
 ## Consequences
 

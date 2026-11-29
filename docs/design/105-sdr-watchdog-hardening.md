@@ -77,16 +77,21 @@ Mechanism (`policy._fold_restart_check`):
    - **not running with the old StartedAt**: the daemon stopped it and answered without
      starting it. Log `restart_incomplete`, `decoder_start`, and issue **one**
      `docker start <decoder>` (`start_failed` if that fails; never retried).
-   - missing, or Docker unreachable at that observation: dropped, no start.
+   - missing, Docker unreachable at that observation, or the tick failed outright
+     (`tick_error`): dropped, no start. An answered check needs no other expiry.
    An answered check loaded from `state.json` by a new process is dropped: the
    watchdog was restarted in between, so a stop seen now could be anyone's.
 3. **Unanswered** (the client timed out, or the watchdog died during the call; this is
    the #296 case): the daemon's `-t 20` stop phase may still be running, so a
    **running** decoder with the old StartedAt is not yet evidence of anything. The
    check waits until **45 s** after the restart was issued (stop phase ≤ ~20 s, then
-   the daemon's start: 0.2 s in every run of §2.1), then resolves as in 2. It is kept
-   in `state.json`, so a watchdog killed mid-restart (systemd's final SIGKILL, a crash)
-   resolves it in the next process, but only within **90 s** of issue (45 s +
+   the daemon's start: 0.2 s in every run of §2.1), then resolves as in 2. In the
+   process that issued it, it expires **45 s after the call returned** (the client
+   itself may take up to `SDRWD_DOCKER_TIMEOUT_S` ≤ 80 s, so an expiry counted from
+   issue could pass after one or two failed inspects and leave the decoder stopped:
+   review finding, now a test for timeout 60 s + 2 failed ticks and 80 s + 1). It is
+   kept in `state.json`, so a watchdog killed mid-restart (systemd's final SIGKILL, a
+   crash) resolves it in the next process, but only within **90 s** of issue (45 s +
    `RestartSec=10` + margin): after a longer outage it is dropped unacted.
 4. The check is cleared in `state.json` before the start runs, so a crash mid-start
    cannot start twice. A stop request (SIGTERM) before the start keeps the check for the
@@ -100,12 +105,14 @@ restart's and undone; both are logged as `restart_incomplete`):
 - *answered restart*: a stop between the moment `docker restart` returns and the next
   observation (the loop observes again at once after a long tick, so at most about
   one `SDRWD_TICK_S`);
-- *unanswered restart*: a stop during the restart call itself and up to 45 s after it
-  was issued (or, across a watchdog restart, until the new process's first tick, at
-  most 90 s after issue).
+- *unanswered restart*: a stop during the restart call itself, or after it until the
+  first observation that can see the decoder (at most 45 s after the call returned,
+  when Docker keeps failing), or, across a watchdog restart, until the new process's
+  first tick (at most 90 s after issue).
 
-Review probes that are now tests: a stop 10 s after a refused restart, and a stop while
-the watchdog was down for 300 s after a refused restart, are never undone; an
+Review probes that are now tests: a stop 10 s after a refused restart, a stop while
+the watchdog was down for 300 s after a refused restart, a stop after 8 failed ticks
+and a stop while Docker was unreachable at the first observation are never undone; an
 unanswered check is dropped after a 300 s watchdog outage.
 
 ## 3. #294 — arming gate
@@ -159,35 +166,44 @@ backoff, which is the documented, intended cost (103 §3).
 ## 5. #297 — stats.json cadence
 
 The cadence is the interval between distinct documents, measured from readsb's own
-`now` field: the median of the last 5 deltas. It is only meaningful while the watchdog
-sees every document, i.e. while `SDRWD_TICK_S` is shorter than the cadence; otherwise
-the deltas become multiples of the tick (review probe: tick 30 s, window 25 s, a
-healthy 10 s readsb read as `too_slow`). `load_config` therefore rejects
-`SDRWD_TICK_S > SDRWD_LIVENESS_WINDOW_S / 2` (exit 2): the tick is then always shorter
-than any cadence that matters to the verdicts below.
+`now` field: the **smallest** of the last 5 deltas. When the tick is longer than
+readsb's cadence the watchdog misses documents and the deltas become multiples of it
+(a 15 s tick on a 10 s readsb gives 10, 20, 10, 20 …: judged on the median that read
+as `slow`/`ok` alternately, 393 log lines in 400 ticks, review probe). A missed
+document only ever *inflates* a delta, so the smallest is the best estimate. For a
+long tick even that is a multiple of it (review probe: tick 30 s, window 25 s, a
+healthy 10 s readsb read as `too_slow`), so `load_config` rejects
+`SDRWD_TICK_S > SDRWD_LIVENESS_WINDOW_S / 2` (exit 2): every tick then sees at least
+one document per half window, and a cadence above the thresholds below is measured as
+such.
 
 A delta is a sample only when:
 
 - both documents belong to one run of fetches without an error, and the earlier is
   not the first of that run (a readsb restart or an outage does not inflate it, and
   the first document after a gap may be any age);
-- it agrees with the watchdog's own monotonic clock: at most the time between the two
-  sightings + `SDRWD_TICK_S` + half the window. A wall-clock step in readsb's `now`
-  (NTP after boot on a Pi without RTC; review probe `[10, 7200]`) is not a sample.
+- it agrees with the watchdog's own monotonic clock: within `SDRWD_TICK_S` + half the
+  window of the time between the two sightings, either way (both documents were seen
+  within a tick of being written). A wall-clock step in readsb's `now`, forwards or
+  backwards (NTP after boot on a Pi without RTC; review probe `[10, 7200]`), is not a
+  sample, even as the very first one.
 
 Because each sample is a cross-checked measurement, **one is enough** for a verdict.
-Waiting for more would let a too-slow cadence restart the decoder before it is known,
-and that restart begins a new run, so it could loop.
+The reason is fewer needless restarts: with two required, a too-slow cadence can still
+cost a restart of a healthy decoder before the second sample arrives (Fable's
+simulation found no variant that loops; it is a matter of a few avoidable restarts).
 
 The samples **age out**: when no distinct document has arrived for
-`max(SDRWD_LIVENESS_WINDOW_S, 3 × median)` (stats.json frozen, or the URL unreachable)
-they are dropped and the status is `unknown` again, so a `too_slow` verdict can never
-block the restart of a decoder that has really stopped (review probe: frozen
-stats.json after `too_slow` → 0 restarts in 3 h; now restarted). Statuses:
+`max(SDRWD_LIVENESS_WINDOW_S, 3 × cadence)` (stats.json frozen, or the URL unreachable)
+they are dropped, the run of fetches ends (so the stall's end is not a sample of its
+own: it had become a single `too_slow 40` and one skipped restart, review finding), and
+the status is `unknown` again, so a `too_slow` verdict can never block the restart of a
+decoder that has really stopped (review probe: frozen stats.json after `too_slow` → 0
+restarts in 3 h; now restarted). Statuses:
 
-- `slow`: median > `SDRWD_LIVENESS_WINDOW_S / 2` → `event=stats_cadence status=slow`
+- `slow`: cadence > `SDRWD_LIVENESS_WINDOW_S / 2` → `event=stats_cadence status=slow`
   (a document gap plus a tick can then read dead). Restarts still allowed.
-- `too_slow`: median > `SDRWD_LIVENESS_WINDOW_S` → logged, and **`not_live` restarts are
+- `too_slow`: cadence > `SDRWD_LIVENESS_WINDOW_S` → logged, and **`not_live` restarts are
   refused** (`reason=stats_cadence`): every gap between documents reads dead, so each
   such restart would hit a healthy decoder (the probe: 8 restarts in 2 h with a 60 s
   cadence). Reappearance restarts do not depend on liveness and are unaffected.
@@ -205,10 +221,15 @@ Fix: raise `SDRWD_LIVENESS_WINDOW_S` above the cadence (the log line names both)
 <decoder> <feeders…>`: one process instead of 1 + up to 4. Docker prints a line for
 every container it found and exits 1 if any name is missing, naming each on stderr
 (`Error response from daemon: No such container: <name>`, captured from 29.9.3), so the
-output is read per configured value: a line whose name matches it, else the one line
-whose id starts with it (Docker's own order: name, then id prefix; a container
-configured by id is matched, review finding) → state; named on stderr → missing;
-otherwise (an unparsable line, a daemon error) → unknown. The decoder unknown →
+output is read per configured value: a line whose name matches it; else, **only if the
+value looks like an id** (12–64 lower-case hex digits, as `docker ps` shows them), the
+one container whose id starts with it (Docker's own order: name, then id prefix) →
+state; named on stderr → missing; otherwise (an unparsable line, an ambiguous prefix,
+a daemon error) → unknown. Lines are deduplicated by id first: Docker prints a
+container once per argument, so a decoder given by id and also listed as a feeder by
+name is one container. The hex gate is a regression fix from the second review: a
+short hex-looking *name* (`cafe`, `1090`) whose container was gone matched an
+unrelated container's id, which was then restarted. The decoder unknown →
 `docker_unreachable`, as before; a feeder unknown → health `unknown`. A slower feeder
 cadence was not needed once the marginal cost of a name is one more line. (An id
 changes when compose recreates the container, so the README recommends names.)
@@ -255,12 +276,15 @@ through the ambiguous state).
   `budget_reserve`.
 - Unit: `StateDirectory=flightsite-sdr-watchdog`, `StateDirectoryMode=0755`.
 - Configuration: `SDRWD_TICK_S` must be ≤ `SDRWD_LIVENESS_WINDOW_S / 2` (§5);
-  `SDRWD_DECODER_CONTAINER` / `SDRWD_FEEDER_CONTAINERS` may be a name or an id prefix (§6).
+  `SDRWD_DECODER_CONTAINER` / `SDRWD_FEEDER_CONTAINERS` may be a name or an id prefix of
+  12–64 hex digits (§6).
 
 ## 9. Verification
 
 `deploy/sdr-watchdog` suite (ruff, ruff format, mypy --strict, pytest; Python 3.11
 locally, 3.11 + 3.13 in CI), new scenarios in `tests/test_hardening.py`; shellcheck
-(koalaman/shellcheck:stable) and `bash -n` clean on install/uninstall. No hardware run
+(koalaman/shellcheck:stable) and `bash -n` clean on install/uninstall. Each fix from
+the second review round has a test that fails when the fix's key line is reverted
+(11 mutants, all killed). No hardware run
 in this slice: none of the changes touches the USB path, and §2.1 is the Docker
 evidence #296 asked for.

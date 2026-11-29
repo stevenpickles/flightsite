@@ -3183,7 +3183,7 @@ slices:
       - "any change to FlightSite containers, backend or frontend"
     acceptance_criteria:
       - "a wrong SDRWD_STATS_URL never restarts a healthy decoder; a host that was armed once still restarts a decoder that is dead from boot"
-      - "a watchdog restart that leaves the decoder stopped is logged and followed by at most one `docker start` of that container; an operator stop is undone only if it lands within about one tick after an answered restart, or within 45 s (90 s across a watchdog restart) of an unanswered one"
+      - "a watchdog restart that leaves the decoder stopped is logged and followed by at most one `docker start` of that container; an operator stop is undone only if it lands within about one tick after an answered restart, or, for an unanswered one, before the first observation that sees the decoder (at most 45 s after the call returned, 90 s after issue across a watchdog restart)"
       - "the issue #298 probe scenario: the dead-decoder restart is not blocked by reappearance restarts using up the budget"
       - "ambiguous -> single at start logs dongle_present, not dongle_reappeared, and no reappearance restart"
       - "a stats cadence slower than half the liveness window is warned about; slower than the window blocks not_live restarts"
