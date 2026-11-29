@@ -101,7 +101,7 @@ payload fields**, so the resolved type's provenance key is ``aircraft_type``
 (what §3.3 calls the field) rather than ``type_code`` (what the resolved table
 calls the column) — :data:`METADATA_PROVENANCE_KEYS` is that translation.
 **Only published fields get an entry**: the resolved row also carries
-``manufacture_year`` and ``owner``, which this payload does not show, and a
+``owner``, which this payload does not show, and a
 provenance entry for a field that is not there would name the source of
 nothing.
 
@@ -190,6 +190,7 @@ METADATA_PROVENANCE_KEYS: Final[Mapping[str, str]] = {
     "registration": "registration",
     "type_code": "aircraft_type",
     "model": "model",
+    "manufacture_year": "manufacture_year",
     "operator": "operator",
     "operator_group": "operator_group",
     "classification": "classification",
@@ -437,6 +438,7 @@ def aircraft_payload(
         "sighting_id": sighting_id,
         "aircraft_type": None if resolved is None else resolved.type_code,
         "model": None if resolved is None else resolved.model,
+        "manufacture_year": None if resolved is None else resolved.manufacture_year,
         "operator": None if resolved is None else resolved.operator_name,
         "operator_group": None if metadata is None else metadata.operator_group,
         "classification": None if metadata is None else metadata.classification.payload(),

@@ -326,6 +326,7 @@ Aircraft object (the same shape used by the WebSocket):
   "sighting_id": 88213,
   "aircraft_type": "C17",
   "model": "Boeing C-17A Globemaster III",
+  "manufacture_year": 2005,
   "operator": "United States Air Force",
   "operator_group": "US Military",
   "classification": {
@@ -348,6 +349,7 @@ Aircraft object (the same shape used by the WebSocket):
   },
   "provenance": {
     "registration": "mictronics",
+    "manufacture_year": "faa",
     "operator": "mictronics",
     "classification": "mictronics",
     "distance_nm": "derived",
@@ -356,6 +358,10 @@ Aircraft object (the same shape used by the WebSocket):
 }
 ```
 
+- `manufacture_year` (slice 109): the airframe's year of manufacture from the resolved
+  metadata the live path already holds in memory (no extra lookup per tick) -
+  `integer | null`, `null` when no source knows it. The aircraft detail panel derives
+  the age from it; provenance is attributed under the same key.
 - `route`: the current sighting's externally reported route (§2.6 shape) — always
   present, members `null` until enrichment lands (slice 026); never a locally
   inferred value (that is the separate nearest-airport context, slice 027).

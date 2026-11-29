@@ -93,6 +93,9 @@ class DemoAirframe:
     #: profiles, and a shared tail number across several aircraft would look
     #: like a bug rather than a gap.
     registration: str | None
+    #: ``None`` when unknown, as for every type-only identity; a registry
+    #: supplies it for an airframe it knows by registration.
+    manufacture_year: int | None = None
 
 
 def _typed(type_code: str, model: str) -> DemoAirframe:
@@ -109,39 +112,43 @@ def _typed(type_code: str, model: str) -> DemoAirframe:
 #: military silhouette the map draws: transport, tanker, an airliner-planform
 #: patrol jet, tiltrotor, fighter, bomber and tandem rotor.
 MILITARY_AIRFRAMES: Final[tuple[DemoAirframe, ...]] = (
-    DemoAirframe("United States Air Force", "C17", "Boeing C-17A Globemaster III", "05-5153"),
-    DemoAirframe("United States Air Force", "K35R", "Boeing KC-135R Stratotanker", "62-3552"),
-    DemoAirframe("US Navy", "P8", "Boeing P-8A Poseidon", "169329"),
-    DemoAirframe("Royal Air Force", "A400", "Airbus A400M Atlas", "ZM415"),
-    DemoAirframe("United States Marine Corps", "V22", "Bell Boeing MV-22B Osprey", "168331"),
-    DemoAirframe("United States Air Force", "F16", "Lockheed F-16C Fighting Falcon", "91-0352"),
-    DemoAirframe("United States Air Force", "B52", "Boeing B-52H Stratofortress", "60-0059"),
-    DemoAirframe("United States Army", "H47", "Boeing CH-47F Chinook", "13-08432"),
-    DemoAirframe("United States Marine Corps", "F35", "Lockheed F-35B Lightning II", "169590"),
-    DemoAirframe("US Navy", "F18", "Boeing F/A-18E Super Hornet", "168875"),
-    DemoAirframe("United States Air Force", "E3TF", "Boeing E-3G Sentry", "77-0351"),
-    DemoAirframe("Royal Air Force", "EUFI", "Eurofighter Typhoon FGR4", "ZK356"),
-    DemoAirframe("United States Air Force", "C130", "Lockheed C-130H Hercules", "92-1532"),
-    DemoAirframe("US Navy", "P3", "Lockheed P-3C Orion", "161764"),
+    DemoAirframe("United States Air Force", "C17", "Boeing C-17A Globemaster III", "05-5153", 2005),
+    DemoAirframe("United States Air Force", "K35R", "Boeing KC-135R Stratotanker", "62-3552", 1962),
+    DemoAirframe("US Navy", "P8", "Boeing P-8A Poseidon", "169329", 2016),
+    DemoAirframe("Royal Air Force", "A400", "Airbus A400M Atlas", "ZM415", 2014),
+    DemoAirframe("United States Marine Corps", "V22", "Bell Boeing MV-22B Osprey", "168331", 2012),
+    DemoAirframe(
+        "United States Air Force", "F16", "Lockheed F-16C Fighting Falcon", "91-0352", 1991
+    ),
+    DemoAirframe("United States Air Force", "B52", "Boeing B-52H Stratofortress", "60-0059", 1961),
+    DemoAirframe("United States Army", "H47", "Boeing CH-47F Chinook", "13-08432", 2013),
+    DemoAirframe(
+        "United States Marine Corps", "F35", "Lockheed F-35B Lightning II", "169590", 2016
+    ),
+    DemoAirframe("US Navy", "F18", "Boeing F/A-18E Super Hornet", "168875", 2017),
+    DemoAirframe("United States Air Force", "E3TF", "Boeing E-3G Sentry", "77-0351", 1983),
+    DemoAirframe("Royal Air Force", "EUFI", "Eurofighter Typhoon FGR4", "ZK356", 2013),
+    DemoAirframe("United States Air Force", "C130", "Lockheed C-130H Hercules", "92-1532", 1992),
+    DemoAirframe("US Navy", "P3", "Lockheed P-3C Orion", "161764", 1987),
 )
 
 #: Government operators — ``government=True`` and no military claim, which is
 #: the distinction the ``government`` template is about.
 GOVERNMENT_AIRFRAMES: Final[tuple[DemoAirframe, ...]] = (
-    DemoAirframe("NASA", "GLF5", "Gulfstream G-V", "N95NA"),
-    DemoAirframe("NOAA", "P3", "Lockheed WP-3D Orion", "N42RF"),
-    DemoAirframe("Federal Aviation Administration", "C560", "Cessna 560 Citation V", "N87"),
-    DemoAirframe("Civil Air Patrol", "C182", "Cessna 182T Skylane", "N999CP"),
+    DemoAirframe("NASA", "GLF5", "Gulfstream G-V", "N95NA", 1999),
+    DemoAirframe("NOAA", "P3", "Lockheed WP-3D Orion", "N42RF", 1975),
+    DemoAirframe("Federal Aviation Administration", "C560", "Cessna 560 Citation V", "N87", 1992),
+    DemoAirframe("Civil Air Patrol", "C182", "Cessna 182T Skylane", "N999CP", 2004),
 )
 
 #: Law-enforcement operators. The first two are curated by name; the last two
 #: match the directory's whole-word ``police``/``sheriff`` phrase patterns,
 #: which is the commoner real-world case and worth having in the scenario.
 POLICE_AIRFRAMES: Final[tuple[DemoAirframe, ...]] = (
-    DemoAirframe("US Customs and Border Protection", "EC45", "Airbus H145", "N145CB"),
-    DemoAirframe("National Police Air Service", "EC35", "Airbus H135", "G-POLC"),
-    DemoAirframe("Los Angeles County Sheriff", "B06", "Bell 206L-4 LongRanger", "N950LA"),
-    DemoAirframe("Kent Police", "H125", "Airbus H125", "G-KPOL"),
+    DemoAirframe("US Customs and Border Protection", "EC45", "Airbus H145", "N145CB", 2015),
+    DemoAirframe("National Police Air Service", "EC35", "Airbus H135", "G-POLC", 2010),
+    DemoAirframe("Los Angeles County Sheriff", "B06", "Bell 206L-4 LongRanger", "N950LA", 2008),
+    DemoAirframe("Kent Police", "H125", "Airbus H125", "G-KPOL", 2012),
 )
 
 #: Scheduled traffic at FL280-410: type only, so the map draws the airliner
@@ -248,6 +255,7 @@ def demo_metadata_records(
                 registration=airframe.registration,
                 type_code=airframe.type_code,
                 model=airframe.model,
+                manufacture_year=airframe.manufacture_year,
                 operator_name=airframe.operator_name,
                 # Left unset on purpose — see the module docstring.
                 military_flag=None,
