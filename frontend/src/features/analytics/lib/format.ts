@@ -151,11 +151,14 @@ export interface DescribedError {
  * someone reading a log, not for the person looking at this card, and it
  * leaked verbatim into the UI before this fix (`AnalyticsApiError`/
  * `ReceiverStatsApiError` take their `message` straight from the response
- * body). A tiny local stand-in for `lib/api/client.ts`'s `describeError`
- * (agent B's app-shell/API-client work package, not yet landed when this
- * shipped) — the integrator should fold call sites into the shared one once
- * it exists. */
-export function describeError(
+ * body).
+ *
+ * Deliberately not `lib/api/client.ts`'s `describeError` (issue #212): that
+ * one maps an `ApiError`/`NetworkError` to its own fixed text, while a card
+ * must show *its own* page-specific fallback for every failure and keep the
+ * raw text only as a hover detail. Different contracts that happen to share
+ * a name; folding them would change what the cards say. */
+export function describeCardError(
   isError: boolean,
   error: Error | null,
   fallback: string,
