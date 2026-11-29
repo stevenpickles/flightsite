@@ -16,6 +16,7 @@ import {
   buildWebhookPatch,
   isWebhookDirty,
   validateHeaderName,
+  validateHeaderValue,
   validateHttpUrl,
   webhookDraftFromConfig,
   type WebhookDraft,
@@ -81,6 +82,12 @@ export function WebhookSection({ config, secretsSet }: WebhookSectionProps) {
   const headerNameField = fieldMessage(
     validateHeaderName(draft.headerName),
     fieldErrors["webhook.header_name"],
+  );
+  const headerValueField = fieldMessage(
+    draft.headerValueTouched
+      ? validateHeaderValue(draft.headerValueInput)
+      : null,
+    fieldErrors["webhook.header_value"],
   );
   const linkField = fieldMessage(
     validateHttpUrl(draft.linkBaseUrl),
@@ -311,6 +318,11 @@ export function WebhookSection({ config, secretsSet }: WebhookSectionProps) {
                   headerValueTouched: true,
                 });
               }}
+              aria-invalid={headerValueField.message !== null}
+            />
+            <FieldError
+              id="settings-webhook-header-value-error"
+              message={headerValueField.message}
             />
             {headerStored && !draft.headerValueTouched && (
               <button
@@ -402,7 +414,10 @@ export function WebhookSection({ config, secretsSet }: WebhookSectionProps) {
         justSaved={mutation.isSuccess && !isDirty}
         errorMessage={generalErrorMessage(mutation.error, fieldErrors)}
         hasBlockingError={
-          urlField.blocking || headerNameField.blocking || linkField.blocking
+          urlField.blocking ||
+          headerNameField.blocking ||
+          headerValueField.blocking ||
+          linkField.blocking
         }
         onSave={handleSave}
       />

@@ -1,4 +1,4 @@
-"""How often the webhook may speak: coalescing per condition, a cap on the rest.
+"""How often the webhook may speak, and what it owes the receiver.
 
 The activity feed already makes every event exactly-once — one raise and one
 restore per self-alert episode, one event per alert match — and the
@@ -9,19 +9,30 @@ and a busy sky under ``scope: all`` can match dozens of rules an hour. This
 policy is the last line, and it is pure — the clock is an argument — so it is
 tested without sleeping.
 
-Two rules
----------
+Self-alerts: one slot per condition, retried until delivered
+------------------------------------------------------------
 
-* **Per condition** (messages with a ``coalesce_key``): at most one message
-  per key per :data:`KEY_MIN_INTERVAL_MS`. A message that arrives sooner is
-  *deferred*, not dropped — a later one for the same key replaces it — and when
-  the interval has passed the deferred message is sent **only if it changes
-  what the receiver was last told**. A raise-restore-raise flap inside the
-  interval therefore costs one message and the final state is always
-  delivered: an owner can be told late, but never left believing a decoder is
-  back when it is down.
-* **Everything else** (aircraft alerts): at most :data:`HOURLY_CAP` in any
-  rolling hour; beyond that the message is dropped and counted.
+Every message with a ``coalesce_key`` (a self-alert condition, or one feeder's
+outage) lives in that key's **single pending slot** until it is delivered. A
+newer message for the same key replaces the pending one. The slot is offered
+for delivery at most once per :data:`KEY_MIN_INTERVAL_MS` (measured from the
+previous *attempt*), and when it is offered it is sent **only if it differs
+from what the receiver was last successfully told** — so a
+raise-restore-raise flap inside the interval costs one message.
+
+"What the receiver was told" is recorded **only on a successful delivery**.
+A message whose attempts all fail goes back into its slot (unless a newer one
+is already waiting) and is offered again an interval later — indefinitely, but
+never more than one message per condition. An owner can therefore be told late,
+but is never left believing a decoder is back when it is down because the
+message that said otherwise was lost.
+
+Aircraft alerts: a rolling cap
+------------------------------
+
+Messages without a key are capped at :data:`HOURLY_CAP` per rolling hour and
+dropped (counted) beyond it — except ``critical`` ones (an emergency squawk),
+which are never rate-limited and do not use up the cap.
 """
 
 from __future__ import annotations
@@ -32,12 +43,12 @@ from typing import Final
 
 from flightsite.webhook.message import WebhookMessage
 
-#: Minimum spacing of two messages about the same condition. Longer than any
+#: Minimum spacing of two attempts about the same condition. Longer than any
 #: one decoder reconnect cycle the self-alert hysteresis lets through, short
 #: enough that a real recovery is reported within minutes.
 KEY_MIN_INTERVAL_MS: Final = 5 * 60 * 1000
 
-#: Aircraft-alert messages allowed per rolling hour.
+#: Non-critical aircraft-alert messages allowed per rolling hour.
 HOURLY_CAP: Final = 30
 
 _HOUR_MS: Final = 60 * 60 * 1000
@@ -45,16 +56,22 @@ _HOUR_MS: Final = 60 * 60 * 1000
 
 @dataclass(slots=True)
 class _KeyState:
-    last_sent_ms: int
-    last_resolved: bool
-    deferred: WebhookMessage | None = None
+    #: What the receiver was last *successfully* told: ``resolved`` of the last
+    #: delivered message, or ``None`` before anything was delivered.
+    told_resolved: bool | None = None
+    #: When the last attempt for this key began, or ``None``.
+    last_attempt_ms: int | None = None
+    pending: WebhookMessage | None = None
+    in_flight: bool = False
 
 
 class DeliveryPolicy:
     """Decides, per message, whether it goes now, later, or not at all.
 
-    Counters (``coalesced``, ``rate_limited``) are cumulative for the process
-    and published by diagnostics.
+    The caller's contract: every message returned by :meth:`admit`,
+    :meth:`due` or :meth:`drain` is reported back once through
+    :meth:`delivered` (or :meth:`discard`). Counters (``coalesced``,
+    ``rate_limited``) are cumulative for the process.
     """
 
     __slots__ = ("_cap", "_interval_ms", "_keys", "_sent", "coalesced", "rate_limited")
@@ -73,26 +90,112 @@ class DeliveryPolicy:
         self.coalesced = 0
         self.rate_limited = 0
 
-    def admit(self, message: WebhookMessage, now_ms: int) -> WebhookMessage | None:
-        """The message to send now for ``message``, or ``None`` (deferred/dropped)."""
+    # ---------------------------------------------------------------- keyed
+
+    def offer(self, message: WebhookMessage) -> None:
+        """Put a keyed message in its condition's slot, replacing a pending one."""
         key = message.coalesce_key
         if key is None:
-            return self._admit_capped(message, now_ms)
-        state = self._keys.get(key)
-        if state is None:
-            self._keys[key] = _KeyState(last_sent_ms=now_ms, last_resolved=message.resolved)
-            return message
-        if state.deferred is None and now_ms - state.last_sent_ms >= self._interval_ms:
-            state.last_sent_ms = now_ms
-            state.last_resolved = message.resolved
-            return message
-        if state.deferred is not None:
-            # Superseded before it was ever sent.
+            raise ValueError("offer() takes keyed messages; use admit() for the rest")
+        state = self._keys.setdefault(key, _KeyState())
+        if state.pending is not None:
+            # Superseded before it was ever delivered.
             self.coalesced += 1
-        state.deferred = message
-        return None
+        state.pending = message
 
-    def _admit_capped(self, message: WebhookMessage, now_ms: int) -> WebhookMessage | None:
+    def _take(
+        self, state: _KeyState, now_ms: int, *, ignore_interval: bool
+    ) -> WebhookMessage | None:
+        message = state.pending
+        if message is None or state.in_flight:
+            return None
+        if (
+            not ignore_interval
+            and state.last_attempt_ms is not None
+            and now_ms - state.last_attempt_ms < self._interval_ms
+        ):
+            return None
+        state.pending = None
+        if message.resolved == state.told_resolved:
+            # The receiver already holds this state: a flap that ended where
+            # it began says nothing new.
+            self.coalesced += 1
+            return None
+        state.in_flight = True
+        state.last_attempt_ms = now_ms
+        return message
+
+    def due(self, now_ms: int) -> list[WebhookMessage]:
+        """Keyed messages to attempt now: interval passed, and still news."""
+        ready: list[WebhookMessage] = []
+        for state in self._keys.values():
+            message = self._take(state, now_ms, ignore_interval=False)
+            if message is not None:
+                ready.append(message)
+        return ready
+
+    def drain(self, now_ms: int) -> list[WebhookMessage]:
+        """Every pending keyed message that is still news, ignoring the interval.
+
+        For the shutdown's last attempt: waiting out an interval is not an
+        option for a process that is going away.
+        """
+        ready: list[WebhookMessage] = []
+        for state in self._keys.values():
+            message = self._take(state, now_ms, ignore_interval=True)
+            if message is not None:
+                ready.append(message)
+        return ready
+
+    def delivered(self, message: WebhookMessage, *, ok: bool) -> None:
+        """Record the outcome of a message this policy handed out.
+
+        On success the receiver now holds ``message``'s state. On failure the
+        message goes back into its slot — unless a newer one arrived while it
+        was in flight — to be offered again an interval after this attempt.
+        """
+        key = message.coalesce_key
+        if key is None:
+            return
+        state = self._keys.setdefault(key, _KeyState())
+        state.in_flight = False
+        if ok:
+            state.told_resolved = message.resolved
+        elif state.pending is None:
+            state.pending = message
+
+    def discard(self, message: WebhookMessage) -> None:
+        """Forget a handed-out message that was not attempted (webhook disabled)."""
+        key = message.coalesce_key
+        if key is not None and key in self._keys:
+            self._keys[key].in_flight = False
+
+    def next_due_ms(self, now_ms: int) -> int | None:
+        """When :meth:`due` next has something to consider, or ``None``."""
+        times = [
+            now_ms if state.last_attempt_ms is None else state.last_attempt_ms + self._interval_ms
+            for state in self._keys.values()
+            if state.pending is not None and not state.in_flight
+        ]
+        return min(times) if times else None
+
+    @property
+    def deferred(self) -> int:
+        """Keyed messages waiting in their slots."""
+        return sum(1 for state in self._keys.values() if state.pending is not None)
+
+    # -------------------------------------------------------------- unkeyed
+
+    def admit(self, message: WebhookMessage, now_ms: int) -> WebhookMessage | None:
+        """An unkeyed message to send now, or ``None`` when over the hourly cap.
+
+        ``critical`` messages are always admitted and do not count against
+        the cap, so a burst of rule matches can never silence an emergency.
+        """
+        if message.coalesce_key is not None:
+            raise ValueError("admit() takes unkeyed messages; use offer() for keyed ones")
+        if message.severity == "critical":
+            return message
         horizon = now_ms - _HOUR_MS
         while self._sent and self._sent[0] <= horizon:
             self._sent.popleft()
@@ -101,38 +204,6 @@ class DeliveryPolicy:
             return None
         self._sent.append(now_ms)
         return message
-
-    def due(self, now_ms: int) -> list[WebhookMessage]:
-        """Deferred messages whose interval has passed and that still say something."""
-        ready: list[WebhookMessage] = []
-        for state in self._keys.values():
-            deferred = state.deferred
-            if deferred is None or now_ms - state.last_sent_ms < self._interval_ms:
-                continue
-            state.deferred = None
-            if deferred.resolved == state.last_resolved:
-                # The receiver already holds this state: a flap that ended
-                # where it began says nothing new.
-                self.coalesced += 1
-                continue
-            state.last_sent_ms = now_ms
-            state.last_resolved = deferred.resolved
-            ready.append(deferred)
-        return ready
-
-    def next_due_ms(self) -> int | None:
-        """When :meth:`due` next has something to consider, or ``None``."""
-        times = [
-            state.last_sent_ms + self._interval_ms
-            for state in self._keys.values()
-            if state.deferred is not None
-        ]
-        return min(times) if times else None
-
-    @property
-    def deferred(self) -> int:
-        """Messages currently held back by the per-condition interval."""
-        return sum(1 for state in self._keys.values() if state.deferred is not None)
 
 
 __all__ = ["HOURLY_CAP", "KEY_MIN_INTERVAL_MS", "DeliveryPolicy"]

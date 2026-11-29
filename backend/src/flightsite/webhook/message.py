@@ -39,7 +39,7 @@ and the rest is plain data a Home Assistant automation can template on.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any, Final, Literal
 
@@ -127,6 +127,9 @@ class WebhookMessage:
             "event_id": self.event_id,
             "icao24": self.icao24,
             "link": self.link,
+            # Discord: never turn "@everyone" / "@here" or a role mention in an
+            # aircraft-sourced string (a callsign, an operator) into a ping.
+            "allowed_mentions": {"parse": []},
         }
 
 
@@ -219,12 +222,9 @@ def _self_alert(event: StoredActivityEvent, link_base: str | None) -> WebhookMes
     if condition == "decoder_down":
         if raised:
             title = "Self-alert: decoder down"
-            message = _join(
-                [
-                    None if minutes is None else f"Disconnected for over {minutes} min",
-                    _str(payload, "error"),
-                ]
-            )
+            # Deliberately not the decoder's `error`: its text can carry the
+            # decoder's URL, and the webhook goes wherever the owner points it.
+            message = None if minutes is None else f"Disconnected for over {minutes} min"
         else:
             title, message = "Self-alert cleared: decoder back", lasted
     elif condition == "message_rate":
@@ -389,6 +389,45 @@ def message_for_event(
     return None
 
 
+#: Appended to a still-active self-alert re-announced after a restart.
+STILL_ACTIVE_SUFFIX: Final = "Still active after a FlightSite restart"
+
+
+def message_for_active(
+    *,
+    condition: str,
+    since_ms: int,
+    now_ms: int,
+    detail: Mapping[str, Any] | None = None,
+    subject: str | None = None,
+    label: str | None = None,
+    link_base: str | None = None,
+) -> WebhookMessage:
+    """A raise for a self-alert that is active *now*, for the start-up announcement.
+
+    Built through the same wording as the live raise, so the receiver cannot
+    tell the two apart except by the suffix and the missing ``event_id``.
+    """
+    if condition == "feeder_offline":
+        feeder_event = StoredActivityEvent(
+            id=0,
+            ts_ms=now_ms,
+            type="feeder_offline",
+            severity="high",
+            payload={"feeder": subject, "label": label, "since_ms": since_ms},
+        )
+        base = _feeder(feeder_event, link_base)
+    else:
+        payload: dict[str, Any] = dict(detail or {})
+        payload.update(condition=condition, since_ms=since_ms)
+        event = StoredActivityEvent(
+            id=0, ts_ms=now_ms, type="self_alert_raised", severity="high", payload=payload
+        )
+        base = _self_alert(event, link_base)
+    text = _join([base.message or None, STILL_ACTIVE_SUFFIX]) or STILL_ACTIVE_SUFFIX
+    return replace(base, event_id=None, message=text)
+
+
 def build_test_message(*, now_ms: int, link_base: str | None = None) -> WebhookMessage:
     """The document **Send test** posts: the shape of a real one, marked ``test``."""
     return WebhookMessage(
@@ -412,5 +451,6 @@ __all__ = [
     "build_test_message",
     "format_duration",
     "iso_ms",
+    "message_for_active",
     "message_for_event",
 ]

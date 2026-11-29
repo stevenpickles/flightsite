@@ -115,6 +115,20 @@ export function validateHeaderName(value: string): string | null {
   return null;
 }
 
+/** Mirrors `WebhookSettings._header_value_shape`: an HTTP header value
+ * must be printable ASCII — an accented letter cannot be encoded and would
+ * make every delivery fail. */
+export function validateHeaderValue(value: string): string | null {
+  const trimmed = value.trim();
+  for (const char of trimmed) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 0x20 || code > 0x7e) {
+      return "Use printable ASCII only (no accents or control characters)";
+    }
+  }
+  return null;
+}
+
 export function buildWebhookPatch(draft: WebhookDraft): ConfigPatch {
   const headerName = draft.headerName.trim();
   const webhook: Partial<WebhookConfig> = {

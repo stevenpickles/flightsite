@@ -6,22 +6,37 @@ Where it sits
 It is one more listener on the activity service's publish seam
 (:meth:`~flightsite.activity.ActivityService.subscribe`), beside the WebSocket
 broadcaster. That seam hands over only events a pass actually *created*, after
-its transaction committed — so the webhook inherits the feed's exactly-once
-guarantee (one raise and one restore per self-alert episode, one event per
-alert match, nothing re-sent after a restart) instead of building its own.
+its transaction committed, so each alert event reaches this service once.
+
+What it guarantees
+------------------
+
+* **Self-alerts** (a ``coalesce_key``) are kept in one slot per condition and
+  retried — an interval apart, three attempts at a time — **until delivered**
+  while the process runs (:mod:`flightsite.webhook.policy`). The receiver is
+  never left holding a state that a later, undelivered message contradicts.
+  Across a restart: ``stop()`` makes one short, bounded attempt to deliver
+  what is still pending, and ``start()`` re-announces every self-alert that is
+  still active (suffixed "Still active after a FlightSite restart"), so a
+  receiver that missed the raise hears it — and one that did not hears it
+  twice. A restore that was pending at a shutdown whose final attempt failed
+  is lost; the next process has nothing active to announce.
+* **Aircraft alerts** are best-effort: at most one delivery attempt sequence
+  (three attempts), dropped and counted when the queue is full or the hourly
+  cap is reached (``critical`` is never capped).
 
 Nothing it does can block anything else
 ---------------------------------------
 
 * :meth:`WebhookService.on_activity` is synchronous by the seam's contract: it
-  reads the settings, builds the messages and ``put_nowait``\\ s them on a
-  bounded queue. A full queue drops the message and counts it. It never
+  reads the settings and builds the messages. Self-alerts go into their
+  per-condition slot (they can never be shed by a full queue); aircraft
+  alerts are ``put_nowait`` on a bounded queue that drops and counts. It never
   awaits, never does I/O and never raises.
-* One task (:meth:`_run`) drains the queue, applies the delivery policy
-  (:mod:`flightsite.webhook.policy`) and posts one message at a time, each
-  attempt under a hard timeout, with a small number of retries and backoff.
-  A receiver that is slow, down or hostile costs that task time and nothing
-  else: ingestion, the alert engine and the activity pass never wait on it.
+* One task (:meth:`_run`) delivers one message at a time, each attempt under a
+  hard timeout, with a small number of retries and backoff. A receiver that is
+  slow, down or hostile costs that task time and nothing else: ingestion, the
+  alert engine and the activity pass never wait on it.
 
 The URL is a secret
 -------------------
@@ -31,8 +46,8 @@ secret, a Discord or Home Assistant webhook id is a bearer token, Gotify's
 ``?token=``), and the optional header value is an ``Authorization``. Neither is
 ever logged, put in an error string, or published: failures are described by
 FlightSite's own words — ``timeout``, ``connection failed``, ``HTTP 503`` —
-never by the exception's text, which for :mod:`httpx` often embeds the URL.
-Diagnostics reports only whether a URL is configured.
+or an exception's *type name*, never by its text, which for :mod:`httpx`
+often embeds the URL. Diagnostics reports only whether a URL is configured.
 
 Egress
 ------
@@ -51,9 +66,9 @@ import asyncio
 import contextlib
 import json
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Final
+from typing import Any, Final, Protocol
 
 import httpx
 import structlog
@@ -66,14 +81,16 @@ from flightsite.webhook.message import (
     WebhookMessage,
     build_test_message,
     iso_ms,
+    message_for_active,
     message_for_event,
 )
 from flightsite.webhook.policy import DeliveryPolicy
 
 logger = structlog.get_logger(__name__)
 
-#: Messages waiting for the delivery task. Self-alerts are a handful a day;
-#: this only fills while a receiver is unreachable under ``scope: all``.
+#: Aircraft-alert messages waiting for the delivery task. Self-alerts do not
+#: use the queue (one slot per condition), so this only fills while a receiver
+#: is unreachable under ``scope: all``.
 DEFAULT_QUEUE_SIZE: Final = 64
 #: Per-attempt budget, connect included. A webhook receiver answers in
 #: milliseconds or not at all.
@@ -82,6 +99,10 @@ CONNECT_TIMEOUT_S: Final = 3.0
 #: Attempts per message, and the pauses between them.
 DEFAULT_MAX_ATTEMPTS: Final = 3
 DEFAULT_BACKOFF_S: Final[tuple[float, ...]] = (2.0, 10.0)
+#: Total budget for the last attempt at shutdown.
+DEFAULT_SHUTDOWN_BUDGET_S: Final = 2.5
+#: Minimum spacing of two **Send test** requests.
+TEST_COOLDOWN_S: Final = 2.0
 
 USER_AGENT: Final = f"FlightSite/{__version__} (alert webhook)"
 
@@ -90,6 +111,25 @@ USER_AGENT: Final = f"FlightSite/{__version__} (alert webhook)"
 SettingsProbe = Callable[[], Settings | None]
 ClientFactory = Callable[[], httpx.AsyncClient]
 Sleeper = Callable[[float], Awaitable[None]]
+
+
+class ActiveAlertLike(Protocol):
+    """The fields of :class:`~flightsite.alerts.self_alerts.ActiveSelfAlert` read here."""
+
+    @property
+    def condition(self) -> str: ...
+    @property
+    def since_ms(self) -> int: ...
+    @property
+    def subject(self) -> str | None: ...
+    @property
+    def label(self) -> str | None: ...
+    @property
+    def detail(self) -> Mapping[str, Any]: ...
+
+
+#: The self-alerts active now (the monitor's ``active()``), for ``start()``.
+ActiveProbe = Callable[[], Sequence[ActiveAlertLike]]
 
 
 def build_client() -> httpx.AsyncClient:
@@ -137,8 +177,8 @@ def _iso_or_none(epoch_ms: int | None) -> str | None:
     return None if epoch_ms is None else iso_ms(epoch_ms)
 
 
-def _request_parts(hook: WebhookSettings) -> tuple[str, dict[str, str]] | None:
-    if hook.url is None:
+def _request_parts(hook: WebhookSettings | None) -> tuple[str, dict[str, str]] | None:
+    if hook is None or hook.url is None:
         return None
     headers = {"Content-Type": "application/json"}
     if hook.header_name and hook.header_value is not None:
@@ -146,32 +186,45 @@ def _request_parts(hook: WebhookSettings) -> tuple[str, dict[str, str]] | None:
     return hook.url.get_secret_value(), headers
 
 
+def _encode(message: WebhookMessage) -> bytes:
+    return json.dumps(message.document(), ensure_ascii=False).encode("utf-8")
+
+
 class WebhookService:
     """Delivers alert messages to the owner's webhook. See the module docstring.
 
     Args:
         settings: reads the live settings (``None`` before any are loaded).
+        active: reads the self-alerts active now, for the start-up
+            announcement; ``None`` announces nothing.
         client_factory: builds the HTTP client; tests pass one bound to a local
             server or a mock transport.
         clock: UTC epoch milliseconds, for timestamps and the policy.
         sleep: awaited between retries; injected so tests do not wait.
-        queue_size, max_attempts, backoff_s, timeout_s: the bounds above.
+        queue_size, max_attempts, backoff_s, timeout_s, shutdown_budget_s,
+        test_cooldown_s: the bounds above.
         policy: the coalescing and rate rules; injectable for tests.
     """
 
     __slots__ = (
+        "_active",
         "_backoff_s",
         "_client",
         "_client_factory",
         "_clock",
+        "_last_test",
         "_max_attempts",
         "_overflowing",
         "_policy",
         "_queue",
         "_settings",
+        "_shutdown_budget_s",
         "_sleep",
         "_task",
+        "_test_cooldown_s",
+        "_test_lock",
         "_timeout_s",
+        "_wake",
         "dropped",
         "failed",
         "last_error",
@@ -186,6 +239,7 @@ class WebhookService:
         self,
         *,
         settings: SettingsProbe,
+        active: ActiveProbe | None = None,
         client_factory: ClientFactory = build_client,
         clock: Callable[[], int] = utc_now_ms,
         sleep: Sleeper = asyncio.sleep,
@@ -193,6 +247,8 @@ class WebhookService:
         max_attempts: int = DEFAULT_MAX_ATTEMPTS,
         backoff_s: Sequence[float] = DEFAULT_BACKOFF_S,
         timeout_s: float = DEFAULT_TIMEOUT_S,
+        shutdown_budget_s: float = DEFAULT_SHUTDOWN_BUDGET_S,
+        test_cooldown_s: float = TEST_COOLDOWN_S,
         policy: DeliveryPolicy | None = None,
     ) -> None:
         if queue_size < 1:
@@ -200,16 +256,22 @@ class WebhookService:
         if max_attempts < 1:
             raise ValueError("max_attempts must be at least one")
         self._settings = settings
+        self._active = active
         self._client_factory = client_factory
         self._clock = clock
         self._sleep = sleep
         self._max_attempts = max_attempts
         self._backoff_s = tuple(backoff_s)
         self._timeout_s = timeout_s
+        self._shutdown_budget_s = shutdown_budget_s
+        self._test_cooldown_s = test_cooldown_s
         self._policy = policy if policy is not None else DeliveryPolicy()
         self._queue: asyncio.Queue[WebhookMessage] = asyncio.Queue(maxsize=queue_size)
+        self._wake = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._client: httpx.AsyncClient | None = None
+        self._test_lock = asyncio.Lock()
+        self._last_test: float | None = None
         self._overflowing = False
         self.sent = 0
         self.failed = 0
@@ -229,7 +291,7 @@ class WebhookService:
 
     @property
     def queued(self) -> int:
-        """Messages waiting for the delivery task."""
+        """Aircraft-alert messages waiting for the delivery task."""
         return self._queue.qsize()
 
     @property
@@ -242,7 +304,7 @@ class WebhookService:
         return None if settings is None else settings.webhook
 
     def snapshot(self) -> dict[str, Any]:
-        """The diagnostics block (``docs/API.md`` §3.10). Never the URL or header."""
+        """The diagnostics block (``docs/API.md`` §3.11). Never the URL or header."""
         hook = self._hook()
         return {
             "enabled": bool(hook is not None and hook.enabled),
@@ -257,12 +319,8 @@ class WebhookService:
             "dropped": self.dropped,
             "rate_limited": self._policy.rate_limited,
             "coalesced": self._policy.coalesced,
-            "last_success_at": None
-            if self.last_success_ms is None
-            else iso_ms(self.last_success_ms),
-            "last_failure_at": None
-            if self.last_failure_ms is None
-            else iso_ms(self.last_failure_ms),
+            "last_success_at": _iso_or_none(self.last_success_ms),
+            "last_failure_at": _iso_or_none(self.last_failure_ms),
             "last_status": self.last_status,
             "last_error": self.last_error,
         }
@@ -270,7 +328,7 @@ class WebhookService:
     # --------------------------------------------------------------- the seam
 
     def on_activity(self, events: Sequence[StoredActivityEvent]) -> None:
-        """The activity listener: build and enqueue, never block, never raise."""
+        """The activity listener: build and hand over, never block, never raise."""
         try:
             settings = self._settings()
             if settings is None:
@@ -289,11 +347,16 @@ class WebhookService:
                     units=settings.units,
                 )
                 if message is not None:
-                    self._enqueue(message)
+                    self._hand_over(message)
         except Exception as exc:  # pragma: no cover - defensive: the seam must not fail
             logger.warning("webhook_enqueue_failed", error_type=type(exc).__name__)
 
-    def _enqueue(self, message: WebhookMessage) -> None:
+    def _hand_over(self, message: WebhookMessage) -> None:
+        if message.coalesce_key is not None:
+            # One slot per condition: never shed by a full queue.
+            self._policy.offer(message)
+            self._wake.set()
+            return
         try:
             self._queue.put_nowait(message)
         except asyncio.QueueFull:
@@ -304,79 +367,152 @@ class WebhookService:
                 logger.warning("webhook_queue_full", queue_size=self._queue.maxsize)
             return
         self._overflowing = False
+        self._wake.set()
 
     # ------------------------------------------------------------- lifecycle
 
     async def start(self) -> None:
-        """Start the delivery task. Idempotent."""
+        """Announce still-active self-alerts, then start the delivery task. Idempotent."""
         if self.running:
             return
+        self._announce_active()
         self._task = asyncio.create_task(self._run(), name="flightsite-webhook")
 
-    async def stop(self) -> None:
-        """Stop the delivery task and close the client. Idempotent.
+    def _announce_active(self) -> None:
+        """Re-announce what is active now: the monitor resumed it silently.
 
-        Whatever is still queued is abandoned: a shutdown must not wait on a
-        receiver that is not answering, and the next process will not resend
-        it (the activity seam is exactly-once).
+        A process that stopped between an episode's raise and its delivery —
+        or whose receiver was down then — would otherwise leave the receiver
+        never knowing. The cost is a duplicate after a restart when the raise
+        *was* delivered; that is the documented trade.
+        """
+        if self._active is None:
+            return
+        try:
+            settings = self._settings()
+            if settings is None or not settings.webhook.enabled or settings.webhook.url is None:
+                return
+            hook = settings.webhook
+            link_base = None if hook.link_base_url is None else str(hook.link_base_url)
+            now_ms = self._clock()
+            for alert in self._active():
+                self._hand_over(
+                    message_for_active(
+                        condition=alert.condition,
+                        since_ms=alert.since_ms,
+                        now_ms=now_ms,
+                        detail=alert.detail,
+                        subject=alert.subject,
+                        label=alert.label,
+                        link_base=link_base,
+                    )
+                )
+        except Exception as exc:  # pragma: no cover - defensive: start must not fail
+            logger.warning("webhook_announce_failed", error_type=type(exc).__name__)
+
+    async def stop(self) -> None:
+        """Stop the task, make one short last attempt, close the client. Idempotent.
+
+        The last attempt covers pending **self-alerts** only — one attempt
+        each, all within ``shutdown_budget_s`` — because those are the
+        messages the receiver's picture depends on. Queued aircraft alerts are
+        abandoned: a shutdown must not wait on a receiver that is not
+        answering.
         """
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await task
+            await self._final_attempt()
         client, self._client = self._client, None
         if client is not None:
             with contextlib.suppress(Exception):
                 await client.aclose()
 
+    async def _final_attempt(self) -> None:
+        pending = self._policy.drain(self._clock())
+        if not pending:
+            return
+        try:
+            async with asyncio.timeout(self._shutdown_budget_s):
+                for message in pending:
+                    await self._deliver(message, attempts=1)
+        except TimeoutError:
+            logger.warning("webhook_shutdown_budget_exhausted")
+        finally:
+            for message in pending:
+                # Anything the budget cut short is simply not delivered.
+                self._policy.discard(message)
+
     async def _run(self) -> None:
         while True:
-            message = await self._next()
+            await self._wait()
             try:
-                if message is not None:
-                    admitted = self._policy.admit(message, self._clock())
+                for message in self._policy.due(self._clock()):
+                    await self._deliver(message)
+                if not self._queue.empty():
+                    candidate = self._queue.get_nowait()
+                    admitted = self._policy.admit(candidate, self._clock())
                     if admitted is not None:
                         await self._deliver(admitted)
-                for deferred in self._policy.due(self._clock()):
-                    await self._deliver(deferred)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # pragma: no cover - defensive: keep the task alive
                 logger.warning("webhook_delivery_error", error_type=type(exc).__name__)
 
-    async def _next(self) -> WebhookMessage | None:
-        """The next queued message, or ``None`` when a deferred one falls due."""
-        due = self._policy.next_due_ms()
-        if due is None:
-            return await self._queue.get()
-        timeout = max(0.0, (due - self._clock()) / 1000.0)
-        try:
-            return await asyncio.wait_for(self._queue.get(), timeout=timeout)
-        except TimeoutError:
-            return None
+    async def _wait(self) -> None:
+        """Until a message is waiting or a slot falls due."""
+        if not self._queue.empty():
+            return
+        now_ms = self._clock()
+        due = self._policy.next_due_ms(now_ms)
+        if due is not None and due <= now_ms:
+            return
+        timeout = None if due is None else (due - now_ms) / 1000.0
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(self._wake.wait(), timeout=timeout)
+        self._wake.clear()
 
     # -------------------------------------------------------------- delivery
 
-    async def _deliver(self, message: WebhookMessage) -> None:
-        """Post one message with retries. Settings are re-read at send time."""
-        hook = self._hook()
-        if hook is None or not hook.enabled:
-            return
-        parts = _request_parts(hook)
-        if parts is None:
-            return
-        url, headers = parts
-        body = json.dumps(message.document(), ensure_ascii=False).encode("utf-8")
-        result = DeliveryResult(ok=False, error="not attempted")
-        for attempt in range(self._max_attempts):
+    async def _deliver(self, message: WebhookMessage, *, attempts: int | None = None) -> None:
+        """Post one message with retries, reporting the outcome to the policy.
+
+        The configuration is re-read before **every** attempt, so a retry
+        follows a new URL or header, and stops if the webhook was disabled
+        or its URL removed in the meantime.
+        """
+        try:
+            await self._attempt(message, attempts)
+        except asyncio.CancelledError:
+            # Stopped mid-delivery: back into its slot, for stop()'s last attempt.
+            self._policy.delivered(message, ok=False)
+            raise
+
+    async def _attempt(self, message: WebhookMessage, attempts: int | None) -> None:
+        body = _encode(message)
+        limit = self._max_attempts if attempts is None else attempts
+        result: DeliveryResult | None = None
+        for attempt in range(limit):
             if attempt:
                 self.retries += 1
                 if self._backoff_s:
                     await self._sleep(self._backoff_s[min(attempt - 1, len(self._backoff_s) - 1)])
-            result = await self._post(url, headers, body)
+            hook = self._hook()
+            parts = _request_parts(hook) if hook is not None and hook.enabled else None
+            if parts is None:
+                # Switched off mid-flight: not a failure, and nothing to retry.
+                self._policy.discard(message)
+                return
+            url, headers = parts
+            if self._client is None:
+                self._client = self._client_factory()
+            result = await self._post(self._client, url, headers, body)
             if result.ok or not result.retryable:
                 break
+        assert result is not None
+        self._policy.delivered(message, ok=result.ok)
         self.last_status = result.status_code
         if result.ok:
             self.sent += 1
@@ -396,12 +532,13 @@ class WebhookService:
             type=message.type,
             error=result.error,
             status=result.status_code,
+            will_retry=message.coalesce_key is not None,
         )
 
-    async def _post(self, url: str, headers: dict[str, str], body: bytes) -> DeliveryResult:
+    async def _post(
+        self, client: httpx.AsyncClient, url: str, headers: dict[str, str], body: bytes
+    ) -> DeliveryResult:
         """One attempt. Never raises; never puts exception text in the result."""
-        if self._client is None:
-            self._client = self._client_factory()
         started = time.monotonic()
 
         def elapsed() -> int:
@@ -411,10 +548,10 @@ class WebhookService:
             async with asyncio.timeout(self._timeout_s * 2):
                 # `stream` so the body is never read: the status line is the
                 # whole answer, and closing the stream discards the rest.
-                async with self._client.stream(
-                    "POST", url, content=body, headers=headers
-                ) as response:
+                async with client.stream("POST", url, content=body, headers=headers) as response:
                     status_code = response.status_code
+        except asyncio.CancelledError:
+            raise
         except (TimeoutError, httpx.TimeoutException):
             return DeliveryResult(ok=False, error="timeout", retryable=True, elapsed_ms=elapsed())
         except httpx.ConnectError:
@@ -428,8 +565,10 @@ class WebhookService:
                 retryable=True,
                 elapsed_ms=elapsed(),
             )
-        except httpx.HTTPError as exc:
-            # InvalidURL and friends: a configuration problem, not a blip.
+        except Exception as exc:
+            # InvalidURL, an IDNA error, a header that will not encode: a
+            # configuration problem, not a blip — and its text may hold the
+            # URL, so only the type name leaves this function.
             return DeliveryResult(
                 ok=False, error=f"request failed ({type(exc).__name__})", elapsed_ms=elapsed()
             )
@@ -441,17 +580,30 @@ class WebhookService:
         Bypasses the queue and the policy and makes a single attempt, so the
         Settings page gets an answer in seconds. Works whether or not the
         webhook is enabled — testing before switching it on is the point — and
-        does not move the delivery counters.
+        does not move the delivery counters. One at a time, at most one per
+        ``test_cooldown_s``, on a client of its own that is closed afterwards
+        (so a test after :meth:`stop` leaks nothing).
         """
-        hook = self._hook()
-        parts = None if hook is None else _request_parts(hook)
-        if hook is None or parts is None:
-            return DeliveryResult(ok=False, error="no webhook URL is configured")
-        url, headers = parts
-        link_base = None if hook.link_base_url is None else str(hook.link_base_url)
-        message = build_test_message(now_ms=self._clock(), link_base=link_base)
-        body = json.dumps(message.document(), ensure_ascii=False).encode("utf-8")
-        result = await self._post(url, headers, body)
+        if self._test_lock.locked():
+            return DeliveryResult(ok=False, error="a test is already in progress")
+        async with self._test_lock:
+            now = time.monotonic()
+            if self._last_test is not None and now - self._last_test < self._test_cooldown_s:
+                return DeliveryResult(ok=False, error="wait a moment before testing again")
+            hook = self._hook()
+            parts = _request_parts(hook)
+            if hook is None or parts is None:
+                return DeliveryResult(ok=False, error="no webhook URL is configured")
+            self._last_test = now
+            url, headers = parts
+            link_base = None if hook.link_base_url is None else str(hook.link_base_url)
+            body = _encode(build_test_message(now_ms=self._clock(), link_base=link_base))
+            client = self._client_factory()
+            try:
+                result = await self._post(client, url, headers, body)
+            finally:
+                with contextlib.suppress(Exception):
+                    await client.aclose()
         logger.info("webhook_test", ok=result.ok, status=result.status_code, error=result.error)
         return result
 
@@ -461,6 +613,7 @@ __all__ = [
     "DEFAULT_MAX_ATTEMPTS",
     "DEFAULT_QUEUE_SIZE",
     "DEFAULT_TIMEOUT_S",
+    "ActiveAlertLike",
     "DeliveryResult",
     "WebhookService",
     "build_client",

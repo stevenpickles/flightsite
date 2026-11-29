@@ -34,18 +34,19 @@ def build(ev: StoredActivityEvent, **overrides: Any) -> Any:
 
 
 class TestSelfAlerts:
-    def test_decoder_down_raise_names_the_threshold_and_the_error(self) -> None:
+    def test_decoder_down_raise_names_the_threshold_never_the_decoder_error(self) -> None:
         message = build(
             event(
                 "self_alert_raised",
                 condition="decoder_down",
                 minutes=5,
-                error="connection refused",
+                error="GET http://192.168.1.20:8080/data/aircraft.json: connection refused",
                 since_ms=T0 - 300_000,
             )
         )
         assert message.title == "Self-alert: decoder down"
-        assert message.message == "Disconnected for over 5 min · connection refused"
+        assert message.message == "Disconnected for over 5 min"
+        assert "http" not in json.dumps(message.document())
         assert message.resolved is False
         assert message.coalesce_key == "decoder_down"
         assert message.since_ms == T0 - 300_000
@@ -213,12 +214,13 @@ def test_document_carries_the_documented_fields() -> None:
         "event_id": 7,
         "icao24": None,
         "link": "https://flightsite.example/health",
+        "allowed_mentions": {"parse": []},
     }
     json.dumps(document)  # serializable as-is
 
 
 def test_long_text_is_clipped() -> None:
-    message = build(event("self_alert_raised", condition="decoder_down", error="x" * 5000))
+    message = build(event("self_alert_raised", condition="gps_lost" + "x" * 5000))
     document = message.document()
     assert len(document["message"]) == 1000
     assert document["message"].endswith("…")

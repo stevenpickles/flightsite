@@ -557,11 +557,23 @@ What to expect:
 - **No spam from a flapping receiver.** At most one message per condition every five
   minutes; a held message is replaced by a newer one and sent only if it changes what
   you were last told, so the latest state always arrives. Aircraft alerts are capped at
-  30 an hour.
-- **Never blocks anything.** Delivery runs on its own task with a 64-message queue; a
-  slow or dead receiver costs only its own messages (5 s per attempt, three attempts, 2 s
-  and 10 s apart, for timeouts, connection failures, `429` and `5xx`). Redirects are not
-  followed. A message is never re-sent after a restart.
+  30 an hour (emergencies are never capped).
+- **Self-alerts are retried until delivered** — every five minutes while the receiver is
+  unreachable. Across a restart FlightSite makes one short last attempt at shutdown and
+  re-announces any still-active self-alert at start-up ("Still active after a FlightSite
+  restart"), so you may see a raise twice; a "cleared" message pending at a shutdown that
+  could not deliver it is lost. Aircraft alerts are best-effort. The exact guarantee is
+  in [API.md §7](API.md#7-alert-webhook-payload--slice-111).
+- **Never blocks anything.** Delivery runs on its own task; a slow or dead receiver costs
+  only its own messages (5 s per attempt, three attempts, 2 s and 10 s apart, for
+  timeouts, connection failures, `429` and `5xx`). Redirects are not followed.
+- **`enabled: true` needs the URL to be present.** With the webhook enabled in
+  `config.yaml` but no `webhook.url` in `secrets.yaml` (or the environment), FlightSite
+  refuses to start — the same rule as `enrichment.aerodatabox_enabled`. Restoring a
+  backup made **without** `--include-secrets` onto a fresh data directory is the usual
+  way to hit this: put the URL back, or set `enabled: false`, before starting.
+- **Header values are printable ASCII.** An accented letter cannot be sent in an HTTP
+  header and is refused when you save.
 - **Failures are visible** on the diagnostics `webhook` block (counts, last error,
   never the URL).
 

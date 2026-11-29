@@ -526,13 +526,20 @@ def _build_webhook(app: FastAPI) -> WebhookService:
     Reads ``app.state.settings`` late on every use, so a Settings save of the
     ``webhook`` section applies to the next message with no apply step, and
     an install that never enables it does nothing beyond one idle task.
+
+    ``active`` lets its start re-announce a self-alert the monitor resumed
+    silently from ``meta`` — so the webhook is started after the monitor.
     """
 
     def settings() -> Settings | None:
         current: Settings | None = getattr(app.state, "settings", None)
         return current
 
-    return WebhookService(settings=settings)
+    def active() -> Sequence[Any]:
+        monitor: SelfAlertMonitor | None = getattr(app.state, "self_alerts", None)
+        return () if monitor is None else monitor.active()
+
+    return WebhookService(settings=settings, active=active)
 
 
 def _include_feeders_internal(app: FastAPI) -> None:

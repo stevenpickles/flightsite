@@ -4,6 +4,7 @@ import {
   buildWebhookPatch,
   isWebhookDirty,
   validateHeaderName,
+  validateHeaderValue,
   validateHttpUrl,
   webhookDraftFromConfig,
 } from "@/features/settings/lib/webhook";
@@ -66,5 +67,17 @@ describe("validators", () => {
     ["host", "FlightSite sets host itself"],
   ])("validateHeaderName(%j)", (value, expected) => {
     expect(validateHeaderName(value)).toBe(expected);
+  });
+
+  it.each([
+    ["", null],
+    ["Bearer abc.DEF-123", null],
+    [
+      "Bearer t\u00f6k\u00e9n",
+      "Use printable ASCII only (no accents or control characters)",
+    ],
+    ["a\tb", "Use printable ASCII only (no accents or control characters)"],
+  ])("validateHeaderValue(%j)", (value, expected) => {
+    expect(validateHeaderValue(value)).toBe(expected);
   });
 });

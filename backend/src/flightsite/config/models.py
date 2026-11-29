@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Annotated, Any, Final, Literal, Self
 from urllib.parse import urlsplit
 
+import httpx
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -55,7 +56,10 @@ Longitude = Annotated[float, Field(ge=-180.0, le=180.0)]
 class _ConfigModel(BaseModel):
     """Base for the nested configuration sections."""
 
-    model_config = ConfigDict(extra="forbid", validate_assignment=True)
+    #: ``hide_input_in_errors``: a rejected value may be a secret (a webhook
+    #: URL, a stats URL), and a validation error printed at startup would
+    #: otherwise carry it as ``input_value``.
+    model_config = ConfigDict(extra="forbid", validate_assignment=True, hide_input_in_errors=True)
 
 
 class ReceiverSettings(_ConfigModel):
@@ -433,6 +437,12 @@ class WebhookSettings(_ConfigModel):
             raise ValueError("webhook.url must be an http:// or https:// URL")
         if not parts.hostname:
             raise ValueError("webhook.url must name a host")
+        try:
+            # The client's own parser, IDNA included: a URL it would refuse at
+            # send time is refused here, with a message that names no part of it.
+            httpx.URL(raw)
+        except Exception:
+            raise ValueError("webhook.url is not a valid URL") from None
         return SecretStr(raw)
 
     @field_validator("header_name", mode="before")
@@ -455,8 +465,10 @@ class WebhookSettings(_ConfigModel):
         if value is None:
             return None
         raw = value.get_secret_value().strip()
-        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-            raise ValueError("webhook.header_value must not contain control characters")
+        if not raw.isascii() or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+            raise ValueError(
+                "webhook.header_value must be printable ASCII (no accents or control characters)"
+            )
         return SecretStr(raw)
 
     @model_validator(mode="after")
@@ -691,6 +703,8 @@ class Settings(BaseSettings):
         extra="ignore",
         validate_assignment=True,
         nested_model_default_partial_update=True,
+        # See `_ConfigModel`: never echo a rejected (possibly secret) value.
+        hide_input_in_errors=True,
     )
 
     #: Resolved data directory. Deployment-level and environment-driven, so it

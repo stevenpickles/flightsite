@@ -7,8 +7,10 @@ import json
 import socket
 import time
 from collections.abc import AsyncIterator
+from dataclasses import dataclass, field
 from typing import Any
 
+import httpx
 import pytest
 
 from flightsite.activity.model import StoredActivityEvent
@@ -134,6 +136,7 @@ async def test_the_restore_is_sent_too(receiver: Receiver, started: list[Harness
         policy=DeliveryPolicy(key_interval_ms=0),
     )
     harness.service.on_activity([decoder_down(True, 1)])
+    await harness.settle(lambda: harness.service.sent == 1)
     harness.service.on_activity([decoder_down(False, 2)])
     await harness.settle(lambda: harness.service.sent == 2)
     assert [json.loads(r.body)["resolved"] for r in receiver.requests] == [False, True]
@@ -146,7 +149,9 @@ async def test_a_restore_inside_the_interval_is_delivered_once_it_passes(
         started, settings_for(receiver.url), policy=DeliveryPolicy(key_interval_ms=300)
     )
     began = time.monotonic()
-    harness.service.on_activity([decoder_down(True, 1), decoder_down(False, 2)])
+    harness.service.on_activity([decoder_down(True, 1)])
+    await harness.settle(lambda: harness.service.sent == 1)
+    harness.service.on_activity([decoder_down(False, 2)])
     await harness.settle(lambda: harness.service.sent == 2)
     assert time.monotonic() - began >= 0.25
     assert [json.loads(r.body)["type"] for r in receiver.requests] == [
@@ -251,14 +256,188 @@ async def test_secrets_never_reach_the_snapshot_or_the_logs(
         assert secret not in repr(logs.events)
 
 
-async def test_a_full_queue_drops_and_counts(logs: RecordedLogs) -> None:
-    harness = Harness(settings_for("http://127.0.0.1:9/hook"), queue_size=2)
+def aircraft_alert(event_id: int, severity: str = "high") -> StoredActivityEvent:
+    return StoredActivityEvent(
+        id=event_id,
+        ts_ms=1_795_000_000_000,
+        type="alert_triggered",
+        severity=severity,
+        icao24="ae1463",
+        payload={"reason": "Rule: x", "callsign": "RCH1"},
+    )
+
+
+async def test_a_full_queue_drops_and_counts_aircraft_alerts(logs: RecordedLogs) -> None:
+    harness = Harness(settings_for("http://127.0.0.1:9/hook", scope="all"), queue_size=2)
     # Not started: nothing drains the queue.
-    harness.service.on_activity([decoder_down(True, n) for n in range(5)])
+    harness.service.on_activity([aircraft_alert(n) for n in range(5)])
     assert harness.service.queued == 2
     assert harness.service.dropped == 3
     # One warning per overflow episode, not one per message.
     assert len(logs.named("webhook_queue_full")) == 1
+
+
+async def test_self_alerts_are_never_shed_by_a_full_queue() -> None:
+    harness = Harness(settings_for("http://127.0.0.1:9/hook", scope="all"), queue_size=1)
+    harness.service.on_activity([aircraft_alert(n) for n in range(3)])
+    harness.service.on_activity([decoder_down()])
+    assert harness.service.dropped == 2
+    assert harness.service.policy.deferred == 1
+
+
+async def test_a_raise_that_fails_every_attempt_is_retried_until_delivered(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    receiver.plan = [Planned(status=503)] * 3
+    harness = await run(
+        started, settings_for(receiver.url), policy=DeliveryPolicy(key_interval_ms=200)
+    )
+    harness.service.on_activity([decoder_down()])
+    await harness.settle(lambda: harness.service.sent == 1)
+    assert harness.service.failed == 1
+    assert len(receiver.requests) == 4
+    assert json.loads(receiver.requests[-1].body)["type"] == "self_alert_raised"
+
+
+async def test_retries_follow_a_config_change(receiver: Receiver, started: list[Harness]) -> None:
+    receiver.plan = [Planned(status=503)]
+    harness = await run(started, settings_for(f"{receiver.url}/old"))
+    gate = asyncio.Event()
+
+    async def blocking_sleep(seconds: float) -> None:
+        harness.sleeps.append(seconds)
+        await gate.wait()
+
+    harness.service._sleep = blocking_sleep
+    harness.service.on_activity([decoder_down()])
+    await harness.settle(lambda: len(receiver.requests) == 1)
+    harness.settings = settings_for(f"{receiver.url}/new")
+    gate.set()
+    await harness.settle(done(harness.service))
+    assert [r.path for r in receiver.requests] == ["/old", "/new"]
+
+
+async def test_retries_stop_when_the_webhook_is_disabled(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    receiver.default = Planned(status=503)
+    harness = await run(started, settings_for(receiver.url))
+    gate = asyncio.Event()
+
+    async def blocking_sleep(seconds: float) -> None:
+        await gate.wait()
+
+    harness.service._sleep = blocking_sleep
+    harness.service.on_activity([decoder_down()])
+    await harness.settle(lambda: len(receiver.requests) == 1)
+    harness.settings = Settings.model_validate({"webhook": {"enabled": False}})
+    gate.set()
+    await asyncio.sleep(0.1)
+    assert len(receiver.requests) == 1
+    assert harness.service.failed == 0
+
+
+async def test_stop_makes_one_last_bounded_attempt(receiver: Receiver) -> None:
+    harness = Harness(settings_for(receiver.url), shutdown_budget_s=1.0)
+    await harness.service.start()
+    # Pending but not yet attempted: the interval holds a restore back.
+    harness.service.policy.delivered(_raise_message(), ok=True)
+    harness.service.policy.offer(_restore_message())
+    harness.service.policy._keys["decoder_down"].last_attempt_ms = harness.service._clock()
+    await harness.service.stop()
+    assert [json.loads(r.body)["type"] for r in receiver.requests] == ["self_alert_restored"]
+
+
+async def test_stop_is_bounded_by_its_budget(receiver: Receiver) -> None:
+    receiver.default = Planned(delay_s=2.0)
+    harness = Harness(settings_for(receiver.url), shutdown_budget_s=0.2)
+    await harness.service.start()
+    harness.service.policy.offer(_raise_message())
+    harness.service.policy._keys["decoder_down"].last_attempt_ms = harness.service._clock()
+    began = time.monotonic()
+    await harness.service.stop()
+    assert time.monotonic() - began < 1.0
+
+
+async def test_start_reannounces_a_still_active_self_alert(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    @dataclass
+    class Active:
+        condition: str = "decoder_down"
+        since_ms: int = 1_794_999_000_000
+        subject: str | None = None
+        label: str | None = None
+        detail: dict[str, Any] = field(default_factory=lambda: {"minutes": 5})
+
+    harness = Harness(settings_for(receiver.url), active=lambda: [Active()])
+    started.append(harness)
+    await harness.service.start()
+    await harness.settle(lambda: harness.service.sent == 1)
+    document = json.loads(receiver.requests[0].body)
+    assert document["type"] == "self_alert_raised"
+    assert document["message"] == (
+        "Disconnected for over 5 min · Still active after a FlightSite restart"
+    )
+    assert document["event_id"] is None
+
+
+async def test_start_announces_nothing_while_disabled() -> None:
+    called: list[int] = []
+
+    def active() -> list[Any]:
+        called.append(1)
+        return []
+
+    harness = Harness(settings_for(None), active=active)
+    await harness.service.start()
+    await harness.service.stop()
+    assert called == []
+
+
+async def test_an_unencodable_header_is_a_counted_failure_not_a_crash(
+    receiver: Receiver,
+) -> None:
+    harness = Harness(settings_for(receiver.url))
+    client = httpx.AsyncClient()
+    try:
+        result = await harness.service._post(
+            client, receiver.url, {"Authorization": "Bearer t\u00f6k\u00e9n"}, b"{}"
+        )
+    finally:
+        await client.aclose()
+    assert result.ok is False
+    assert result.error == "request failed (UnicodeEncodeError)"
+
+
+@pytest.mark.parametrize("url", ["http://\u00e9..com/", "http://xn--zz.com/"])
+async def test_a_url_the_client_rejects_never_raises_or_leaks(url: str) -> None:
+    harness = Harness(settings_for("http://127.0.0.1:9/"))
+    client = httpx.AsyncClient()
+    try:
+        result = await harness.service._post(client, url, {}, b"{}")
+    finally:
+        await client.aclose()
+    assert result.ok is False
+    assert result.error is not None
+    assert "xn--" not in result.error
+    assert "\u00e9" not in result.error
+
+
+def _raise_message() -> Any:
+    from flightsite.webhook.message import message_for_event
+
+    return message_for_event(
+        decoder_down(True), scope="self_alerts", min_severity="info", feeder_alerts=True
+    )
+
+
+def _restore_message() -> Any:
+    from flightsite.webhook.message import message_for_event
+
+    return message_for_event(
+        decoder_down(False), scope="self_alerts", min_severity="info", feeder_alerts=True
+    )
 
 
 async def test_the_seam_never_blocks_on_a_slow_receiver(

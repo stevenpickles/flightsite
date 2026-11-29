@@ -283,6 +283,26 @@ describe("WebhookSection", () => {
     expect(screen.getByText(/save first/i)).toBeInTheDocument();
   });
 
+  it("rejects a header value that cannot be sent", async () => {
+    installServer();
+    const user = userEvent.setup();
+    renderSection(
+      defaultFlightSiteConfig({
+        webhook: webhook({ enabled: true, url: MASK }),
+      }),
+      { "webhook.url": true },
+    );
+
+    await user.type(screen.getByLabelText(/extra header/i), "Authorization");
+    await user.type(screen.getByLabelText("Header value"), "Bearer t\u00f6ken");
+    expect(
+      screen.getByText(
+        "Use printable ASCII only (no accents or control characters)",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
   it("sends the header value only with a header name", async () => {
     const server = installServer();
     const user = userEvent.setup();

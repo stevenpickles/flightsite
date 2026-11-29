@@ -40,26 +40,42 @@ default, configurable for self-alerts only or for all alerts.
    `min_severity`. Hot-applied: read on every delivery.
 2. **It rides the activity seam.** The service is a second listener on the activity
    service's post-commit publish seam, beside the WebSocket broadcaster. That seam hands
-   over only events a pass actually created, so the webhook inherits the feed's
-   exactly-once semantics — one raise and one restore per episode, nothing re-sent after
-   a restart — and needs no table of its own: **no migration**.
-3. **It can never block anything.** The listener only builds the message and
-   `put_nowait`s it on a bounded queue (64); a full queue drops and counts. One task
-   delivers serially: 5 s per attempt, three attempts with 2 s / 10 s backoff for
-   timeouts, connection failures, `429` and `5xx`; other `4xx` are final. Ingestion,
-   the alert engine and the activity pass never await it. Undelivered messages are
-   abandoned at shutdown rather than waited on.
+   over only events a pass actually created, so each event reaches the webhook once,
+   and the webhook needs no table of its own: **no migration**. The delivery guarantee
+   built on that:
+   - *Self-alerts* are held in one slot per condition and retried until delivered while
+     the process runs; "what the receiver was told" is recorded only on success.
+   - *Across a restart* — the state is in memory — `stop()` makes one bounded last
+     attempt (≈2.5 s) at what is pending, and `start()` re-announces every self-alert
+     the monitor resumed as active. A receiver can therefore see a raise twice across a
+     restart; a restore pending at a shutdown whose last attempt failed is lost.
+   - *Aircraft alerts* are best-effort: one round of attempts, then dropped.
+3. **It can never block anything.** The listener only builds the message: a self-alert
+   goes into its condition's slot (never shed), an aircraft alert is `put_nowait` on a
+   bounded queue (64) that drops and counts. One task delivers serially: 5 s per
+   attempt, three attempts with 2 s / 10 s backoff for timeouts, connection failures,
+   `429` and `5xx`; other `4xx` are final. The configuration is re-read before every
+   attempt, so a retry follows a new URL and stops when the webhook is disabled.
+   Ingestion, the alert engine and the activity pass never await it.
 4. **A flapping condition cannot spam.** At most one message per condition (per feeder)
    every five minutes; a held message is replaced by a newer one and sent when the
-   interval passes only if it changes what the receiver was last told, so the final
-   state always arrives. Aircraft alerts are capped at 30 per rolling hour.
+   interval passes only if it differs from what the receiver was last *successfully*
+   told, so the final state always arrives. Aircraft alerts are capped at 30 per rolling
+   hour; `critical` ones are exempt, so a burst of rule matches cannot silence an
+   emergency. Caveats: the interval also delays a retry, so a receiver that was down
+   hears about a recovery up to five minutes after it comes back; and the cap is per
+   process, reset by a restart.
 5. **Resolutions are sent.** A self-alert's restore is a message (`resolved: true`) —
    the owner told the decoder is down needs to be told it is back.
 6. **The URL is a secret.** `url` and `header_value` are `SecretStr`: written only to
    `secrets.yaml`, masked in the config API (`secrets_set` reports presence), redacted
-   from diagnostics. Errors are described in FlightSite's own words, never with an
-   exception's text (which embeds the URL). Diagnostics reports `configured: true|false`,
-   counts and the last error.
+   from diagnostics, and never echoed by a validation error — the settings models set
+   `hide_input_in_errors`, which also covers a mistyped URL in `secrets.yaml` at
+   startup. Errors are described in FlightSite's own words or an exception's *type
+   name*, never its text (which embeds the URL). A URL the HTTP client would refuse
+   and a header value that is not printable ASCII are rejected when saved. A decoder's
+   own error text is left out of messages (it can name the decoder's URL). Diagnostics
+   reports `configured: true|false`, counts and the last error.
 7. **Egress posture.** The receiver is normally another appliance on the owner's LAN,
    so private and loopback addresses are allowed — this is not SSRF hardening against a
    hostile user (there is none on a trusted LAN, ADR-0010) but scoping what the one
@@ -67,10 +83,12 @@ default, configurable for self-alerts only or for all alerts.
    `3xx` is a failure), proxy environment variables ignored, response body never read.
 8. **A documented, generic document.** `docs/API.md` §7 fixes the JSON shape
    (`schema: 1`), chosen so the common receivers need no adapter: `title` / `message`
-   / `priority` are Gotify's, `content` is Discord's, and the rest is data a Home
-   Assistant automation can template on. It follows the `/api/v1` compatibility rule.
+   / `priority` are Gotify's, `content` is Discord's (with `allowed_mentions:
+   {"parse": []}` so an `@everyone` in a callsign or operator name never pings), and the
+   rest is data a Home Assistant automation can template on. It follows the `/api/v1` compatibility rule.
 9. **Send test.** `POST /api/internal/webhook/test` posts a `type: "test"` document once
-   to the saved configuration and answers in the same safe words.
+   to the saved configuration, on a client of its own, one at a time and at most one per
+   two seconds, and answers in the same safe words.
 
 ## Consequences
 
@@ -82,9 +100,9 @@ default, configurable for self-alerts only or for all alerts.
 - §79 keeps email, native push, Slack/Home Assistant *integrations* and plugins as
   non-goals; a request for any of them is answered by this channel or by a receiver the
   owner runs behind it, not by vendor code here.
-- Messages are best-effort: a receiver down for longer than the retries, a full queue,
-  or a shutdown with messages queued loses them (counted, never re-sent). The activity
-  feed and the browser remain the record.
+- Self-alert delivery is retried while the process runs; aircraft alerts are
+  best-effort. Neither is durable across a crash: the activity feed and the browser
+  remain the record.
 - ntfy given a plain topic URL shows the raw JSON; formatting it is the receiver's job
   (ntfy templating, or Home Assistant). Payload templating in FlightSite is out of scope.
 - A follow-up may surface the diagnostics block on the Health page; it is visible in
