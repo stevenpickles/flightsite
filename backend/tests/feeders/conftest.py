@@ -112,6 +112,7 @@ class Entry:
     mlat_port: int | None = None
     beast_port: int | None = None
     container: str | None = None
+    uses_local_decoder: bool | None = None
 
 
 @dataclass(frozen=True)

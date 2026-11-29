@@ -63,8 +63,9 @@ A feeder can report a healthy link to its network while forwarding nothing:
 in the 18 h decoder outage of 2026-11-27 (issue #290) piaware's lights and
 OpenSky's "currently online" stayed green because their uplinks were open,
 while the decoder they relay produced no messages at all. So after every poll
-the service judges, for each :data:`~flightsite.feeders.model.DECODER_FED_KINDS`
-feeder whose committed state is ``up`` or ``degraded``, whether it can be
+the service judges, for each feeder that uses the local decoder
+(:func:`~flightsite.feeders.model.feeder_uses_local_decoder`)
+whose committed state is ``up`` or ``degraded``, whether it can be
 sending anything (:class:`~flightsite.feeders.model.NotSending`):
 
 * ``decoder_down`` — the decoder connection is down (the injected
@@ -127,7 +128,6 @@ from flightsite.feeders.docker import DockerClient, DockerFactory, DockerHealthP
 from flightsite.feeders.fetch import REQUEST_TIMEOUT_S
 from flightsite.feeders.fr24 import Fr24Probe
 from flightsite.feeders.model import (
-    DECODER_FED_KINDS,
     AdsbOutStatus,
     DetailValue,
     FeederEpisode,
@@ -141,6 +141,7 @@ from flightsite.feeders.model import (
     Observability,
     ProbeResult,
     ReceiverUplink,
+    feeder_uses_local_decoder,
 )
 from flightsite.feeders.opensky import OpenSkyLogsProbe
 from flightsite.feeders.piaware import PiawareProbe
@@ -247,6 +248,7 @@ class FeederEntry:
     mlat_port: int | None = None
     beast_port: int | None = None
     container: str | None = None
+    uses_local_decoder: bool | None = None
 
     @classmethod
     def of(cls, entry: FeederEntryLike) -> FeederEntry:
@@ -260,6 +262,7 @@ class FeederEntry:
             mlat_port=entry.mlat_port,
             beast_port=entry.beast_port,
             container=entry.container,
+            uses_local_decoder=entry.uses_local_decoder,
         )
 
 
@@ -1080,7 +1083,9 @@ class FeederService:
             reason: NotSendingReason | None = None
             began = now_ms
             if tracker.state in _SENDING_STATES:
-                if decoder is not None and tracker.entry.kind in DECODER_FED_KINDS:
+                if decoder is not None and feeder_uses_local_decoder(
+                    tracker.entry.kind, tracker.entry.uses_local_decoder
+                ):
                     reason, began = decoder.reason, decoder.since_ms
                 else:
                     reason = tracker.probe_not_sending
