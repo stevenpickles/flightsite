@@ -61,6 +61,10 @@ MINIMUM_ALLOWANCE_S = 0.005
 #: milliseconds still puts hundreds of timed applies inside the cycle.
 APPLY_GAP_S = 0.002
 
+#: Fewest timed applies that must land while the cycle is running for its
+#: median to mean anything. Locally the cycle fits well over a hundred.
+MIN_DURING_SAMPLES = 20
+
 #: Filler rows written and then deleted, to give ``VACUUM`` real work to do.
 FILLER_ROWS = 4_000
 
@@ -134,14 +138,19 @@ async def test_the_live_picture_is_unaffected_while_a_maintenance_cycle_runs(
     )
     cycle = asyncio.create_task(service.run_cycle())
 
+    # Only applies taken while the cycle is still running count: one taken
+    # after it finished is a baseline sample, and would dilute the median.
     timings: list[float] = []
-    while not cycle.done() or len(timings) < SAMPLES:
+    while not cycle.done():
         timings.append(_apply_once(live, offset_s=float(len(timings))))
         await asyncio.sleep(APPLY_GAP_S)
     report = await cycle
 
     # The cycle really did the expensive thing; otherwise this proves nothing.
     assert report.jobs[VACUUM_JOB].outcome is JobOutcome.OK
+    assert len(timings) >= MIN_DURING_SAMPLES, (
+        f"only {len(timings)} applies landed inside the maintenance cycle"
+    )
 
     timings.sort()
     during_s = timings[len(timings) // 2]
@@ -154,6 +163,7 @@ async def test_the_live_picture_is_unaffected_while_a_maintenance_cycle_runs(
     assert worst_s < APPLY_BUDGET_S
 
 
+@pytest.mark.perf
 async def test_the_live_picture_is_unaffected_while_maintenance_waits_for_the_writer(
     database: Database, clock: ManualClock, counters: CounterRegistry, live: LiveStore
 ) -> None:

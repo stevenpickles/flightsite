@@ -431,25 +431,46 @@ async def quick_check_after_kill(database: Database) -> list[str]:
         try:
             return list(await database.quick_check())
         except OperationalError as error:
-            transient = "disk I/O error" in str(error) or "database is locked" in str(error)
-            if sys.platform != "win32" or not transient or time.monotonic() > deadline:
+            if not _still_settling(error, deadline):
                 raise
         await database.dispose()
         await asyncio.sleep(KILL_SETTLE_POLL_S)
 
 
+def _still_settling(error: OperationalError, deadline: float) -> bool:
+    """Whether ``error`` is Windows still tearing down a dead child's hold."""
+    transient = "disk I/O error" in str(error) or "database is locked" in str(error)
+    return sys.platform == "win32" and transient and time.monotonic() <= deadline
+
+
 async def recover(path: Path) -> tuple[PersistenceWorker, Database]:
-    """Start a worker over the wreckage, exactly as the next boot would."""
-    database = Database(path)
-    worker = PersistenceWorker(
-        database=database,
-        live=LiveStore(stale_s=15.0, remove_s=60.0),
-        close_s=CLOSE_S,
-        tick_interval_s=3_600.0,
-        clock=long_after_the_gap,
-    )
-    await worker.start()
-    return worker, database
+    """Start a worker over the wreckage, exactly as the next boot would.
+
+    The first open after a child stopped existing gets the same bounded,
+    Windows-only patience as :func:`quick_check_after_kill`: the WAL drill's
+    child leaves by ``os._exit`` and recovery is the first thing to open its
+    database. The worker's first act is a read, so a failed attempt has
+    written nothing and the retry starts from the same wreckage.
+    """
+    deadline = time.monotonic() + KILL_SETTLE_S
+    while True:
+        database = Database(path)
+        worker = PersistenceWorker(
+            database=database,
+            live=LiveStore(stale_s=15.0, remove_s=60.0),
+            close_s=CLOSE_S,
+            tick_interval_s=3_600.0,
+            clock=long_after_the_gap,
+        )
+        try:
+            await worker.start()
+        except OperationalError as error:
+            await database.dispose()
+            if not _still_settling(error, deadline):
+                raise
+        else:
+            return worker, database
+        await asyncio.sleep(KILL_SETTLE_POLL_S)
 
 
 async def open_sightings(database: Database) -> list[Sighting]:

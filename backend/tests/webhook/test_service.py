@@ -354,6 +354,7 @@ async def test_stop_makes_one_last_bounded_attempt(receiver: Receiver) -> None:
     assert [json.loads(r.body)["type"] for r in receiver.requests] == ["self_alert_restored"]
 
 
+@pytest.mark.perf
 async def test_stop_is_bounded_by_its_budget(receiver: Receiver) -> None:
     receiver.default = Planned(delay_s=2.0)
     harness = Harness(settings_for(receiver.url), shutdown_budget_s=0.2)
@@ -657,6 +658,7 @@ async def test_an_unchanged_save_announces_nothing(
     assert harness.service.sent == 1
 
 
+@pytest.mark.perf
 async def test_stop_tries_a_failing_condition_once_not_in_a_loop(receiver: Receiver) -> None:
     receiver.default = Planned(status=503)
     harness = Harness(settings_for(receiver.url), shutdown_budget_s=2.0, max_attempts=1)

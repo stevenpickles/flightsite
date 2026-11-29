@@ -114,6 +114,9 @@ markers = [
 [tool.coverage.run]
 source = ["src/flightsite"]
 branch = true
+# Paths stored relative to backend/, so data files from different CI runners
+# (the xdist and serial jobs) combine regardless of checkout location.
+relative_files = true
 
 [tool.coverage.report]
 fail_under = 80

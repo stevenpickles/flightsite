@@ -50,6 +50,7 @@ jobs:
   tests-parallel:
     name: backend tests (parallel)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -96,6 +97,7 @@ jobs:
   tests-serial:
     name: backend lint, types and serial tests
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: backend
@@ -146,28 +148,32 @@ jobs:
   # The required status check. It keeps the name `backend` that branch
   # protection already requires, and it is green only if both test jobs are
   # and the combined coverage clears the gate.
+  #
+  # `always()`, not `!cancelled()`: a required check that is *skipped* counts
+  # as passing, so on a cancelled run this job must still run and go red.
   backend:
     name: backend
     needs: [tests-parallel, tests-serial]
-    if: ${{ !cancelled() }}
+    if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     defaults:
       run:
         working-directory: backend
     steps:
-      # First: the steps below run in backend/, and coverage reads the measured
-      # source files to report on them.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # After checkout, because the job's working directory is backend/.
+      # First, and independent of checkout (backend/ does not exist yet).
       - name: Both test jobs passed
+        working-directory: .
         env:
           PARALLEL: ${{ needs.tests-parallel.result }}
           SERIAL: ${{ needs.tests-serial.result }}
         run: |
           echo "tests-parallel: $PARALLEL, tests-serial: $SERIAL"
           test "$PARALLEL" = success && test "$SERIAL" = success
+
+      # coverage reads the measured source files to report on them.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install uv
         uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
