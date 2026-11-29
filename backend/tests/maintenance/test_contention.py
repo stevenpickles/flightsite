@@ -49,6 +49,18 @@ SLOWDOWN_ALLOWANCE = 4.0
 #: Floor under the allowance, so a microsecond baseline is not hypersensitive.
 MINIMUM_ALLOWANCE_S = 0.005
 
+#: Pause between timed batches while the cycle runs. Not ``sleep(0)``: a loop
+#: that only ever yields to the event loop never releases the GIL, and the
+#: maintenance cycle runs in aiosqlite's worker thread, which must win the GIL
+#: back after every SQLite call it makes. Against a busy-spinning main thread
+#: each of those handoffs waits out the interpreter's switch interval, so the
+#: cycle — and the test, which applies until the cycle is done — stretched from
+#: about two seconds to 29 s on a shared runner and to 39 minutes on another
+#: (issue #305's first measured run). The product never spins like that either:
+#: ingestion applies one batch per decoder poll, a second apart. Two
+#: milliseconds still puts hundreds of timed applies inside the cycle.
+APPLY_GAP_S = 0.002
+
 #: Filler rows written and then deleted, to give ``VACUUM`` real work to do.
 FILLER_ROWS = 4_000
 
@@ -125,7 +137,7 @@ async def test_the_live_picture_is_unaffected_while_a_maintenance_cycle_runs(
     timings: list[float] = []
     while not cycle.done() or len(timings) < SAMPLES:
         timings.append(_apply_once(live, offset_s=float(len(timings))))
-        await asyncio.sleep(0)
+        await asyncio.sleep(APPLY_GAP_S)
     report = await cycle
 
     # The cycle really did the expensive thing; otherwise this proves nothing.
