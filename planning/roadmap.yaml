@@ -3168,7 +3168,7 @@ slices:
     title: "Alert webhook: one optional out-of-browser channel"
     phase: 9
     branch: "111-alert-webhook"
-    status: in_progress
+    status: merged
     depends_on: ["088"]
     objective: "Deliver receiver self-alerts (decoder_down and the rest) — and optionally every alert — to an owner-configured URL as a small JSON POST, off by default, so an outage is noticed without a FlightSite tab open (issue #293; owner decision 2026-11-28 amending SPEC §48/§79)."
     scope:
