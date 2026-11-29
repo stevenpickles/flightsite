@@ -13,17 +13,17 @@
  */
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
 import type { ReceiverInfo } from "@/lib/api/live";
 
 const RECEIVER_PATH = "/api/v1/receiver";
 
-export function getReceiver(): Promise<ReceiverInfo> {
-  return fetch(RECEIVER_PATH).then(async (response) => {
-    if (!response.ok) {
-      throw new Error(`Request failed with status ${response.status}`);
-    }
-    return (await response.json()) as ReceiverInfo;
-  });
+export async function getReceiver(): Promise<ReceiverInfo> {
+  const response = await fetchOrNetworkError(RECEIVER_PATH);
+  if (!response.ok) {
+    throw new Error(`Request failed with status ${response.status}`);
+  }
+  return (await response.json()) as ReceiverInfo;
 }
 
 /** Long `staleTime`: receiver identity/units/timezone change only through

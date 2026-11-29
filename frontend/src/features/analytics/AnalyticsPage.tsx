@@ -117,7 +117,7 @@ export function AnalyticsPage() {
     : {};
 
   // R3-08: every analytics query failing at once (an unreachable API) gets
-  // one banner instead of nine identical "Failed to fetch" paragraphs.
+  // one banner instead of nine identical "backend is not responding" paragraphs.
   const allFailed =
     dailyQuery.isError &&
     classificationQuery.isError &&

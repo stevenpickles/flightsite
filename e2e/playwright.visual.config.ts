@@ -4,7 +4,7 @@ import { defineConfig, devices } from "@playwright/test";
 // configurable: the committed HAR's entry URLs carry this exact origin
 // (written there by `visual/capture/rewriteHar.ts`) and Playwright's HAR
 // router matches on full URL, so replaying against any other origin would
-// match nothing and screenshot a wall of "Failed to fetch" cards.
+// match nothing and screenshot a wall of "backend is not responding" cards.
 import { VISUAL_BASE_URL, VISUAL_PORT } from "./visual/support/fixtureContract";
 
 /**
@@ -36,7 +36,6 @@ import { VISUAL_BASE_URL, VISUAL_PORT } from "./visual/support/fixtureContract";
  * this suite's job is catching unintended visual change, which one engine
  * does as well as three at a third of the baselines to review.
  */
-
 
 export default defineConfig({
   testDir: "./visual",
@@ -72,8 +71,14 @@ export default defineConfig({
   snapshotPathTemplate: "{testDir}/__screenshots__/{arg}{ext}",
 
   reporter: process.env.CI
-    ? [["github"], ["html", { open: "never", outputFolder: "playwright-report-visual" }]]
-    : [["list"], ["html", { open: "never", outputFolder: "playwright-report-visual" }]],
+    ? [
+        ["github"],
+        ["html", { open: "never", outputFolder: "playwright-report-visual" }],
+      ]
+    : [
+        ["list"],
+        ["html", { open: "never", outputFolder: "playwright-report-visual" }],
+      ],
 
   use: {
     baseURL: VISUAL_BASE_URL,

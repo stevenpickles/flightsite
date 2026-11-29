@@ -20,6 +20,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** §3.7's time presets, spelled as the query values. */
 export type AnalyticsPreset = "today" | "7d" | "30d" | "ytd" | "t0";
 
@@ -305,7 +307,7 @@ export class AnalyticsApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

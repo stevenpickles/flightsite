@@ -74,8 +74,12 @@ export const test = base.extend({
     // documented degraded appearance ("Basemap unavailable — rings and
     // receiver position still shown") rather than a third party's tiles.
     // `docs/TEST_STRATEGY.md` §5: no live internet tiles in any test.
-    await page.route("https://tiles.openfreemap.org/**", (route) => route.abort());
-    await page.route("https://tile.openstreetmap.org/**", (route) => route.abort());
+    await page.route("https://tiles.openfreemap.org/**", (route) =>
+      route.abort(),
+    );
+    await page.route("https://tile.openstreetmap.org/**", (route) =>
+      route.abort(),
+    );
 
     // --- Live socket -----------------------------------------------------
     // One snapshot frame, then silence. The client treats a snapshot as the
@@ -88,14 +92,17 @@ export const test = base.extend({
     // `seq` is 1 in the captured frame, which is what the protocol requires
     // of the first frame on a connection — the client's gap detection is
     // therefore satisfied and it never tries to resync.
-    await page.routeWebSocket((url) => url.pathname === LIVE_WS_PATH, (ws) => {
-      // Swallow anything the client sends (it only ever sends a pong, and
-      // only in reply to a ping this stub never sends). Not registering a
-      // message handler would be fine too; being explicit documents that
-      // the silence is deliberate.
-      ws.onMessage(() => {});
-      ws.send(JSON.stringify(LIVE_SNAPSHOT));
-    });
+    await page.routeWebSocket(
+      (url) => url.pathname === LIVE_WS_PATH,
+      (ws) => {
+        // Swallow anything the client sends (it only ever sends a pong, and
+        // only in reply to a ping this stub never sends). Not registering a
+        // message handler would be fine too; being explicit documents that
+        // the silence is deliberate.
+        ws.onMessage(() => {});
+        ws.send(JSON.stringify(LIVE_SNAPSHOT));
+      },
+    );
 
     // --- Time and motion -------------------------------------------------
     await freezeClock(page);
@@ -137,8 +144,8 @@ export async function openView(
  * Every spec calls this before photographing, and it exists because of a
  * failure this suite actually had during development: the fixtures were
  * recorded on one origin and replayed on another, Playwright's HAR router
- * matched nothing, every request aborted, and each card rendered "Failed to
- * fetch". The screenshots were still perfectly deterministic — deterministic
+ * matched nothing, every request aborted, and each card rendered "backend is not
+ * responding". The screenshots were still perfectly deterministic — deterministic
  * pictures of a broken app — and the heading assertions all passed, because
  * headings paint whether or not their data arrives.
  *
@@ -146,13 +153,14 @@ export async function openView(
  * thought to add one. This is the blanket check: no view in this suite may
  * contain a load-failure message at the moment it is captured.
  *
- * "Failed to fetch" is what a network-level abort surfaces as through
- * `apiFetch`; "Could not load" prefixes the hand-written error strings on
+ * "backend is not responding" is what a network-level abort surfaces as
+ * (`NetworkError`, `lib/api/client.ts`); the raw "Failed to fetch" is kept
+ * for any client still outside that helper. "Could not load" prefixes the hand-written error strings on
  * the aircraft-detail, scorecard, chart-card and lifetime sections.
  */
 export async function expectNoLoadFailures(page: Page): Promise<void> {
   await expect(
-    page.getByText(/Failed to fetch|Could not load/),
+    page.getByText(/Failed to fetch|backend is not responding|Could not load/),
     "the view rendered a load-failure message — the fixture set no longer covers it",
   ).toHaveCount(0);
 }
