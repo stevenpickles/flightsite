@@ -124,7 +124,14 @@ def test_metadata_fields_are_null_when_the_cache_has_not_resolved_the_aircraft()
     # the honest answer is null, and the keys stay so clients can rely on them.
     payload = aircraft_payload(positioned_record())
 
-    for field in ("registration", "aircraft_type", "model", "operator", "operator_group"):
+    for field in (
+        "registration",
+        "aircraft_type",
+        "model",
+        "manufacture_year",
+        "operator",
+        "operator_group",
+    ):
         assert payload[field] is None, field
     assert payload["classification"] is None
     # Alert matching (slice 038) has not landed.
