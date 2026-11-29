@@ -3168,7 +3168,7 @@ slices:
     title: "Feeders \"not sending\" while the local decoder is down, and a Health card for the host SDR watchdog"
     phase: 9
     branch: "107-feeders-not-sending-watchdog-health"
-    status: in_progress
+    status: merged
     depends_on: ["077", "101", "103"]
     objective: "Stop the Feeders page calling piaware and OpenSky healthy while they forward nothing because the local decoder is down (issue #290), and surface the optional host SDR watchdog's status on the Health page (issue #291)."
     scope:
