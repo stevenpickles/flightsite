@@ -175,11 +175,29 @@ coordinates) that must never leave the backend.
   **Accepted known limits.**
   - **History.** Episodes, samples and `availability_pct` still count a not-sending
     span as up.
-  - **Fixed dependency list.** Which kinds depend on the local decoder is fixed by
-    kind, not configurable. A piaware with its own dongle is misjudged as not sending
-    while the shared decoder is down. Configurability is issue
-    [#320](https://github.com/stevenpickles/flightsite/issues/320) (severity:low).
   - **OpenSky.** The `no_data_sent` heuristic is best effort (point 4).
+- **Which feeders depend on the local decoder is configurable** (amendment of
+  2026-11-29, slice 118, issue
+  [#320](https://github.com/stevenpickles/flightsite/issues/320); **Accepted**, Fable
+  decision). This replaces the "fixed dependency list" limit accepted on 2026-11-28,
+  under which a piaware with its own dongle was misjudged as not sending while the
+  shared decoder was down.
+  1. **An optional per-entry override.** `feeders.entries[].uses_local_decoder` is a
+     boolean. When set it decides whether the decoder overlay of point 1 above applies
+     to that entry; when absent or `null` the by-kind default of the 2026-11-28
+     amendment holds (`piaware`, `fr24`, `ultrafeeder` and `opensky_logs` depend on the
+     decoder; the rest do not). A config without the key behaves exactly as before.
+  2. **`true` is rejected where no data flows.** For `readsb` (the decoder itself),
+     `docker_health` and `link_only` (which say nothing about what is forwarded) a
+     `true` is a validation error on that field, rather than a silent no-op, because
+     the overlay never treats those kinds as decoder-fed. `false` is accepted
+     everywhere and changes nothing for them.
+  3. **One decision point.** The service reads the override and the by-kind default
+     through one helper, `feeder_uses_local_decoder`. It hot-applies on a Settings
+     save with the rest of the entry, like every other entry field.
+  4. **A probe's own evidence is unaffected.** The override only gates the
+     decoder-derived overlay; an OpenSky `no_data_sent` reading still applies to its
+     entry whatever the override says.
 - **Vendor formats will drift.** Each parser is isolated in its own module and tested
   against captured fixtures; a document that stops parsing is a failed poll
   (`feeder_poll_failures`, the `feeders` recent-error category), then `down` after the

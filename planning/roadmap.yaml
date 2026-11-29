@@ -3423,6 +3423,28 @@ slices:
     risk_level: low
     notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
 
+  - id: "118"
+    title: "Per-feeder uses_local_decoder override"
+    phase: 9
+    branch: "118-feeders-uses-local-decoder"
+    status: merged
+    depends_on: ["107"]
+    objective: "Let a feeder entry say whether it depends on the local decoder, so the Feeders page's not-sending overlay is not wrong for a feeder with its own input (a piaware on a second dongle)."
+    scope:
+      - "backend: optional FeederEntry.uses_local_decoder (null/absent keeps the by-kind default); true rejected for readsb, docker_health and link_only; one helper replaces direct DECODER_FED_KINDS use in the overlay; hot-applies with the entry"
+      - "frontend: Settings -> Feeders tri-state control (Default by kind / Yes / No) that never writes an explicit null"
+      - "docs: CONFIGURATION.md key, ADR-0017 amendment of 2026-11-29 replacing the fixed-dependency-list known limit"
+    out_of_scope:
+      - "any change to how not-sending is displayed or to feeder history"
+    acceptance_criteria:
+      - "uses_local_decoder true/false/null behaves as specified for a decoder-fed kind and a non-fed kind; a config without the key behaves identically"
+      - "the Settings control round-trips without adding a null where the key was absent"
+    required_tests: [overlay override matrix and hot-apply, config validation, Settings control render and round-trip]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #320."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
