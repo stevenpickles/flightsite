@@ -1,7 +1,8 @@
 name: backend
 
 # Backend quality gates: ruff (lint + format), mypy (strict), pytest with the
-# coverage gate enforced via backend/pyproject.toml (--cov-fail-under=80).
+# coverage gate enforced via backend/pyproject.toml (--cov-fail-under=80) over
+# the parallel and serial pytest steps combined.
 #
 # Trigger note (roadmap slice 003): the `pull_request` trigger intentionally has
 # NO path filter, even though this workflow only touches backend/. The `backend`
@@ -61,5 +62,30 @@ jobs:
       - name: mypy (strict)
         run: uv run mypy
 
-      - name: pytest (coverage gate enforced by pyproject.toml)
-        run: uv run pytest --durations=30
+      # The suite runs in two steps (issue #305). The `-m` given here replaces
+      # pyproject's `-m 'not load'` rather than adding to it, which is why both
+      # expressions restate `not load`.
+      #
+      # 1. Everything except `perf` and `drill`, spread over the runner's vCPUs
+      #    with pytest-xdist. Coverage is collected and reported but not
+      #    gated: it is not yet the whole suite.
+      # 2. `perf` (wall-clock budgets) and `drill` (spawn-and-kill a real app)
+      #    serially, on a CPU nothing else in the job is using, which is the
+      #    condition their budgets and CI headroom are written for (#260).
+      #    `--cov-append` adds to step 1's data, so the report and the 80 %
+      #    gate (pyproject's --cov-fail-under) cover the whole suite.
+      #
+      # `--dist loadfile` keeps a file on one worker, so module-scoped fixtures
+      # (generated datasets, migrated databases) are built once, not per worker.
+      # Step 2 runs even when step 1 failed, so one red run shows every failure.
+      - name: pytest (parallel)
+        run: >-
+          uv run pytest -n auto --dist loadfile
+          -m 'not load and not perf and not drill'
+          --cov-fail-under=0 --durations=30
+
+      - name: pytest (serial perf and drill; whole-suite coverage gate)
+        if: ${{ !cancelled() }}
+        run: >-
+          uv run pytest -m '(perf or drill) and not load'
+          --cov-append --durations=30

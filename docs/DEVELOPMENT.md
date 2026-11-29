@@ -23,7 +23,7 @@ compose.yaml Docker Compose deployment                      — arrives in slice
 | Area | Tools |
 | --- | --- |
 | Backend | Python 3.12, [uv](https://docs.astral.sh/uv/), FastAPI, Pydantic, SQLAlchemy 2.x (async, aiosqlite), Alembic |
-| Backend quality | ruff (format + lint), mypy (strict), pytest + pytest-asyncio, coverage (≥ 80% global) |
+| Backend quality | ruff (format + lint), mypy (strict), pytest + pytest-asyncio + pytest-xdist, coverage (≥ 80% global) |
 | Frontend | Node 24 LTS (22 still supported), npm, Vite, React 18, TypeScript (strict), Tailwind CSS, shadcn/ui, Lucide, Zustand, TanStack Query, ECharts, MapLibre GL JS |
 | Frontend quality | ESLint, Prettier, tsc, Vitest + React Testing Library, coverage (≥ 70% global) |
 | E2E | Playwright (Chromium, Firefox, WebKit where practical) |
@@ -35,7 +35,7 @@ compose.yaml Docker Compose deployment                      — arrives in slice
 # backend (uv fetches Python 3.12 automatically)
 cd backend
 uv sync                        # install deps
-uv run pytest                  # tests + coverage gate (>= 80%)
+uv run pytest                  # tests + coverage gate (>= 80%); parallel split below
 uv run ruff check . && uv run ruff format --check .
 uv run mypy                    # strict type checking
 uv run flightsite-serve        # serve on :8000 (or: python -m flightsite)
@@ -68,6 +68,34 @@ enough to run two: `compose.yaml` pins `container_name`, which is global to the
 daemon, so a second stack fails with a name conflict even under a different
 `docker compose -p` project. Bring one stack down before starting another from
 another worktree.
+
+### Running the backend suite in parallel
+
+`uv run pytest` runs the whole suite in one process, coverage gate included, and is
+always correct. It is also slow (≈ 16 min on a CI runner), so CI splits it in two
+(`.github/workflows/backend.yml`, issue #305) and the same split works locally:
+
+```bash
+cd backend
+# 1. everything except the timed and subprocess tests, on 4 workers (pytest-xdist)
+uv run pytest -n 4 --dist loadfile -m 'not load and not perf and not drill' --cov-fail-under=0
+# 2. wall-clock budgets (perf) and kill drills (drill), serially; coverage is
+#    appended to step 1's, and the 80 % gate applies to the combined total
+uv run pytest -m '(perf or drill) and not load' --cov-append
+```
+
+- **Cap the workers at `-n 4` on a development machine**, never `-n auto`: `auto`
+  starts one worker per logical core, which saturates the machine for the length of
+  the run. CI uses `-n auto` on its dedicated 4-vCPU runner.
+- **The `-m` on the command line replaces `addopts`' `-m 'not load'`** rather than
+  adding to it, which is why both expressions restate `not load`.
+- **Step 2 must come second** and keep `--cov-append`; on its own it reports only the
+  perf/drill coverage and fails the gate.
+- A test that asserts a duration carries `@pytest.mark.perf`, and one that spawns and
+  kills a real process carries `@pytest.mark.drill`. Without the marker it runs beside
+  three busy workers and its budget means nothing.
+- For a tight edit loop, `uv run pytest tests/<area> --no-cov` (optionally `-n 4`) is
+  the quick check; the split above is for a pre-push full run.
 
 ### Service worker and app icons (roadmap slice 084)
 
