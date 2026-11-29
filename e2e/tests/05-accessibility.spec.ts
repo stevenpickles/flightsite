@@ -116,54 +116,48 @@ for (const theme of THEMES) {
 }
 
 /**
- * The "Not sending" feeder state, scanned on purpose (issue #324).
+ * The "Not sending" and Degraded feeder states, scanned on purpose (issue
+ * #324).
  *
  * The demo scripts a decoder outage from :30 to :37 every hour (slice 107),
  * during which decoder-fed feeders show a warn-tone "Not sending" pill. A
  * sweep that only meets that state when it happens to run in the window is
- * both flaky and blind outside it, so these tests stub `GET /api/v1/feeders`
- * with a payload that always contains the state, independent of the clock.
+ * both flaky and blind outside it, so these tests take the real responses
+ * (`route.fetch()`, so schema drift fails loudly) and patch them to always
+ * contain the states, independent of the clock: the first feeder up but not
+ * sending, the second degraded, every other one up.
  */
-const FEEDER_BASE = {
-  observability: "http",
-  since: "2026-01-01T00:00:00Z",
-  last_polled_at: "2026-01-01T00:00:00Z",
-  last_success_at: "2026-01-01T00:00:00Z",
-  last_data_sent_at: null,
-  mlat: null,
-  adsb_out: null,
-  detail: {},
-  web_url: null,
-  stats_link: false,
-};
+type Json = Record<string, unknown>;
 
-const NOT_SENDING_FEEDERS = {
-  generated_at: "2026-01-01T00:00:00Z",
-  poll_interval_s: 30,
-  docker_socket: "available",
-  receiver: null,
-  local_pages: [],
-  feeders: [
-    {
-      ...FEEDER_BASE,
-      name: "flightaware",
-      label: "FlightAware",
-      kind: "piaware",
-      state: "up",
-      message: null,
-      not_sending: { reason: "decoder_down", since: "2025-12-31T23:55:00Z" },
-    },
-    {
-      ...FEEDER_BASE,
-      name: "fr24",
-      label: "FlightRadar24",
-      kind: "fr24",
-      state: "degraded",
-      message: "Degraded",
-      not_sending: null,
-    },
-  ],
-};
+async function stubFeedersNotSending(page: Page): Promise<void> {
+  await page.route(/\/api\/v1\/feeders(\?.*)?$/, async (route) => {
+    const body = (await (await route.fetch()).json()) as Json;
+    const feeders = body.feeders as Json[];
+    body.feeders = feeders.map((feeder, index) => ({
+      ...feeder,
+      state: index === 1 ? "degraded" : "up",
+      not_sending:
+        index === 0
+          ? { reason: "decoder_down", since: "2025-12-31T23:55:00Z" }
+          : null,
+    }));
+    await route.fulfill({ json: body });
+  });
+  await page.route(/\/api\/v1\/diagnostics(\?.*)?$/, async (route) => {
+    const body = (await (await route.fetch()).json()) as Json;
+    const feeders = body.feeders as Json;
+    const configured = Number(feeders.configured);
+    body.feeders = {
+      ...feeders,
+      up: configured - 1,
+      degraded: 1,
+      down: 0,
+      unknown: 0,
+      not_sending: 1,
+    };
+    await route.fulfill({ json: body });
+  });
+}
 
 for (const theme of THEMES) {
   test.describe(`accessibility with feeders not sending (${theme} theme)`, () => {
@@ -176,14 +170,27 @@ for (const theme of THEMES) {
         page,
       }) => {
         await useTheme(page, theme);
-        await page.route(/\/api\/v1\/feeders(\?.*)?$/, (route) =>
-          route.fulfill({ json: NOT_SENDING_FEEDERS }),
-        );
+        await stubFeedersNotSending(page);
         await page.goto(flow.path);
         await expect(
           page.getByRole("heading", { level: 1, name: flow.heading }),
         ).toBeVisible();
-        await expect(page.getByText(/not sending/i).first()).toBeVisible();
+        // The pill itself, not the "Not sending" row label the Health card
+        // always renders.
+        await expect(
+          page
+            .locator('[data-tone="warn"]')
+            .filter({ hasText: "Not sending" })
+            .first(),
+        ).toBeVisible();
+        if (flow.name === "Feeders") {
+          await expect(
+            page
+              .locator('[data-tone="warn"]')
+              .filter({ hasText: "Degraded" })
+              .first(),
+          ).toBeVisible();
+        }
         await expectNoViolations(page, `${flow.name} not sending (${theme})`);
       });
     }

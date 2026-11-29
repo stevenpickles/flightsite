@@ -284,6 +284,11 @@ describe("FeedersPage", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(
       /Refreshing failed/,
     );
+    // `text-warning` on the tinted banner measured 4.39:1 on the light page
+    // (issue #324); the message uses the foreground colour.
+    expect(screen.getByText(/Refreshing failed/)).toHaveClass(
+      "text-foreground",
+    );
     // The cached card is still on screen, not replaced by the error.
     expect(within(cards).getByText("FlightAware")).toBeInTheDocument();
 

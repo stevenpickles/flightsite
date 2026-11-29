@@ -3290,7 +3290,8 @@ slices:
     objective: "Fix the axe color-contrast failure on the warn-tone StatusPill (shown for Not sending during the demo's hourly :30-:37 decoder outage) and make the e2e accessibility check exercise that state deterministically."
     scope:
       - "frontend: StatusPill warn tone uses the --warning design token (AA in both themes)"
-      - "e2e: accessibility spec scans Receiver, Feeders and Health with a mocked not-sending /api/v1/feeders response in both themes"
+      - "frontend: ConnectionStatusChip escalated text uses --warning; the Feeders/Health refresh-failed banner text uses the foreground colour (text-warning on the tinted banner was 4.39:1)"
+      - "e2e: accessibility spec scans Receiver, Feeders and Health with patched real /api/v1/feeders and /api/v1/diagnostics responses (not-sending and degraded) in both themes"
     out_of_scope:
       - "any change to the demo outage schedule"
     acceptance_criteria:
