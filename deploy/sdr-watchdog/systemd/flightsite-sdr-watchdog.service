@@ -21,9 +21,10 @@
 #                             every observe, after every completed tick (default 5 s)
 #                             and just before a docker restart. So the longest gap
 #                             between pings is one observe (HTTP timeout <= 30 s +
-#                             10 s docker inspect x (decoder + at most 4 feeders)
-#                             <= 80 s) or one restart (SDRWD_DOCKER_TIMEOUT_S <= 80 s,
-#                             default 60 s); 90 s covers either. A process wedged
+#                             one 10 s docker inspect for the decoder and all
+#                             feeders <= 40 s) or one restart or follow-up start
+#                             (SDRWD_DOCKER_TIMEOUT_S <= 80 s, default 60 s); 90 s
+#                             covers either. A process wedged
 #                             past it (hung call beyond its timeout) is killed and
 #                             restarted.
 #   KillMode=mixed            SIGTERM goes to the python process only: an in-flight
@@ -51,8 +52,15 @@
 #                             status.json. Preserve=yes keeps it across service
 #                             restarts so a crash loop cannot reset the budget; it
 #                             is a tmpfs, so a reboot clears it anyway.
+#   StateDirectory*           /var/lib/flightsite-sdr-watchdog holds armed.json, the
+#                             arming gate (slice 105): the stats URL a stats.json
+#                             advance was once seen on. It must survive reboots, so a
+#                             watchdog booted while the dongle is already dead still
+#                             acts; a wrong SDRWD_STATS_URL never arms and so never
+#                             restarts a healthy decoder. Writable under
+#                             ProtectSystem=strict because systemd creates it.
 #   Hardening                 ProtectSystem=strict leaves the whole filesystem
-#                             read-only except the runtime directory. Reading
+#                             read-only except the runtime and state directories. Reading
 #                             /sys/bus/usb and /proc/sys/kernel/random/boot_id still
 #                             works (ProtectKernelTunables only makes them
 #                             read-only), and connecting to /var/run/docker.sock
@@ -88,6 +96,8 @@ SyslogIdentifier=flightsite-sdr-watchdog
 RuntimeDirectory=flightsite-sdr-watchdog
 RuntimeDirectoryMode=0755
 RuntimeDirectoryPreserve=yes
+StateDirectory=flightsite-sdr-watchdog
+StateDirectoryMode=0755
 
 NoNewPrivileges=yes
 ProtectSystem=strict
