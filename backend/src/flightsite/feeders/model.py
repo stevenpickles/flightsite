@@ -95,7 +95,8 @@ class NotSendingReason(StrEnum):
     """Why a feeder whose own status reads fine is judged to be forwarding nothing.
 
     ``decoder_down`` and ``decoder_silent`` are judged by the service from the
-    receiver, for every :data:`DECODER_FED_KINDS` feeder; ``no_data_sent`` is a
+    receiver, for feeders that use the local decoder
+    (:func:`feeder_uses_local_decoder`); ``no_data_sent`` is a
     probe's own evidence (OpenSky's cumulative byte count standing still).
     """
 

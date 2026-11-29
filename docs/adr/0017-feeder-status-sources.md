@@ -187,11 +187,11 @@ coordinates) that must never leave the backend.
      to that entry; when absent or `null` the by-kind default of the 2026-11-28
      amendment holds (`piaware`, `fr24`, `ultrafeeder` and `opensky_logs` depend on the
      decoder; the rest do not). A config without the key behaves exactly as before.
-  2. **`true` is rejected where no data flows.** For `readsb` (the decoder itself),
-     `docker_health` and `link_only` (which say nothing about what is forwarded) a
-     `true` is a validation error on that field, rather than a silent no-op, because
-     the overlay never treats those kinds as decoder-fed. `false` is accepted
-     everywhere and changes nothing for them.
+  2. **`true` is rejected where the overlay could never apply.** For `readsb` (the
+     decoder itself) and `link_only` (which never reaches a sending state) a `true` is
+     a validation error on that field, rather than a silent no-op. `docker_health`
+     accepts `true`: it is the way to mark a forwarder watched only by container
+     health (adsb.lol, planefinder) as decoder-fed. `false` is accepted everywhere.
   3. **One decision point.** The service reads the override and the by-kind default
      through one helper, `feeder_uses_local_decoder`. It hot-applies on a Settings
      save with the rest of the entry, like every other entry field.

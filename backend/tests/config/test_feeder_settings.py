@@ -304,21 +304,23 @@ def test_uses_local_decoder_is_absent_by_default() -> None:
     assert _validate(entries=[_entry("piaware")]).entries[0].uses_local_decoder is None
 
 
-@pytest.mark.parametrize("kind", ["piaware", "fr24", "ultrafeeder", "opensky_logs"])
+@pytest.mark.parametrize(
+    "kind", ["piaware", "fr24", "ultrafeeder", "opensky_logs", "docker_health"]
+)
 @pytest.mark.parametrize("value", [True, False, None])
 def test_uses_local_decoder_is_accepted_on_forwarding_kinds(kind: str, value: bool | None) -> None:
     entry = _validate(entries=[_entry(kind, uses_local_decoder=value)]).entries[0]
     assert entry.uses_local_decoder is value
 
 
-@pytest.mark.parametrize("kind", ["readsb", "docker_health", "link_only"])
+@pytest.mark.parametrize("kind", ["readsb", "link_only"])
 def test_uses_local_decoder_true_is_rejected_where_no_data_flows(kind: str) -> None:
     with pytest.raises(ValidationError) as exc:
         _validate(entries=[_entry(kind, uses_local_decoder=True)])
     assert _locs(exc) == [("entries", 0, "uses_local_decoder")]
 
 
-@pytest.mark.parametrize("kind", ["readsb", "docker_health", "link_only"])
+@pytest.mark.parametrize("kind", ["readsb", "link_only"])
 @pytest.mark.parametrize("value", [False, None])
 def test_uses_local_decoder_false_or_null_is_harmless_where_no_data_flows(
     kind: str, value: bool | None

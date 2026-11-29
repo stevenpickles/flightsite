@@ -450,7 +450,7 @@ Each entry:
 | `host` | string | The connector's feed host, for `ultrafeeder` (e.g. `feed.adsbexchange.com`) |
 | `mlat_port`, `beast_port` | int | Optional, 1–65535. The connector's MLAT and Beast ports |
 | `web_url` | http(s) URL | Optional. The feeder's own page, as **your browser** reaches it |
-| `uses_local_decoder` | bool | Optional. Whether this feeder is fed by the local decoder, so a decoder outage shows it as "not sending". Absent keeps the by-kind default: `piaware`, `fr24`, `ultrafeeder` and `opensky_logs` are fed by it, the other kinds are not. Set `false` for a feeder with its own receiver input (a piaware on a second dongle). `true` is rejected on `readsb`, `docker_health` and `link_only`, which have no data flow from the decoder |
+| `uses_local_decoder` | bool or null | Optional. Whether a decoder outage marks this feeder "not sending". Absent keeps the by-kind default (`piaware`, `fr24`, `ultrafeeder`, `opensky_logs`: yes; others: no). `false` for a feeder with its own input; `true` for e.g. a `docker_health` forwarder. `true` is rejected on `readsb` and `link_only` |
 
 | `kind` | Needs | What it reads |
 |---|---|---|

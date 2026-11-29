@@ -329,6 +329,10 @@ export function FeedersSection({ config, secretsSet }: FeedersSectionProps) {
                     errors?.beastPort ?? null,
                     serverPath("beast_port"),
                   );
+                  const decoderField = fieldMessage(
+                    null,
+                    serverPath("uses_local_decoder"),
+                  );
                   const webUrlField = fieldMessage(
                     errors?.webUrl ?? null,
                     serverPath("web_url"),
@@ -500,6 +504,7 @@ export function FeedersSection({ config, secretsSet }: FeedersSectionProps) {
                               <span>Fed by the local decoder</span>
                               <select
                                 aria-label={`Feeder ${index + 1} fed by the local decoder`}
+                                aria-invalid={decoderField.message !== null}
                                 aria-describedby={`feeders-entry-${index}-decoder-help`}
                                 value={entry.usesLocalDecoder}
                                 onChange={(event) => {
@@ -517,11 +522,22 @@ export function FeedersSection({ config, secretsSet }: FeedersSectionProps) {
                                 <option value="no">No</option>
                               </select>
                               <span id={`feeders-entry-${index}-decoder-help`}>
-                                {FEEDER_KIND_LABELS[entry.kind]} is fed by the
-                                local decoder by default. Choose No if this
-                                feeder has its own receiver input, so a decoder
-                                outage is not reported as it not sending.
+                                {FEEDER_KIND_LABELS[entry.kind]} is{" "}
+                                {entry.kind === "docker_health" ? "not " : ""}
+                                fed by the local decoder by default. Choose{" "}
+                                {entry.kind === "docker_health"
+                                  ? "Yes"
+                                  : "No"}{" "}
+                                to override: a decoder outage{" "}
+                                {entry.kind === "docker_health"
+                                  ? "then marks this feeder as not sending"
+                                  : "is then not reported as this feeder not sending"}
+                                .
                               </span>
+                              <FieldError
+                                id={`feeders-entry-${index}-decoder-error`}
+                                message={decoderField.message}
+                              />
                             </label>
                           )}
                           {!fields.url &&

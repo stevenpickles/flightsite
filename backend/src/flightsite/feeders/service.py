@@ -63,8 +63,9 @@ A feeder can report a healthy link to its network while forwarding nothing:
 in the 18 h decoder outage of 2026-11-27 (issue #290) piaware's lights and
 OpenSky's "currently online" stayed green because their uplinks were open,
 while the decoder they relay produced no messages at all. So after every poll
-the service judges, for each :data:`~flightsite.feeders.model.DECODER_FED_KINDS`
-feeder whose committed state is ``up`` or ``degraded``, whether it can be
+the service judges, for each feeder that uses the local decoder
+(:func:`~flightsite.feeders.model.feeder_uses_local_decoder`)
+whose committed state is ``up`` or ``degraded``, whether it can be
 sending anything (:class:`~flightsite.feeders.model.NotSending`):
 
 * ``decoder_down`` — the decoder connection is down (the injected
@@ -261,8 +262,7 @@ class FeederEntry:
             mlat_port=entry.mlat_port,
             beast_port=entry.beast_port,
             container=entry.container,
-            # Optional on the protocol: older stand-ins carry no such field.
-            uses_local_decoder=getattr(entry, "uses_local_decoder", None),
+            uses_local_decoder=entry.uses_local_decoder,
         )
 
 

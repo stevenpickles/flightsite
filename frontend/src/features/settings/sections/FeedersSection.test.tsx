@@ -422,6 +422,83 @@ describe("FeedersSection", () => {
       const [entry] = await savedEntries(fetchMock);
       expect(entry).toMatchObject({ uses_local_decoder: true });
     });
+
+    async function saveAfter(
+      entries: Record<string, unknown>[],
+      act: (user: ReturnType<typeof userEvent.setup>) => Promise<void>,
+    ) {
+      const config = configWithFeeders({
+        entries: entries as unknown as FeedersConfig["entries"],
+      });
+      const { fetchMock } = installConfigApiMock({ config });
+      const user = userEvent.setup();
+      renderSection(config);
+      await act(user);
+      await user.click(screen.getByRole("button", { name: /^save$/i }));
+      expect(await screen.findByText(/^saved$/i)).toBeInTheDocument();
+      const [entry] = await savedEntries(fetchMock);
+      return entry;
+    }
+
+    it("saves a loaded false switched back to Default with the key absent", async () => {
+      const entry = await saveAfter(
+        [{ ...PIAWARE_ENTRY, uses_local_decoder: false }],
+        async (user) => {
+          await user.selectOptions(
+            screen.getByLabelText(/feeder 1 fed by the local decoder/i),
+            "default",
+          );
+        },
+      );
+      expect(entry).not.toHaveProperty("uses_local_decoder");
+    });
+
+    it("saves No as false", async () => {
+      const entry = await saveAfter([PIAWARE_ENTRY], async (user) => {
+        await user.selectOptions(
+          screen.getByLabelText(/feeder 1 fed by the local decoder/i),
+          "no",
+        );
+      });
+      expect(entry).toMatchObject({ uses_local_decoder: false });
+    });
+
+    it("does not send the key once Yes is followed by a switch to link_only", async () => {
+      const entry = await saveAfter([PIAWARE_ENTRY], async (user) => {
+        await user.selectOptions(
+          screen.getByLabelText(/feeder 1 fed by the local decoder/i),
+          "yes",
+        );
+        await user.selectOptions(
+          screen.getByLabelText(/feeder 1 kind/i),
+          "link_only",
+        );
+      });
+      expect(entry).not.toHaveProperty("uses_local_decoder");
+    });
+
+    it("offers the control for docker_health, with its own default wording, and saves true", async () => {
+      const entry = await saveAfter(
+        [
+          {
+            name: "planefinder",
+            label: "PlaneFinder",
+            kind: "docker_health",
+            container: "pfclient",
+          },
+        ],
+        async (user) => {
+          const select = screen.getByLabelText(
+            /feeder 1 fed by the local decoder/i,
+          );
+          expect(select).toHaveAccessibleDescription(
+            /not fed by the local decoder by default/i,
+          );
+          await user.selectOptions(select, "yes");
+        },
+      );
+      expect(entry).toMatchObject({ uses_local_decoder: true });
+    });
   });
 
   it("removes a local page and saves the shorter list", async () => {

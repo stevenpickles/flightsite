@@ -1377,9 +1377,10 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   `reason` is `decoder_down` (the decoder connection has gone down after having
   connected — unless a `readsb` feeder answered the same poll `up`, fresh and with
   messages decoded — or the `readsb` feeder reads `down`) or `decoder_silent` (the
-  `readsb` feeder decoded no messages in the last minute). Both apply to the kinds that
-  forward the local decoder's data — `piaware`, `fr24`, `ultrafeeder` and
-  `opensky_logs` — only once the condition has held for 60 s across polls, and `since`
+  `readsb` feeder decoded no messages in the last minute). Both apply to the feeders that
+  use the local decoder — by kind `piaware`, `fr24`, `ultrafeeder` and
+  `opensky_logs`, unless the entry's `uses_local_decoder` setting says otherwise
+  (ADR-0017, amendment of 2026-11-29) — only once the condition has held for 60 s across polls, and `since`
   is then backdated to the first poll that saw it; recovery clears them at once. A
   decoder whose dongle has died while readsb keeps serving empty documents is only
   detected through a configured `readsb` feeder entry. The third reason, `no_data_sent`,

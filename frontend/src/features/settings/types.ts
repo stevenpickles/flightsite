@@ -4,6 +4,9 @@ import type {
   UnitSystem,
 } from "@/lib/api/config";
 
+/** Tri-state `uses_local_decoder` draft value; `default` is the key absent. */
+export type UsesLocalDecoderChoice = "default" | "yes" | "no";
+
 /**
  * One row of the Feeders section's entries editor. Numeric/kind-dependent
  * fields stay strings, same rationale as every other draft field
@@ -20,8 +23,6 @@ import type {
  * entry's `name` at load/save time) because the section holds a table of
  * these, not one secret.
  */
-export type UsesLocalDecoderChoice = "default" | "yes" | "no";
-
 export interface FeederEntryDraft {
   name: string;
   label: string;

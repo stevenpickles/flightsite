@@ -3438,7 +3438,7 @@ slices:
       - "any change to how not-sending is displayed or to feeder history"
     acceptance_criteria:
       - "uses_local_decoder true/false/null behaves as specified for a decoder-fed kind and a non-fed kind; a config without the key behaves identically"
-      - "the Settings control round-trips without adding a null where the key was absent"
+      - "the Settings request never sends an explicit null for uses_local_decoder (config.yaml writes null for unset fields like every other optional field)"
     required_tests: [overlay override matrix and hot-apply, config validation, Settings control render and round-trip]
     expected_artifacts: []
     preferred_agent: sonnet

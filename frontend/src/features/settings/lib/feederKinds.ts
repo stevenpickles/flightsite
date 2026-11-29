@@ -85,7 +85,7 @@ const KIND_FIELDS: Record<FeederKind, FeederKindFields> = {
     url: false,
     container: true,
     hostPorts: false,
-    decoderChoice: false,
+    decoderChoice: true,
   },
   link_only: {
     url: false,
