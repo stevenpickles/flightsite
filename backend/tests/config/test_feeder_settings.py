@@ -287,3 +287,41 @@ def test_an_unknown_field_is_reported_on_its_own_cell() -> None:
         _validate(entries=entries)
     assert _locs(exc) == [("entries", 2, "colour")]
     assert exc.value.errors()[0]["type"] == "extra_forbidden"
+
+
+def _entry(kind: str, **extra: Any) -> dict[str, Any]:
+    needs = {
+        "url": "http://host.docker.internal:8080/",
+        "host": "feed.example.com",
+        "container": "c",
+    }
+    entry: dict[str, Any] = {"name": "x", "label": "X", "kind": kind, **extra}
+    entry.update({f: needs[f] for f in FEEDER_KIND_REQUIRED_FIELDS.get(kind, ())})
+    return entry
+
+
+def test_uses_local_decoder_is_absent_by_default() -> None:
+    assert _validate(entries=[_entry("piaware")]).entries[0].uses_local_decoder is None
+
+
+@pytest.mark.parametrize("kind", ["piaware", "fr24", "ultrafeeder", "opensky_logs"])
+@pytest.mark.parametrize("value", [True, False, None])
+def test_uses_local_decoder_is_accepted_on_forwarding_kinds(kind: str, value: bool | None) -> None:
+    entry = _validate(entries=[_entry(kind, uses_local_decoder=value)]).entries[0]
+    assert entry.uses_local_decoder is value
+
+
+@pytest.mark.parametrize("kind", ["readsb", "docker_health", "link_only"])
+def test_uses_local_decoder_true_is_rejected_where_no_data_flows(kind: str) -> None:
+    with pytest.raises(ValidationError) as exc:
+        _validate(entries=[_entry(kind, uses_local_decoder=True)])
+    assert _locs(exc) == [("entries", 0, "uses_local_decoder")]
+
+
+@pytest.mark.parametrize("kind", ["readsb", "docker_health", "link_only"])
+@pytest.mark.parametrize("value", [False, None])
+def test_uses_local_decoder_false_or_null_is_harmless_where_no_data_flows(
+    kind: str, value: bool | None
+) -> None:
+    entry = _validate(entries=[_entry(kind, uses_local_decoder=value)]).entries[0]
+    assert entry.uses_local_decoder is value

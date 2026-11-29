@@ -67,14 +67,28 @@ class FeederKind(StrEnum):
     LINK_ONLY = "link_only"
 
 
-#: Kinds that forward the local decoder's data to their network: while the
-#: decoder is down or silent they have nothing to send, whatever their own
-#: status says (issue #290, ADR-0017 amendment of 2026-11-28). ``readsb`` *is*
-#: the decoder, and ``docker_health`` / ``link_only`` say nothing about what a
-#: container forwards, so none of those three is in the set.
+#: Kinds that forward the local decoder's data to their network by default:
+#: while the decoder is down or silent they have nothing to send, whatever their
+#: own status says (issue #290, ADR-0017 amendment of 2026-11-28). ``readsb``
+#: *is* the decoder, and ``docker_health`` / ``link_only`` say nothing about
+#: what a container forwards, so none of those three is in the set. A feeder
+#: entry's ``uses_local_decoder`` overrides this per entry (issue #320); read
+#: it through :func:`feeder_uses_local_decoder`, never this set directly.
 DECODER_FED_KINDS: Final = frozenset(
     {FeederKind.PIAWARE, FeederKind.FR24, FeederKind.ULTRAFEEDER, FeederKind.OPENSKY_LOGS}
 )
+
+
+def feeder_uses_local_decoder(kind: str, override: bool | None = None) -> bool:
+    """Whether a feeder's data comes from the local decoder (issue #320).
+
+    ``override`` is the entry's ``uses_local_decoder``: when set it wins (a
+    piaware with its own dongle says ``False``); ``None`` keeps the by-kind
+    default of :data:`DECODER_FED_KINDS`.
+    """
+    if override is not None:
+        return override
+    return kind in DECODER_FED_KINDS
 
 
 class NotSendingReason(StrEnum):
@@ -261,4 +275,5 @@ __all__ = [
     "Observability",
     "ProbeResult",
     "ReceiverUplink",
+    "feeder_uses_local_decoder",
 ]

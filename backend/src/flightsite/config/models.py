@@ -510,6 +510,10 @@ FEEDER_KIND_REQUIRED_FIELDS: Final[dict[str, tuple[str, ...]]] = {
 }
 
 
+#: Kinds for which ``uses_local_decoder: true`` is rejected (issue #320).
+_NO_DATA_FLOW_KINDS: Final = frozenset({"readsb", "docker_health", "link_only"})
+
+
 def _check_feeder_name(value: str, *, what: str) -> str:
     stripped = value.strip()
     if not _FEEDER_NAME_RE.match(stripped):
@@ -553,6 +557,7 @@ class FeederEntry(_ConfigModel):
     mlat_port: int | None = Field(default=None, ge=1, le=65535)
     beast_port: int | None = Field(default=None, ge=1, le=65535)
     web_url: HttpUrl | None = None
+    uses_local_decoder: bool | None = None
 
     @field_validator("name")
     @classmethod
@@ -585,6 +590,26 @@ class FeederEntry(_ConfigModel):
             and field_name in FEEDER_KIND_REQUIRED_FIELDS.get(kind, ())
         ):
             raise ValueError(f"{field_name} is required for a feeder of kind {kind!r}")
+        return value
+
+    @field_validator("uses_local_decoder")
+    @classmethod
+    def _no_decoder_claim_without_data_flow(
+        cls, value: bool | None, info: ValidationInfo
+    ) -> bool | None:
+        """``true`` is meaningless for a kind that is not a data forwarder (issue #320).
+
+        ``readsb`` *is* the decoder; ``docker_health`` and ``link_only`` say
+        nothing about what flows. The overlay never treats them as
+        decoder-fed, so accepting ``true`` would be a silent no-op. ``false``
+        is harmless and stays accepted.
+        """
+        kind = info.data.get("kind")
+        if value is True and kind in _NO_DATA_FLOW_KINDS:
+            raise ValueError(
+                f"uses_local_decoder cannot be true for a feeder of kind {str(kind)!r}: "
+                "that kind has no data flow from the decoder"
+            )
         return value
 
 

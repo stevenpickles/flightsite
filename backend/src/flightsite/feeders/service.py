@@ -127,7 +127,6 @@ from flightsite.feeders.docker import DockerClient, DockerFactory, DockerHealthP
 from flightsite.feeders.fetch import REQUEST_TIMEOUT_S
 from flightsite.feeders.fr24 import Fr24Probe
 from flightsite.feeders.model import (
-    DECODER_FED_KINDS,
     AdsbOutStatus,
     DetailValue,
     FeederEpisode,
@@ -141,6 +140,7 @@ from flightsite.feeders.model import (
     Observability,
     ProbeResult,
     ReceiverUplink,
+    feeder_uses_local_decoder,
 )
 from flightsite.feeders.opensky import OpenSkyLogsProbe
 from flightsite.feeders.piaware import PiawareProbe
@@ -247,6 +247,7 @@ class FeederEntry:
     mlat_port: int | None = None
     beast_port: int | None = None
     container: str | None = None
+    uses_local_decoder: bool | None = None
 
     @classmethod
     def of(cls, entry: FeederEntryLike) -> FeederEntry:
@@ -260,6 +261,8 @@ class FeederEntry:
             mlat_port=entry.mlat_port,
             beast_port=entry.beast_port,
             container=entry.container,
+            # Optional on the protocol: older stand-ins carry no such field.
+            uses_local_decoder=getattr(entry, "uses_local_decoder", None),
         )
 
 
@@ -1080,7 +1083,9 @@ class FeederService:
             reason: NotSendingReason | None = None
             began = now_ms
             if tracker.state in _SENDING_STATES:
-                if decoder is not None and tracker.entry.kind in DECODER_FED_KINDS:
+                if decoder is not None and feeder_uses_local_decoder(
+                    tracker.entry.kind, tracker.entry.uses_local_decoder
+                ):
                     reason, began = decoder.reason, decoder.since_ms
                 else:
                     reason = tracker.probe_not_sending
