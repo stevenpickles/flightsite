@@ -284,6 +284,41 @@ describe("AlertsPage URL state (R4-07)", () => {
     );
   });
 
+  it("resets the history offset when clearing the rule filter (#211)", async () => {
+    const user = userEvent.setup();
+    installAlertsApiMock({
+      rules: [alertRule({ id: 7, name: "Rare types" })],
+    });
+
+    renderPageAt("/alerts?tab=history&rule_id=7&offset=50");
+    await screen.findByRole("heading", {
+      level: 2,
+      name: "Alert history: Rare types",
+    });
+
+    await user.click(screen.getByRole("button", { name: "Show all rules" }));
+
+    expect(screen.getByTestId("url-query").textContent).toBe("tab=history");
+  });
+
+  it("drilling into a rule drops a leftover severity filter and offset (#211)", async () => {
+    const user = userEvent.setup();
+    installAlertsApiMock({
+      rules: [alertRule({ id: 7, name: "Rare types" })],
+    });
+
+    renderPageAt("/alerts?tab=rules&severity=high&offset=25");
+    await user.click(
+      await screen.findByRole("button", {
+        name: "Show matches for Rare types",
+      }),
+    );
+
+    expect(screen.getByTestId("url-query").textContent).toBe(
+      "tab=history&rule_id=7",
+    );
+  });
+
   it("survives a refresh: re-rendering at the same URL restores the view", async () => {
     installAlertsApiMock({
       rules: [alertRule({ id: 3, name: "Rare types" })],

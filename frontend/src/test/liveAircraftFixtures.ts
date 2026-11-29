@@ -41,6 +41,7 @@ const BASE: LiveAircraft = {
   sighting_id: 42,
   aircraft_type: null,
   model: null,
+  manufacture_year: null,
   operator: null,
   operator_group: null,
   classification: null,

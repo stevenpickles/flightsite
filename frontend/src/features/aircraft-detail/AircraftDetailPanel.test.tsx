@@ -156,6 +156,60 @@ describe("AircraftDetailPanel", () => {
     expect(unknowns.length).toBe(6);
   });
 
+  it("shows the manufacture year and the derived age", () => {
+    renderPanel();
+    const year = new Date().getFullYear() - 10;
+    seedSnapshot([
+      makeAircraft({
+        icao: "aaaaaa",
+        manufacture_year: year,
+        provenance: { manufacture_year: "faa" },
+      }),
+    ]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+
+    const section = screen.getByText("Manufacture").closest("section");
+    expect(section).not.toBeNull();
+    const scope = within(section as HTMLElement);
+    expect(scope.getByText(String(year))).toBeInTheDocument();
+    expect(scope.getByText(`10 years (built ${year})`)).toBeInTheDocument();
+  });
+
+  it("renders Unknown for the manufacture year and age when absent", () => {
+    renderPanel();
+    seedSnapshot([makeAircraft({ icao: "aaaaaa", manufacture_year: null })]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+
+    const section = screen.getByText("Manufacture").closest("section");
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getAllByText("Unknown")).toHaveLength(
+      2,
+    );
+  });
+
+  it("renders Unknown when the server omits the manufacture_year key", () => {
+    renderPanel();
+    // An older server, or a replayed fixture, sends no key at all.
+    const aircraft: Partial<ReturnType<typeof makeAircraft>> = makeAircraft({
+      icao: "aaaaaa",
+    });
+    delete aircraft.manufacture_year;
+    seedSnapshot([aircraft as ReturnType<typeof makeAircraft>]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+
+    const section = screen.getByText("Manufacture").closest("section");
+    expect(section).not.toBeNull();
+    expect(within(section as HTMLElement).getAllByText("Unknown")).toHaveLength(
+      2,
+    );
+  });
+
   it("shows the enriched route with its provenance", () => {
     renderPanel();
     seedSnapshot([

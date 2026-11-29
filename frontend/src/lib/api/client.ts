@@ -89,6 +89,27 @@ async function parseJsonBody<T>(response: Response): Promise<T> {
   return (text.length > 0 ? JSON.parse(text) : undefined) as T;
 }
 
+/** `fetch`, with a transport failure (offline, DNS, CORS, backend not
+ * listening, an aborted request) rethrown as {@link NetworkError} so a raw
+ * `TypeError: Failed to fetch` never reaches a screen. A non-2xx response is
+ * *not* an error here — the caller decides how its API's error envelope is
+ * read. Shared by {@link apiFetch} and the `/api/v1` clients whose `{"error":
+ * {...}}` envelope differs from the internal API's `{"detail": ...}`. */
+export async function fetchOrNetworkError(
+  path: string,
+  init?: RequestInit,
+): Promise<Response> {
+  try {
+    return await fetch(path, init);
+  } catch (cause) {
+    // `fetch` rejects (rather than resolving with a non-ok `Response`) only
+    // for transport failures — it never rejects because of a 4xx/5xx. An
+    // aborted request (`init.signal`) also lands here; callers that need to
+    // tell that apart from a genuine outage can still inspect `cause`.
+    throw new NetworkError(cause);
+  }
+}
+
 /** Performs a fetch against the internal API and returns the parsed JSON
  * body, throwing {@link ApiError} for any non-2xx response or
  * {@link NetworkError} if the request never reached a server at all.
@@ -99,16 +120,7 @@ export async function apiFetch<T>(
   path: string,
   init?: RequestInit,
 ): Promise<T> {
-  let response: Response;
-  try {
-    response = await fetch(path, init);
-  } catch (cause) {
-    // `fetch` rejects (rather than resolving with a non-ok `Response`) only
-    // for transport failures — it never rejects because of a 4xx/5xx. An
-    // aborted request (`init.signal`) also lands here; callers that need to
-    // tell that apart from a genuine outage can still inspect `cause`.
-    throw new NetworkError(cause);
-  }
+  const response = await fetchOrNetworkError(path, init);
   if (!response.ok) {
     let detail: unknown;
     try {

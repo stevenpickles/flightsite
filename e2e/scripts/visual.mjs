@@ -20,7 +20,8 @@
  */
 
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -105,12 +106,39 @@ function run(command, args, cwd) {
 // `visual-docker.mjs` shadows both directories with container-local
 // volumes. On the very first run those volumes are empty and both installs
 // happen here; afterwards they are warm and this is a no-op check.
-if (!existsSync(path.join(e2eDir, "node_modules", "@playwright", "test"))) {
-  run("npm", ["ci"], e2eDir);
+//
+// "Warm" means *matching the lockfile*, not merely present (issue #244): the
+// named volumes outlive the checkout, so after a dependency change the old
+// tree used to be reused and `tsc -b` failed with `Cannot find module …`.
+// Each install therefore writes a stamp holding the lockfile's hash into its
+// `node_modules`, and `npm ci` re-runs whenever the stamp is missing or
+// differs. The stamp goes in last, so an interrupted install is retried.
+const LOCK_STAMP = ".lockfile-sha256";
+
+function lockfileHash(dir) {
+  return createHash("sha256")
+    .update(readFileSync(path.join(dir, "package-lock.json")))
+    .digest("hex");
 }
-if (!existsSync(path.join(frontendDir, "node_modules", "vite"))) {
-  run("npm", ["ci"], frontendDir);
+
+function ensureInstalled(dir, probe) {
+  const stampPath = path.join(dir, "node_modules", LOCK_STAMP);
+  const wanted = lockfileHash(dir);
+  const current = existsSync(stampPath)
+    ? readFileSync(stampPath, "utf8").trim()
+    : null;
+  if (
+    existsSync(path.join(dir, "node_modules", ...probe)) &&
+    current === wanted
+  ) {
+    return;
+  }
+  run("npm", ["ci"], dir);
+  writeFileSync(stampPath, `${wanted}\n`);
 }
+
+ensureInstalled(e2eDir, ["@playwright", "test"]);
+ensureInstalled(frontendDir, ["vite"]);
 
 // A fresh build every run, deliberately. The whole point of the suite is to
 // photograph the current frontend, and reusing a stale `dist` is the one
