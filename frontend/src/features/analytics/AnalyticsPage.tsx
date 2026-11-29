@@ -144,7 +144,11 @@ export function AnalyticsPage() {
     : {};
   const dailyDescribed = allFailed
     ? undefined
-    : describeCardError(dailyQuery.isError, dailyQuery.error, DAILY_ERROR_MESSAGE);
+    : describeCardError(
+        dailyQuery.isError,
+        dailyQuery.error,
+        DAILY_ERROR_MESSAGE,
+      );
 
   // R3-06: one freshness caption for the whole page rather than per card —
   // every card either shares `dailyQuery` or refreshes on the same 60 s
