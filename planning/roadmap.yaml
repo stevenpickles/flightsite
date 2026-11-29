@@ -3164,6 +3164,32 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "110"
+    title: "Sightings query cost: plan stability under ANALYZE and the slice-100 sort keys"
+    phase: 9
+    branch: "110-sightings-query-cost"
+    status: in_progress
+    depends_on: ["100"]
+    objective: "Keep the unfiltered /api/v1/sightings first page on its index once ANALYZE statistics exist (issue #241), and measure — and bound where unusable — the slice-100 sort keys over Since T0 on the slice-050 three-year fixture (issue #272)."
+    scope:
+      - "reproduce #241 on the slice-050 three-year Scenario A sightings volume; EXPLAIN QUERY PLAN before and after ANALYZE; a fix whose plan is the same with and without sqlite_stat1"
+      - "time ended_at, lowest/highest_altitude_ft, position_count, tail, aircraft_type, operator in both directions for preset=t0; add them to tests/api/test_sightings_perf.py"
+      - "a plan regression test that runs ANALYZE on a modest dataset and asserts EXPLAIN QUERY PLAN"
+      - "design note with the measured tables"
+    out_of_scope:
+      - "/analytics/types and /analytics/aircraft cost (bounded by airframes and types, not sightings)"
+    acceptance_criteria:
+      - "the default sightings first page reads ix_sightings_started with and without ANALYZE statistics"
+      - "every sort key has a measured Since T0 figure recorded in the design note and PR"
+    required_tests: [plan regression under ANALYZE, perf sanity for every sort key]
+    expected_artifacts:
+      - backend/src/flightsite/api/sightings.py
+      - backend/tests/api/test_sightings_perf.py
+      - docs/design/110-sightings-query-cost.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issues #241 and #272."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
