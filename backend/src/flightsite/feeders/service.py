@@ -56,6 +56,31 @@ for that feeder, and one belonging to a feeder no longer configured is closed
 at the start instant
 (:meth:`~flightsite.feeders.repository.FeederRepository.close_dangling`).
 
+Not sending
+-----------
+
+A feeder can report a healthy link to its network while forwarding nothing:
+in the 18 h decoder outage of 2026-11-27 (issue #290) piaware's lights and
+OpenSky's "currently online" stayed green because their uplinks were open,
+while the decoder they relay produced no messages at all. So after every poll
+the service judges, for each :data:`~flightsite.feeders.model.DECODER_FED_KINDS`
+feeder whose committed state is ``up`` or ``degraded``, whether it can be
+sending anything (:class:`~flightsite.feeders.model.NotSending`):
+
+* ``decoder_down`` — the decoder connection is down (the injected
+  ``decoder_down`` reading, the same ingest health ``receiver_offline`` and the
+  ``decoder_down`` self-alert use), or a ``readsb`` feeder reads ``down``;
+* ``decoder_silent`` — a ``readsb`` feeder reads ``degraded`` because it
+  decoded no messages in the last minute;
+* ``no_data_sent`` — the probe's own evidence, for any kind
+  (:attr:`~flightsite.feeders.model.ProbeResult.not_sending`).
+
+It is an overlay, not a fifth state (ADR-0017, amendment of 2026-11-28): it
+opens no episode, announces nothing and leaves availability alone, because
+the outage it reflects is the decoder's and that one is already recorded and
+announced once. A ``down`` or ``unknown`` feeder carries no overlay — offline
+and unseen already say more.
+
 Hot apply
 ---------
 
@@ -98,6 +123,7 @@ from flightsite.feeders.docker import DockerClient, DockerFactory, DockerHealthP
 from flightsite.feeders.fetch import REQUEST_TIMEOUT_S
 from flightsite.feeders.fr24 import Fr24Probe
 from flightsite.feeders.model import (
+    DECODER_FED_KINDS,
     AdsbOutStatus,
     DetailValue,
     FeederEpisode,
@@ -106,6 +132,8 @@ from flightsite.feeders.model import (
     FeederState,
     FeederStatus,
     MlatStatus,
+    NotSending,
+    NotSendingReason,
     Observability,
     ProbeResult,
     ReceiverUplink,
@@ -170,11 +198,15 @@ DockerSocketStatus = Literal["available", "unset", "unreachable"]
 #: must not raise.
 TransitionListener = Callable[[OutageFact], None]
 EpochClock = Callable[[], int]
+#: Whether the decoder connection is down right now. Synchronous; must not raise.
+DecoderDownProbe = Callable[[], bool]
 Sleeper = Callable[[float], Awaitable[None]]
 ClientFactory = Callable[[], httpx.AsyncClient]
 
 #: States that count as "feeding" for ``availability_pct``.
 _AVAILABLE: Final = frozenset({FeederState.UP, FeederState.DEGRADED})
+#: Committed states the not-sending overlay applies to.
+_SENDING_STATES: Final = _AVAILABLE
 #: States that count at all — ``unknown`` time is time nobody could see.
 _KNOWN: Final = frozenset({FeederState.UP, FeederState.DEGRADED, FeederState.DOWN})
 
@@ -316,6 +348,10 @@ class _Tracker:
     mlat: MlatStatus | None = None
     adsb_out: AdsbOutStatus | None = None
     detail: Mapping[str, DetailValue] = field(default_factory=dict)
+    #: The probe's own not-sending evidence from the last committed reading.
+    probe_not_sending: NotSendingReason | None = None
+    #: The service's judgement after the last poll (see "Not sending").
+    not_sending: NotSending | None = None
 
 
 class FeederService:
@@ -334,6 +370,9 @@ class FeederService:
             collection carrying ``local_pages`` brings those, so demo mode
             shows a full page on an install with no feeders configured.
         on_transition: hears every outage start and end.
+        decoder_down: reads whether the decoder connection is down, for the
+            not-sending overlay. ``None`` judges the decoder on ``readsb``
+            feeders alone.
         probe_factory: builds a probe per entry.
         client_factory: builds the shared HTTP client.
         docker_factory: builds the Docker client for a configured socket.
@@ -357,6 +396,7 @@ class FeederService:
         stats_urls: Mapping[str, SecretStr] | None = None,
         probes: Iterable[FeederProbe] | Mapping[str, FeederProbe] | None = None,
         on_transition: TransitionListener | None = None,
+        decoder_down: DecoderDownProbe | None = None,
         probe_factory: ProbeFactory = build_probe,
         client_factory: ClientFactory = _default_client,
         docker_factory: DockerFactory = DockerClient,
@@ -373,6 +413,7 @@ class FeederService:
             raise ValueError("feeder service intervals must be greater than zero")
         self._repository = FeederRepository(database)
         self._on_transition = on_transition
+        self._decoder_down = decoder_down
         self._probe_factory = probe_factory
         self._client_factory = client_factory
         self._docker_factory = docker_factory
@@ -492,6 +533,7 @@ class FeederService:
             detail=dict(tracker.detail),
             web_url=entry.web_url,
             stats_link=self.stats_url(entry.name, stats_urls) is not None,
+            not_sending=tracker.not_sending,
         )
 
     def stats_url(self, name: str, configured: Mapping[str, SecretStr] | None = None) -> str | None:
@@ -526,6 +568,7 @@ class FeederService:
         return {
             "configured": len(self._trackers),
             **counts,
+            "not_sending": sum(1 for t in self._trackers.values() if t.not_sending is not None),
             "docker_socket": self.docker_socket_status,
         }
 
@@ -858,6 +901,7 @@ class FeederService:
         results = await asyncio.gather(*probes)
         for tracker, result in zip(trackers, results, strict=True):
             self._apply(tracker, result, now_ms)
+        self._judge_sending(trackers, now_ms)
         if self._flush_due(now_ms):
             await self.flush()
         return self.statuses()
@@ -907,6 +951,7 @@ class FeederService:
             tracker.mlat = result.mlat
             tracker.adsb_out = result.adsb_out
             tracker.detail = dict(result.detail)
+            tracker.probe_not_sending = result.not_sending
         if tracker.episode_started_ms is None or committed is not tracker.state:
             # A committed outage is dated from its first failing poll.
             began = tracker.first_down_ms if committed is FeederState.DOWN else None
@@ -925,6 +970,60 @@ class FeederService:
                     metrics=dict(result.metrics),
                 )
             )
+
+    def decoder_not_sending(self) -> NotSendingReason | None:
+        """Why the local decoder gives its feeders nothing to send, if it does not.
+
+        See "Not sending" above. A ``decoder_down`` reading that raises counts
+        as "not down": the overlay is only ever set on positive evidence.
+        """
+        decoder_down = False
+        if self._decoder_down is not None:
+            try:
+                decoder_down = bool(self._decoder_down())
+            except Exception as exc:
+                logger.warning("feeders_decoder_probe_error", error_type=type(exc).__name__)
+        silent = False
+        for tracker in self._trackers.values():
+            if tracker.entry.kind != FeederKind.READSB:
+                continue
+            if tracker.state is FeederState.DOWN:
+                decoder_down = True
+            elif (
+                tracker.state is FeederState.DEGRADED
+                and self._receiver is not None
+                and self._receiver.messages_per_min == 0
+            ):
+                silent = True
+        if decoder_down:
+            return NotSendingReason.DECODER_DOWN
+        return NotSendingReason.DECODER_SILENT if silent else None
+
+    def _judge_sending(self, trackers: Iterable[_Tracker], now_ms: int) -> None:
+        """Set or clear each polled feeder's not-sending overlay."""
+        decoder = self.decoder_not_sending()
+        for tracker in trackers:
+            reason: NotSendingReason | None = None
+            if tracker.state in _SENDING_STATES:
+                if decoder is not None and tracker.entry.kind in DECODER_FED_KINDS:
+                    reason = decoder
+                else:
+                    reason = tracker.probe_not_sending
+            current = tracker.not_sending
+            if reason is None:
+                if current is not None:
+                    tracker.not_sending = None
+                    logger.info("feeder_sending_resumed", feeder=tracker.entry.name)
+                continue
+            if current is None:
+                tracker.not_sending = NotSending(reason=reason, since_ms=now_ms)
+            elif current.reason is not reason:
+                # One run of not sending, whatever its reason: the card's
+                # "since" is when the feeder stopped, not when the cause moved.
+                tracker.not_sending = NotSending(reason=reason, since_ms=current.since_ms)
+            else:
+                continue
+            logger.info("feeder_not_sending", feeder=tracker.entry.name, reason=reason.value)
 
     def _transition(self, tracker: _Tracker, state: FeederState, at_ms: int, now_ms: int) -> None:
         """Close the current episode and open ``state``'s at ``at_ms``; announce outages."""
@@ -1131,6 +1230,12 @@ def _receiver_payload(uplink: ReceiverUplink | None) -> dict[str, Any] | None:
     }
 
 
+def _not_sending_payload(not_sending: NotSending | None) -> dict[str, Any] | None:
+    if not_sending is None:
+        return None
+    return {"reason": not_sending.reason.value, "since": iso_ms(not_sending.since_ms)}
+
+
 def _status_payload(status: FeederStatus) -> dict[str, Any]:
     return {
         "name": status.name,
@@ -1148,6 +1253,7 @@ def _status_payload(status: FeederStatus) -> dict[str, Any]:
         "detail": dict(status.detail),
         "web_url": status.web_url,
         "stats_link": status.stats_link,
+        "not_sending": _not_sending_payload(status.not_sending),
     }
 
 
@@ -1177,6 +1283,7 @@ __all__ = [
     "POLL_FAILURES_COUNTER",
     "WINDOW_MS",
     "ClientFactory",
+    "DecoderDownProbe",
     "DockerSocketStatus",
     "FeederEntry",
     "FeederService",

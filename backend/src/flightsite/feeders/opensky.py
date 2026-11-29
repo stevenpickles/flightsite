@@ -27,6 +27,15 @@ A newest block older than :data:`STALE_AFTER_MS` — two and a half intervals �
 reads ``unknown``: FlightSite has lost sight of the feed, which is not evidence
 that the feed stopped. Only the socket makes this observable at all; without
 it the feeder is ``unknown`` / ``none``.
+
+"Currently online" is the feeder's link to OpenSky, not evidence that data
+flows over it: through the whole 18 h decoder outage of 2026-11-27 the block
+kept saying online (issue #290). So the probe also compares the cumulative
+``bytes sent`` of the newest block with the previous, *different* block it
+read: a count that stood still across a block interval while online is
+``not_sending = no_data_sent`` (an overlay on ``up``, see
+:mod:`flightsite.feeders.service`). A count that went down — the feeder
+restarted — and a first block prove nothing either way.
 """
 
 from __future__ import annotations
@@ -41,6 +50,7 @@ from flightsite.feeders.model import (
     DetailValue,
     FeederState,
     MetricValue,
+    NotSendingReason,
     Observability,
     ProbeResult,
 )
@@ -125,8 +135,28 @@ def last_statistics_block(lines: Sequence[LogLine]) -> StatisticsBlock | None:
     )
 
 
-def block_result(block: StatisticsBlock | None, *, now_ms: int) -> ProbeResult:
-    """Judge one statistics block (or its absence) at ``now_ms``."""
+def bytes_stood_still(block: StatisticsBlock, previous: StatisticsBlock | None) -> bool:
+    """Whether ``block`` reports no bytes sent since ``previous``, a different block."""
+    if previous is None or block.bytes_sent is None or previous.bytes_sent is None:
+        return False
+    if block.logged_ms is None or previous.logged_ms is None:
+        return False
+    if block.logged_ms <= previous.logged_ms:
+        return False
+    return block.bytes_sent == previous.bytes_sent
+
+
+def block_result(
+    block: StatisticsBlock | None,
+    *,
+    now_ms: int,
+    previous: StatisticsBlock | None = None,
+) -> ProbeResult:
+    """Judge one statistics block (or its absence) at ``now_ms``.
+
+    ``previous`` is the last different block the probe read, for the
+    bytes-sent comparison described in the module docstring.
+    """
     if block is None:
         return ProbeResult(
             state=FeederState.UNKNOWN,
@@ -159,20 +189,22 @@ def block_result(block: StatisticsBlock | None, *, now_ms: int) -> ProbeResult:
         state, message = FeederState.UP, None
     else:
         state, message = FeederState.DOWN, "OpenSky feeder reports offline"
+    idle = bool(block.online) and bytes_stood_still(block, previous)
     return ProbeResult(
         state=state,
         observability=Observability.DOCKER,
         message=message,
-        last_data_sent_ms=block.logged_ms if block.online else None,
+        last_data_sent_ms=block.logged_ms if block.online and not idle else None,
         detail=detail,
         metrics=metrics,
+        not_sending=NotSendingReason.NO_DATA_SENT if idle else None,
     )
 
 
 class OpenSkyLogsProbe:
     """Reads the OpenSky feeder's statistics block from its container logs."""
 
-    __slots__ = ("_container", "_docker", "_name")
+    __slots__ = ("_container", "_current", "_docker", "_name", "_previous")
 
     kind = "opensky_logs"
 
@@ -180,6 +212,9 @@ class OpenSkyLogsProbe:
         self._name = name
         self._container = container or "opensky"
         self._docker = docker
+        #: The newest block read, and the different one read before it.
+        self._current: StatisticsBlock | None = None
+        self._previous: StatisticsBlock | None = None
 
     @property
     def name(self) -> str:
@@ -203,7 +238,12 @@ class OpenSkyLogsProbe:
                 message="Could not read the container's logs",
                 failed=True,
             )
-        return block_result(last_statistics_block(lines), now_ms=now_ms)
+        block = last_statistics_block(lines)
+        if block is not None and (
+            self._current is None or block.logged_ms != self._current.logged_ms
+        ):
+            self._previous, self._current = self._current, block
+        return block_result(block, now_ms=now_ms, previous=self._previous)
 
 
 __all__ = [
@@ -213,5 +253,6 @@ __all__ = [
     "OpenSkyLogsProbe",
     "StatisticsBlock",
     "block_result",
+    "bytes_stood_still",
     "last_statistics_block",
 ]

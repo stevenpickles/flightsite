@@ -17,10 +17,11 @@ import pytest
 from flightsite.feeders import ultrafeeder as ultrafeeder_module
 from flightsite.feeders.docker import DockerClient, LogLine, split_timestamp
 from flightsite.feeders.fr24 import Fr24Probe, parse_monitor
-from flightsite.feeders.model import FeederState, Observability
+from flightsite.feeders.model import FeederState, NotSendingReason, Observability
 from flightsite.feeders.opensky import (
     STALE_AFTER_MS,
     OpenSkyLogsProbe,
+    StatisticsBlock,
     block_result,
     last_statistics_block,
 )
@@ -680,3 +681,85 @@ async def test_opensky_probe_reads_logs_through_the_socket() -> None:
     assert result.state is FeederState.UP
     assert result.observability is Observability.DOCKER
     assert result.metrics["availability_pct"] == 99.77
+
+
+# ------------------------------------------- opensky: data actually sent (#290)
+
+_BLOCK_MS = (FIXTURE_NOW_S - 20 * 60) * 1000
+
+
+def sent_block(bytes_sent: int | None, *, at_ms: int, online: bool = True) -> StatisticsBlock:
+    return StatisticsBlock(logged_ms=at_ms, online=online, bytes_sent=bytes_sent)
+
+
+def test_opensky_online_with_bytes_standing_still_is_not_sending() -> None:
+    previous = sent_block(51_588_567, at_ms=_BLOCK_MS - 600_000)
+    block = sent_block(51_588_567, at_ms=_BLOCK_MS)
+
+    result = block_result(block, now_ms=FIXTURE_NOW_MS, previous=previous)
+
+    # The feeder's own state is untouched: the overlay says the rest.
+    assert result.state is FeederState.UP
+    assert result.not_sending is NotSendingReason.NO_DATA_SENT
+    assert result.last_data_sent_ms is None
+
+
+def test_opensky_bytes_that_grew_or_reset_or_have_no_baseline_prove_nothing() -> None:
+    previous = sent_block(51_234_567, at_ms=_BLOCK_MS - 600_000)
+
+    def judge(block: StatisticsBlock, baseline: StatisticsBlock | None = previous) -> object:
+        return block_result(block, now_ms=FIXTURE_NOW_MS, previous=baseline).not_sending
+
+    assert judge(sent_block(51_588_567, at_ms=_BLOCK_MS)) is None  # grew
+    assert judge(sent_block(1_000, at_ms=_BLOCK_MS)) is None  # feeder restarted
+    assert judge(sent_block(51_234_567, at_ms=_BLOCK_MS), None) is None  # no baseline
+    assert judge(sent_block(None, at_ms=_BLOCK_MS)) is None  # count not parsed
+    assert judge(previous) is None  # the same block again
+    grew = block_result(
+        sent_block(51_588_567, at_ms=_BLOCK_MS), now_ms=FIXTURE_NOW_MS, previous=previous
+    )
+    assert grew.last_data_sent_ms == _BLOCK_MS
+
+
+def test_opensky_offline_with_bytes_standing_still_is_down_not_an_overlay() -> None:
+    previous = sent_block(5, at_ms=_BLOCK_MS - 600_000, online=False)
+    result = block_result(
+        sent_block(5, at_ms=_BLOCK_MS, online=False), now_ms=FIXTURE_NOW_MS, previous=previous
+    )
+
+    assert result.state is FeederState.DOWN
+    assert result.not_sending is None
+
+
+async def test_opensky_probe_compares_with_the_previous_different_block() -> None:
+    lines = load_lines("opensky.log")
+    logs = {"lines": lines[:5]}
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/logs"):
+            return httpx.Response(200, content=framed_log(logs["lines"]))
+        return httpx.Response(200, text="OK")
+
+    docker = DockerClient("/var/run/docker.sock", transport=httpx.MockTransport(handle))
+    probe = OpenSkyLogsProbe("opensky", container="opensky", docker=docker)
+
+    first = await probe.probe(FIXTURE_NOW_MS)
+    # The same block re-read is not a second report.
+    again = await probe.probe(FIXTURE_NOW_MS)
+    # A newer block whose cumulative count did not move.
+    logs["lines"] = [*lines[:6], *(line.replace("51588567", "51234567") for line in lines[6:])]
+    stalled = await probe.probe(FIXTURE_NOW_MS)
+    # And one that moved again.
+    logs["lines"] = [
+        *lines[6:],
+        *(
+            line.replace("13:53:20", "14:03:20").replace("51588567", "51600000")
+            for line in lines[6:]
+        ),
+    ]
+    resumed = await probe.probe(FIXTURE_NOW_MS)
+
+    assert first.not_sending is None
+    assert again.not_sending is None
+    assert stalled.not_sending is NotSendingReason.NO_DATA_SENT
+    assert resumed.not_sending is None
