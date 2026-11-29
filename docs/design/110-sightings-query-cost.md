@@ -59,8 +59,29 @@ stays on one table. `aircraft` is LEFT JOINed in both halves (rows identical: th
 | `max_range_nm` either way | `SCAN sightings USING COVERING INDEX ix_sightings_max_range` |
 | unindexed numeric keys | `SCAN sightings` → `TEMP B-TREE FOR ORDER BY` |
 | `tail` / `aircraft_type` / `operator` | `SCAN sightings USING [COVERING] INDEX ix_sightings_aircraft` → aircraft, metadata by PK → sort |
-| `from`/`to` window (any key) | `SEARCH sightings USING [COVERING] INDEX ix_sightings_started (started_ms>?)` (or `ix_sightings_max_range` for its ascending sort) |
-| `icao` | `SEARCH sightings USING … ix_sightings_aircraft (aircraft_id=?)` after one `sqlite_autoindex_aircraft_1 (icao24=?)` lookup |
+| `from`/`to` window, two-sided or one-sided (any key) | `SEARCH sightings USING [COVERING] INDEX ix_sightings_started (started_ms>? [AND started_ms<?])` → sort of the window's rows |
+| `icao` (any key) | `SEARCH sightings USING … ix_sightings_aircraft (aircraft_id=?)` after one `sqlite_autoindex_aircraft_1 (icao24=?)` lookup |
+| `open` (any key) | `SEARCH sightings USING … ix_sightings_open (ended_ms=?)` |
+
+**The one-sided-window trap (found in review).** With only `from` or only `to`,
+`sort=max_range_nm&order=asc` planned `SCAN sightings USING INDEX ix_sightings_max_range`.
+That walks the sort index from the smallest range, testing each row against the window,
+until a page is full. When the window holds fewer than `offset + limit` rows, it reads all of
+history: 8.1–9.0 s on 3.49/3.54 and 3.1 s on 3.40.1 at three years. A two-sided window
+was planned correctly, and dev's statement took 60–150 ms here with statistics.
+
+When a window, `icao` or `open` bounds the read, the page-choosing query now orders by
+`+max_range_nm`. The unary plus makes the key an expression no index can serve, so the
+bounding index drives and only the window's rows are sorted. Fable's probe went from 8.4 s
+to 0.5 ms with identical rows. `_unindexed` is the same helper #312 adds for its bounded
+`q`. Unbounded, `ix_sightings_max_range` still drives.
+
+I checked every other key over the same shapes. Unindexed keys have no index to
+compete with. `started_at`'s index *is* the window's index, `ix_sightings_aircraft`
+orders by it within an airframe, and the open filter's partial index wins over it.
+`interesting` alone bounds nothing, so walking the sort index is the right plan there. The
+plan tests now run every key over two-sided, from-only and to-only windows, `open` and
+`icao`, and accept no index *scan* in the page-choosing query for any of them.
 
 The outer half is always `SCAN page` → `SEARCH sightings USING INTEGER PRIMARY KEY` →
 aircraft / metadata / group / classification by key, and a sort of ≤ 50 rows.
@@ -121,15 +142,29 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
   years without one, so the write-cost case of #115 / rev 0013 is not reopened. The
   text keys could not be served by an index on `sightings` at all (§3 above), and an
   index on `aircraft_metadata_resolved` does not remove the per-sighting join.
-- **No cap on the text sorts.** 1.4–3.6 s over three years on a development machine is
-  slow but usable, and it is reached only by choosing Since T0 *and* a text column;
-  the page opens on Today (slice 098), where every key is milliseconds. Capping would
-  change the API's meaning (a sort that silently ignores older history) to save seconds.
-- **Pi 4 unmeasured.** No Pi 4 was available. Extrapolating from fermi's Pi 5 figure
-  (#272's first comment: 0.37 s for the text sorts over 131k sightings) linearly gives
-  ~4.6 s for a Pi 5 at three-year volume; a Pi 4 could be 2–3× that. Whether that needs a
-  UI hint ("sorting all history by this column can take a while") is left to a Pi 4
-  measurement — issue #321.
+- **No cap on the text sorts, but no polling them either.** Fable's review sharpened
+  the cost:
+  - **Volume.** fermi's real rate is ~4M sightings in three years, not Scenario A's
+    1.64M. A Since T0 `tail` sort is then ≈ 11.6 s on a Pi 5 and an estimated 23–35 s on
+    a Pi 4.
+  - **A long window is no better.** A one-year two-sided window is *worse* than Since T0
+    for the text keys: 3.4–3.6 s on the desktop (3.49.1). The lookups arrive in time
+    order rather than airframe order (§3).
+  - **Polling.** Page 1 re-fetches every 30 s (`LIST_REFRESH_MS`,
+    `SightingsPage.tsx`).
+  - **Pool.** The read pool is five connections (`db/engine.py`) with no statement
+    budget, so a polled slow sort would keep a connection busy most of every minute.
+
+  Capping would change the API's meaning (a sort that silently ignores older history),
+  so this slice ships the cheap mitigation instead. When the list's last response took
+  longer than 2 s, the Sightings page **suspends auto-refresh** and shows a status line,
+  "Auto-refresh paused: this sort is slow over this range". It resumes on a fast response
+  or on any change of grouping, window, sort, filter or page
+  (`frontend/src/features/history/lib/useSlowResponse.ts`, unit-tested).
+- **Still open (#321).** Measure on a Pi 4. The remaining server-side option is a
+  statement budget: an SQLite progress handler on read connections that aborts a list
+  query past N seconds with a clear 503-style error. That would bound what any one request
+  can cost the pool, and is a backend design change for a later slice.
 
 ### SQLite 3.54.1
 
@@ -181,16 +216,21 @@ and the sightings API tests pass on all three versions: 3.40.1 in the production
 
 ## 4. Tests
 
-- `tests/perf/storage/test_sightings_plans.py` — the plan regression (#241 and the
-  numeric-key shape of #272), with and without statistics, plus injected three-year
-  statistics.
+- `tests/perf/storage/test_sightings_plans.py` — the plan regression for #241, the
+  numeric-key shape of #272 and the one-sided-window trap. It runs every key over no
+  window, two-sided, from-only and to-only windows, `open` and `icao`. It runs with and
+  without statistics, and with injected three-year statistics. It passes on SQLite
+  3.40.1, 3.49.1 and 3.54.1.
 - `tests/api/test_sightings_perf.py` — every slice-100 key, both directions,
   `preset=t0`, through the real endpoint (wall-clock sanity, generous budget).
 - `tests/perf/storage/test_list_search.py` — now plans `page_query` itself, so the
   `q` search's index assertions check the statement the endpoint issues.
+- `frontend/src/features/history/lib/useSlowResponse.test.ts` and
+  `SightingsPage.test.tsx` — auto-refresh pauses after a slow response and resumes
+  on a fast one or a changed request.
 
 ## 5. Not done here
 
-- Pi 4 timings (§3 "Pi 4 unmeasured").
+- Pi 4 timings, and a server-side statement budget (#321).
 - `/analytics/types` and `/analytics/aircraft` (#272's first comment) — bounded by
   distinct types and airframes rather than sightings, and out of #272's stated scope.

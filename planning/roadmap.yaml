@@ -3294,9 +3294,10 @@ slices:
       - "a plan regression test that runs ANALYZE on a modest dataset and asserts EXPLAIN QUERY PLAN"
       - "design note with the measured tables"
       - "fix: page_query is a deferred join (the page's ids chosen from sightings, the display join over just those rows); every filter phrased on sightings (icao as an aircraft_id subquery); aircraft LEFT JOINed. No index, no migration"
+      - "review fixes: a window, icao or open bounds the read through its own index (max_range_nm ordered as +max_range_nm there, closing a one-sided-window full scan); the Sightings page pauses auto-refresh while the last list response took over 2 s, with a status note"
     out_of_scope:
       - "/analytics/types and /analytics/aircraft cost (bounded by airframes and types, not sightings)"
-      - "Pi 4 timing of the text sorts over Since T0 and any UI hint — issue #321"
+      - "Pi 4 timing of the text sorts over Since T0 and a server-side statement budget — issue #321"
     acceptance_criteria:
       - "the default sightings first page reads ix_sightings_started with and without ANALYZE statistics"
       - "every sort key has a measured Since T0 figure recorded in the design note and PR"
@@ -3307,6 +3308,8 @@ slices:
       - backend/tests/perf/storage/test_sightings_plans.py
       - backend/tests/perf/storage/test_list_search.py
       - docs/design/110-sightings-query-cost.md
+      - frontend/src/features/history/lib/useSlowResponse.ts
+      - frontend/src/features/sightings/SightingsPage.tsx
     preferred_agent: opus
     risk_level: medium
     notes: "Issues #241 and #272. Measured on a sightings-only regeneration of slice 050's three-year Scenario A history (1,642,515 sightings) on the development machine; follow-up #321 for a Pi 4."
