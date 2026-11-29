@@ -3168,7 +3168,7 @@ slices:
     title: "Live aircraft manufacture year and age in the detail panel"
     phase: 9
     branch: "109-live-aircraft-age"
-    status: in_progress
+    status: merged
     depends_on: []
     objective: "Let the Live Map's aircraft detail panel show manufacture year and age (issue #209) by carrying the already-resolved `manufacture_year` on the §3.3 live aircraft object."
     scope:
