@@ -89,13 +89,19 @@ def _sql(**params: Any) -> str:
 def _split(rendered: str) -> tuple[str, str]:
     """The page-choosing query's steps, and the display join's.
 
-    SQLite plans the inner query as the ``page`` co-routine, then scans that
-    page and joins each of its rows.
+    SQLite plans the inner query as the ``page`` subquery — a co-routine on
+    3.49 and later, materialized on 3.40 (production's Debian bookworm
+    libsqlite3) — then scans that page and joins each of its rows.
     """
-    assert rendered.startswith("co-routine page"), f"no longer a deferred join: {rendered}"
+    prefix = next((p for p in _PAGE_PREFIXES if rendered.startswith(p)), None)
+    assert prefix is not None, f"no longer a deferred join: {rendered}"
     inner, marker, outer = rendered.partition("| scan page")
     assert marker, f"the page is not what drives the display join: {rendered}"
-    return inner.removeprefix("co-routine page |").strip(), outer
+    return inner.removeprefix(prefix).strip(), outer
+
+
+#: How the page subquery's plan opens, per SQLite version.
+_PAGE_PREFIXES = ("co-routine page |", "materialize page |")
 
 
 def _assert_display_join(outer: str, rendered: str) -> None:
@@ -106,7 +112,7 @@ def _assert_display_join(outer: str, rendered: str) -> None:
     assert not any(step.startswith("scan") for step in steps), rendered
 
 
-async def _assert_plans(database: Database) -> None:
+async def _assert_plans(database: Database, *, exact_full_pass: bool = True) -> None:
     for sort, order in SORTS:
         rendered = await plan(database, _sql(sort=sort, order=order))
         inner, outer = _split(rendered)
@@ -119,16 +125,25 @@ async def _assert_plans(database: Database) -> None:
         if sort in INDEXED_SORTS:
             # Read in index order, and stop after one page: no sort of the
             # table. (Descending still sorts within groups of equal keys —
-            # "for last term" — because `id` breaks ties ascending.)
+            # "for last term", or "for right part" on 3.40 — because `id`
+            # breaks ties ascending.)
             assert f"scan sightings using covering index {INDEXED_SORTS[sort]}" in inner, label
             assert "use temp b-tree for order by" not in inner, label
         elif sort in METADATA_SORTS:
             assert "search aircraft using integer primary key" in inner, label
             assert "search aircraft_metadata_resolved using primary key" in inner, label
-        else:
+        elif exact_full_pass:
             # #272: one pass over the table and a sort of bare keys — not an
             # index walk fetching every sighting by rowid in airframe order.
             assert inner == "scan sightings | use temp b-tree for order by", label
+        else:
+            # Statistics of a 560-row table: SQLite 3.40 (production's Debian
+            # libsqlite3) may cost a full walk of another index as cheaper —
+            # at that size every plan is microseconds, and from fermi's size
+            # up (90 days, ~135k sightings) it scans the table again. What
+            # must hold regardless is that sightings is read alone.
+            assert "aircraft" not in inner, label
+            assert inner.endswith("use temp b-tree for order by"), label
 
     # A time window (the page's default since slice 098) never reads every row.
     for sort, order in SORTS:
@@ -139,6 +154,19 @@ async def _assert_plans(database: Database) -> None:
         assert not scans_without_an_index(rendered, "aircraft"), f"{sort} {order}: {rendered}"
     windowed = await plan(database, _sql(from_ms=WINDOW_FROM_MS))
     assert "search sightings using covering index ix_sightings_started (started_ms>?)" in windowed
+
+    # A search inside a window stays bounded: by the window's range, or by
+    # the search's own index reads — never a walk of all history.
+    for q in ("dal", "zz9"):
+        rendered = await plan(database, _sql(q=q, from_ms=WINDOW_FROM_MS))
+        inner, outer = _split(rendered)
+        _assert_display_join(outer, rendered)
+        bounded = "ix_sightings_started (started_ms>?)" in inner or (
+            "ix_sightings_callsign " in inner and "ix_sightings_callsign_first" in inner
+        )
+        assert bounded, f"q={q!r} over a window is not bounded: {rendered}"
+        assert not scans_without_an_index(inner, "sightings"), rendered
+        assert "scan sightings using index ix_sightings_started" not in inner, rendered
 
     # One aircraft's log: the address resolves once, then its own index range.
     for sort in ("started_at", "tail"):
@@ -170,7 +198,7 @@ async def test_plans_hold_after_analyze(database: Database, dataset: Dataset) ->
     # A new engine, so every connection loads the statistics just written.
     instance = Database(dataset.path)
     try:
-        await _assert_plans(instance)
+        await _assert_plans(instance, exact_full_pass=False)
     finally:
         await instance.dispose()
 
