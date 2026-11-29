@@ -266,6 +266,10 @@ def _joined_query() -> Select[Any]:
     )
 
 
+#: A `started_ms` upper bound later than any real sighting (year 9999, in ms).
+_END_OF_TIME_MS: Final = 253_402_300_799_999
+
+
 def _unindexed(column: Any) -> ColumnElement[Any]:
     """``column`` as SQLite's unary-plus expression, which no index can serve.
 
@@ -297,10 +301,18 @@ def _search_condition(term: str, *, bounded: bool) -> ColumnElement[bool]:
     * **bounded** — an ``OR`` whose callsign terms cannot use an index
       (:func:`_unindexed`), so the planner reads the bounding index
       (``ix_sightings_started`` / ``ix_sightings_aircraft`` /
-      ``ix_sightings_open``) and tests the three terms on that slice: under
-      1 ms for a day's window on SQLite 3.40, 3.49 and 3.54. A prefix that
-      matches nothing walks the whole window instead (~80 ms for a window of
-      250,000 sightings), the one case the unbounded shape answers instantly.
+      ``ix_sightings_open``) and tests the three terms on that slice: a few
+      milliseconds for any prefix that has matches, on SQLite 3.40, 3.49 and
+      3.54. A prefix that matches *nothing* has to walk its whole window, so
+      that cost is linear in the window: at slice 050's 1.64M sightings and
+      two-sided, ``q=zz9`` took 13-16 ms over 30 days, 145-170 ms over ~335
+      days (year to date in December) and 490-600 ms over the whole history,
+      native; roughly ten times that where IO-bound (a Pi 4 estimate of 1-2 s
+      per poll for year to date). That is no regression against the plain
+      ``OR`` this replaced for the UI's presets, which are all two-sided. A
+      one-sided window is closed in :func:`_filters` first, because a
+      half-open ``started_ms`` range plans a per-airframe probe of the whole
+      table once ``sqlite_stat1`` exists.
     * **unbounded** — ``sightings.id IN (<one branch per term>)``. SQLite 3.54
       stopped planning the multi-index ``OR`` for prefix-range ``AND LIKE``
       terms and walked the whole table, whereas one branch per term reads one
@@ -347,6 +359,15 @@ def _filters(
     if q is not None:
         bounded = from_ms is not None or to_ms is not None or icao is not None or bool(open_only)
         conditions.append(_search_condition(q, bounded=bounded))
+        # A one-sided window leaves `started_ms` half-open, and once
+        # `sqlite_stat1` exists SQLite then plans a full `SCAN aircraft` probing
+        # `ix_sightings_aircraft (aircraft_id=? AND started_ms>?)` per
+        # airframe: ~10 s at slice 050's scale. Closing the other side costs
+        # nothing semantically and keeps the range two-sided.
+        if from_ms is not None and to_ms is None:
+            to_ms = _END_OF_TIME_MS
+        elif to_ms is not None and from_ms is None:
+            from_ms = 0
     if from_ms is not None:
         conditions.append(Sighting.started_ms >= from_ms)
     if to_ms is not None:

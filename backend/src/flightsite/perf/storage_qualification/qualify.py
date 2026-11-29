@@ -212,26 +212,35 @@ async def measure_queries(
             ("sightings search, callsign prefix", "/api/v1/sightings?limit=50&q=ual"),
             ("sightings search, no match", "/api/v1/sightings?limit=50&q=zz9"),
         ]
-        # The Sightings page sends `q` with a window (today by default) and
-        # re-polls it, so the windowed searches are the ones users pay for: a
-        # search that builds the whole history's matches before applying the
-        # window is invisible to the unwindowed probes above.
+        # The Sightings page sends `q` with a two-sided window (today by
+        # default; its presets resolve to both `from` and `to`) and re-polls
+        # it, so the windowed searches are the ones users pay for: a search
+        # that builds the whole history's matches before applying the window
+        # is invisible to the unwindowed probes above. One one-sided probe
+        # stays, because a half-open `started_ms` range once planned a
+        # per-airframe probe of the whole table.
         end_ms = await _history_end_ms(database)
         if end_ms is not None:
+            to = _iso(end_ms)
             day = _iso(end_ms - 86_400_000)
             year = _iso(end_ms - 365 * 86_400_000)
+            base = "/api/v1/sightings?limit=50"
             history += [
                 (
                     "sightings search, callsign prefix, last day",
-                    f"/api/v1/sightings?limit=50&q=ual&from={day}",
+                    f"{base}&q=ual&from={day}&to={to}",
                 ),
                 (
                     "sightings search, one letter, last day",
-                    f"/api/v1/sightings?limit=50&q=a&from={day}",
+                    f"{base}&q=a&from={day}&to={to}",
                 ),
                 (
                     "sightings search, no match, last year",
-                    f"/api/v1/sightings?limit=50&q=zz9&from={year}",
+                    f"{base}&q=zz9&from={year}&to={to}",
+                ),
+                (
+                    "sightings search, callsign prefix, one-sided window",
+                    f"{base}&q=ual&from={day}",
                 ),
             ]
         if icao is not None:
