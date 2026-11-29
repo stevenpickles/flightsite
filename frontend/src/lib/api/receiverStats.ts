@@ -14,6 +14,8 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** `docs/API.md` §3.8's receiver-health summary — deliberately coarse; full
  * diagnostics is roadmap slice 042's scope. */
 export type ReceiverHealth = "ok" | "no_stats" | "unknown" | "demo";
@@ -203,7 +205,7 @@ export class ReceiverStatsApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

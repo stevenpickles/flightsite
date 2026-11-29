@@ -3423,6 +3423,29 @@ slices:
     risk_level: low
     notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
 
+  - id: "117"
+    title: "Health webhook card and raw-fetch error routing"
+    phase: 9
+    branch: "117-health-webhook-card-and-fetch-errors"
+    status: merged
+    depends_on: ["108", "111"]
+    objective: "Show the slice 111 alert webhook's delivery state on the Health page, and route the remaining raw-fetch API clients through fetchOrNetworkError so a transport failure never surfaces as a raw browser exception."
+    scope:
+      - "frontend: DiagnosticsWebhook type; Alert webhook Health card with disabled, not configured, delivering and failing states (word and icon, warn tone on --warning), tolerant of an absent block; last_error shown exactly as the backend sends it"
+      - "frontend: apiV1Fetch in activity, aircraft, analytics, receiverStats and sightings, plus overhead, overlays, live, receiver and feeders, use fetchOrNetworkError; each keeps its own error envelope parsing and error classes"
+      - "tests: diagnostics mock and e2e accessibility fixture carry a webhook block; a transport-failure test per client"
+    out_of_scope:
+      - "any backend change"
+      - "changing live.ts polling or retry behaviour"
+    acceptance_criteria:
+      - "the Health page renders the webhook card in each of its four states and omits it when the block is absent"
+      - "every listed client rejects with NetworkError when fetch rejects"
+    required_tests: [WebhookHealthCard states, Health page absent block, v1Transport per-client NetworkError]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #316 #318. Analytics cards keep their per-card fallback text; the hover detail for a transport failure is now NetworkError's fixed message instead of the browser's 'Failed to fetch'."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other

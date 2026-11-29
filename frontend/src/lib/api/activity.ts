@@ -22,6 +22,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
 import type { AlertSeverity } from "@/lib/api/sightings";
 
 /**
@@ -125,7 +126,7 @@ export class ActivityApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {
