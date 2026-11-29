@@ -44,6 +44,11 @@ def _aircraft_rows() -> list[SeedAircraft]:
             icao24=f"{index:06x}",
             first_seen_ms=BASE_MS - SIGHTING_COUNT * MINUTE_MS,
             last_seen_ms=BASE_MS,
+            # Most airframes resolved, some not — so the text sorts (`tail`,
+            # `aircraft_type`, `operator`) order real values and nulls alike.
+            registration=None if index % 5 == 0 else f"N{index:05d}",
+            type_code=None if index % 5 == 0 else f"T{index % 60:03d}",
+            operator_name=None if index % 4 == 0 else f"Operator {index % 90}",
         )
         for index in range(AIRCRAFT_COUNT)
     ]
@@ -60,6 +65,7 @@ def _sighting_rows() -> list[SeedSighting]:
                 ended_ms=started_ms + 30_000,
                 duration_ms=30_000,
                 closure_reason="gap_timeout",
+                callsign_last=f"FS{index % 300}",
                 closest_approach_nm=0.5 + (index % 400) / 10,
                 max_range_nm=10.0 + (index % 2500) / 5,
                 lowest_alt_ft=500 + index % 3000,
@@ -106,6 +112,23 @@ async def _timed_get(rest: AsyncClient, path: str) -> tuple[float, dict[str, obj
         "/api/v1/sightings?open=true&limit=50",
         # A filtered read with no supporting index at all.
         "/api/v1/sightings?interesting=true&sort=started_at&limit=50",
+        # Every key slice 100 added, both directions, over the whole history
+        # (`preset=t0`): unindexed by design, a pass over every sighting
+        # (issue #272; docs/design/110-sightings-query-cost.md has the
+        # three-year figures).
+        *(
+            f"/api/v1/sightings?preset=t0&sort={sort}&order={order}&limit=50"
+            for sort in (
+                "ended_at",
+                "lowest_altitude_ft",
+                "highest_altitude_ft",
+                "position_count",
+                "tail",
+                "aircraft_type",
+                "operator",
+            )
+            for order in ("asc", "desc")
+        ),
     ],
 )
 async def test_a_page_of_the_log_answers_inside_the_budget(

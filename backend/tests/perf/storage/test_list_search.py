@@ -37,7 +37,7 @@ from flightsite.api import history, sightings
 from flightsite.api.history import AircraftHistoryRepository
 from flightsite.api.sightings import SightingsRepository
 from flightsite.db import Database
-from flightsite.db.models import Aircraft, Sighting
+from flightsite.db.models import Aircraft
 
 from .test_indexes import plan, scans_without_an_index
 
@@ -77,17 +77,7 @@ def _aircraft_count(q: str) -> str:
 
 
 def _sightings_page(q: str) -> str:
-    filtered = sightings._joined_query().where(
-        *sightings._filters(
-            icao=None, from_ms=None, to_ms=None, interesting=None, open_only=None, q=q
-        )
-    )
-    return _sql(
-        filtered.order_by(
-            sightings._direction(sightings.SORT_COLUMNS["started_at"], "desc"),
-            Sighting.id.asc(),
-        ).limit(50)
-    )
+    return _sql(sightings.page_query(limit=50, offset=0, q=q))
 
 
 def _assert_aircraft_search_is_indexed(rendered: str) -> None:
@@ -119,7 +109,10 @@ def _assert_sightings_search_is_indexed(rendered: str) -> None:
     assert not scans_without_an_index(rendered, "sightings"), (
         f"the sightings search reads every sighting: {rendered}"
     )
-    assert "scan sightings using index ix_sightings_started" not in rendered, (
+    # The page-choosing query (slice 110) reads `sightings` alone, so a walk of
+    # all history newest-first would show as `ix_sightings_started`, covering
+    # or not; the search's own index reads must answer instead.
+    assert "ix_sightings_started" not in rendered, (
         f"the sightings search walks all history newest-first: {rendered}"
     )
 
@@ -136,20 +129,10 @@ WINDOWS: tuple[tuple[str, dict[str, int | None]], ...] = (
 
 def _windowed_sightings_page(q: str, window: dict[str, int | None]) -> str:
     """The page the Sightings page actually asks for: ``q`` with a window."""
-    filtered = sightings._joined_query().where(
-        *sightings._filters(
-            icao=None,
-            interesting=None,
-            open_only=None,
-            q=q,
-            **window,
-        )
-    )
     return _sql(
-        filtered.order_by(
-            sightings._direction(sightings.SORT_COLUMNS["started_at"], "desc"),
-            Sighting.id.asc(),
-        ).limit(50)
+        sightings.page_query(
+            limit=50, offset=0, q=q, from_ms=window["from_ms"], to_ms=window["to_ms"]
+        )
     )
 
 

@@ -1,4 +1,5 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { focusManager } from "@tanstack/react-query";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -8,6 +9,9 @@ import { renderApp } from "@/test/test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  // Back to the browser's own focus state after a test that drove it.
+  focusManager.setFocused(undefined);
 });
 
 function lastFetchedSightingsUrl(fetchMock: ReturnType<typeof vi.fn>): URL {
@@ -113,6 +117,121 @@ describe("SightingsPage", () => {
       "Still open · running for 16m 04s",
     );
     expect(duration.closest("td")).not.toHaveTextContent("Unknown");
+  });
+
+  it("pauses auto-refresh while the list answers slowly, and resumes on a fast sort (slice 110)", async () => {
+    const { fetchMock } = installSightingsApiMock({
+      list: {
+        items: [sightingRow()],
+        total: null,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    // Every `sort=tail` response "takes" three seconds: the clock jumps as
+    // it arrives.
+    let offsetMs = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await fetchMock(input, init);
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/sightings" &&
+          url.searchParams.get("sort") === "tail"
+        ) {
+          offsetMs += 3_000;
+        }
+        return response;
+      },
+    );
+    const user = userEvent.setup();
+    renderApp("/sightings");
+    await screen.findByText("N302DN");
+    expect(screen.queryByTestId("auto-refresh-paused")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tail / callsign" }));
+
+    const note = await screen.findByTestId("auto-refresh-paused");
+    expect(note).toHaveAttribute("role", "status");
+    expect(note).toHaveTextContent(/auto-refresh paused/i);
+    expect(screen.getByRole("button", { name: /refresh/i })).toHaveAttribute(
+      "title",
+      "Fetch the latest data now",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Duration" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("auto-refresh-paused"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /refresh/i })).toHaveAttribute(
+      "title",
+      "Refreshes automatically every 30s",
+    );
+  });
+
+  it("does not re-run a slow list request when the tab regains focus (slice 110)", async () => {
+    const { fetchMock } = installSightingsApiMock({
+      list: {
+        items: [sightingRow()],
+        total: null,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    let offsetMs = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await fetchMock(input, init);
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/sightings" &&
+          url.searchParams.get("sort") === "tail"
+        ) {
+          offsetMs += 3_000;
+        }
+        return response;
+      },
+    );
+    const listRequests = (sort: string) =>
+      (fetchMock.mock.calls as [string][]).filter(([url]) => {
+        const parsed = new URL(url.toString(), "http://localhost");
+        return (
+          parsed.pathname === "/api/v1/sightings" &&
+          (parsed.searchParams.get("sort") ?? "started_at") === sort
+        );
+      }).length;
+    const refocus = () =>
+      act(() => {
+        focusManager.setFocused(false);
+        focusManager.setFocused(true);
+      });
+    const user = userEvent.setup();
+    renderApp("/sightings");
+    await screen.findByText("N302DN");
+
+    // Not paused: a refocus re-runs the list (the control for the next part).
+    const before = listRequests("started_at");
+    refocus();
+    await waitFor(() => {
+      expect(listRequests("started_at")).toBeGreaterThan(before);
+    });
+
+    await user.click(screen.getByRole("button", { name: "Tail / callsign" }));
+    await screen.findByTestId("auto-refresh-paused");
+    const slowBefore = listRequests("tail");
+    refocus();
+    // Give any focus-triggered fetch the chance to start.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(listRequests("tail")).toBe(slowBefore);
   });
 
   it("sorts by a clicked sortable column, descending first, and toggles on a second click", async () => {
