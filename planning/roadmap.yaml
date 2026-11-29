@@ -3164,6 +3164,29 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "109"
+    title: "Live aircraft manufacture year and age in the detail panel"
+    phase: 9
+    branch: "109-live-aircraft-age"
+    status: in_progress
+    depends_on: []
+    objective: "Let the Live Map's aircraft detail panel show manufacture year and age (issue #209) by carrying the already-resolved `manufacture_year` on the §3.3 live aircraft object."
+    scope:
+      - "backend: `manufacture_year` (nullable int) and its provenance entry on the live aircraft payload, read from the in-memory resolved metadata the payload already holds (no new lookup)"
+      - "frontend: `LiveAircraft.manufacture_year`; Manufacture section (year, derived age via `formatAircraftAge`) in AircraftDetailPanel"
+      - "demo: manufacture years for the named demo airframes so the rows are visible in demo mode"
+      - "docs/API.md §3.3"
+    out_of_scope:
+      - "any new metadata source or lookup"
+    acceptance_criteria:
+      - "the panel shows year and age for an aircraft whose metadata resolves a year, and Unknown for both otherwise"
+    required_tests: [serializer payload and provenance, panel with and without a year]
+    expected_artifacts:
+      - docs/API.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Resolves #209."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
