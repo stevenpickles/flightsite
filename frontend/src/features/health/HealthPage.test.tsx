@@ -516,6 +516,11 @@ describe("HealthPage R4-04: a failing poll keeps the last good payload", () => {
         timeout: DIAGNOSTICS_POLL_MS + 5000,
       });
       const banner = screen.getByRole("alert");
+      // `text-warning` on the tinted banner measured 4.39:1 on the light
+      // page (issue #324); the message uses the foreground colour.
+      expect(within(banner).getByText(/refreshing failed/i)).toHaveClass(
+        "text-foreground",
+      );
       expect(
         within(banner).getByRole("button", { name: /retry/i }),
       ).toBeInTheDocument();

@@ -116,6 +116,88 @@ for (const theme of THEMES) {
 }
 
 /**
+ * The "Not sending" and Degraded feeder states, scanned on purpose (issue
+ * #324).
+ *
+ * The demo scripts a decoder outage from :30 to :37 every hour (slice 107),
+ * during which decoder-fed feeders show a warn-tone "Not sending" pill. A
+ * sweep that only meets that state when it happens to run in the window is
+ * both flaky and blind outside it, so these tests take the real responses
+ * (`route.fetch()`, so schema drift fails loudly) and patch them to always
+ * contain the states, independent of the clock: the first feeder up but not
+ * sending, the second degraded, every other one up.
+ */
+type Json = Record<string, unknown>;
+
+async function stubFeedersNotSending(page: Page): Promise<void> {
+  await page.route(/\/api\/v1\/feeders(\?.*)?$/, async (route) => {
+    const body = (await (await route.fetch()).json()) as Json;
+    const feeders = body.feeders as Json[];
+    body.feeders = feeders.map((feeder, index) => ({
+      ...feeder,
+      state: index === 1 ? "degraded" : "up",
+      not_sending:
+        index === 0
+          ? { reason: "decoder_down", since: "2025-12-31T23:55:00Z" }
+          : null,
+    }));
+    await route.fulfill({ json: body });
+  });
+  await page.route(/\/api\/v1\/diagnostics(\?.*)?$/, async (route) => {
+    const body = (await (await route.fetch()).json()) as Json;
+    const feeders = body.feeders as Json;
+    const configured = Number(feeders.configured);
+    body.feeders = {
+      ...feeders,
+      up: configured - 1,
+      degraded: 1,
+      down: 0,
+      unknown: 0,
+      not_sending: 1,
+    };
+    await route.fulfill({ json: body });
+  });
+}
+
+for (const theme of THEMES) {
+  test.describe(`accessibility with feeders not sending (${theme} theme)`, () => {
+    for (const flow of [
+      { path: "/receiver", heading: /receiver/i, name: "Receiver" },
+      { path: "/receiver/feeders", heading: /feeders/i, name: "Feeders" },
+      { path: "/health", heading: /health/i, name: "Health" },
+    ]) {
+      test(`${flow.name} has no automatically detectable violations`, async ({
+        page,
+      }) => {
+        await useTheme(page, theme);
+        await stubFeedersNotSending(page);
+        await page.goto(flow.path);
+        await expect(
+          page.getByRole("heading", { level: 1, name: flow.heading }),
+        ).toBeVisible();
+        // The pill itself, not the "Not sending" row label the Health card
+        // always renders.
+        await expect(
+          page
+            .locator('[data-tone="warn"]')
+            .filter({ hasText: "Not sending" })
+            .first(),
+        ).toBeVisible();
+        if (flow.name === "Feeders") {
+          await expect(
+            page
+              .locator('[data-tone="warn"]')
+              .filter({ hasText: "Degraded" })
+              .first(),
+          ).toBeVisible();
+        }
+        await expectNoViolations(page, `${flow.name} not sending (${theme})`);
+      });
+    }
+  });
+}
+
+/**
  * Keyboard-only walkthrough (SPEC §80 "keyboard navigation", the roadmap's
  * "keyboard-only walkthrough of critical flows succeeds" acceptance
  * criterion). These assert the patterns axe structurally cannot see: axe

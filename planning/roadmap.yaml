@@ -3338,6 +3338,27 @@ slices:
     risk_level: medium
     notes: "Issue #293. Owner decision 2026-11-28 (given to Fable in chat): admit a minimal generic webhook channel."
 
+  - id: "113"
+    title: "Not-sending pill contrast and deterministic e2e"
+    phase: 9
+    branch: "113-not-sending-contrast"
+    status: merged
+    depends_on: ["107"]
+    objective: "Fix the axe color-contrast failure on the warn-tone StatusPill (shown for Not sending during the demo's hourly :30-:37 decoder outage) and make the e2e accessibility check exercise that state deterministically."
+    scope:
+      - "frontend: StatusPill warn tone uses the --warning design token (AA in both themes)"
+      - "frontend: ConnectionStatusChip escalated text uses --warning; the Feeders/Health refresh-failed banner text uses the foreground colour (text-warning on the tinted banner was 4.39:1)"
+      - "e2e: accessibility spec scans Receiver, Feeders and Health with patched real /api/v1/feeders and /api/v1/diagnostics responses (not-sending and degraded) in both themes"
+    out_of_scope:
+      - "any change to the demo outage schedule"
+    acceptance_criteria:
+      - "the accessibility spec passes at any wall-clock minute, and covers the not-sending state on purpose"
+    required_tests: [StatusPill tone class, e2e accessibility with mocked not-sending feeders]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #324. Visual baselines replay a recorded HAR, so they do not depend on the wall clock."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other

@@ -180,7 +180,7 @@ export function HealthPage() {
           role="alert"
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-warning/50 bg-warning/10 p-3 text-sm"
         >
-          <p className="text-warning">
+          <p className="text-foreground">
             Refreshing failed — showing the state from{" "}
             {formatAgeAgo(generatedAgeS)}.
             {error instanceof Error ? ` (${error.message})` : ""}
