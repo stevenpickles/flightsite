@@ -3448,6 +3448,38 @@ slices:
     risk_level: low
     notes: "Lands PRs #336, #333, #332, #330 and #327. Closes #314 #315. #329 and #331 (React 19) are not landed here; the React 19 upgrade is slice 115 (#337). The react group only makes Dependabot propose the four packages together. Until 115 merges, the next Dependabot run may open a grouped React 19 PR that stays red."
 
+  - id: "115"
+    title: "React 19"
+    phase: 9
+    branch: "115-react-19"
+    status: merged
+    depends_on: ["114"]
+    objective: "Move the frontend to React 19 (react, react-dom, @types/react, @types/react-dom) with no behaviour change, no new escape hatches and no React warnings in the test output (issue #337)."
+    scope:
+      - "merge (--no-ff) the Dependabot head branch of #342 (the grouped react bump to 19.x) so GitHub recognises it as merged; npm ci passes without legacy-peer-deps"
+      - "fix the type fallout: React 19's useRef<T>(null) returns RefObject<T | null>, so useDialogFocus returns and useRovingFocus takes RefObject<T | null> (both already null-checked .current)"
+      - "check the React 19 behaviour changes: ref callbacks returning a value (none), StrictMode create/cleanup pairing in MapLibreMap, lazy routes under Suspense, render-error reporting in RouteErrorPage and the console-spy tests"
+      - "docs/ARCHITECTURE.md and docs/DEVELOPMENT.md: React 18 -> React 19"
+    out_of_scope:
+      - "converting forwardRef components to ref-as-prop (forwardRef still compiles)"
+      - "any visual baseline regeneration (baselines must stay pixel-identical)"
+    acceptance_criteria:
+      - "lint, typecheck, format:check, build and the frontend suite are clean, with no new any, @ts-expect-error or eslint-disable"
+      - "no React deprecation or act() warnings in the test output"
+      - "e2e is green and the visual baselines are unchanged"
+      - "docs name React 19"
+    required_tests: [existing frontend suite, "*.lazyRoute.test.tsx", MapLibreMap StrictMode tests, RouteErrorPage tests]
+    expected_artifacts:
+      - frontend/package.json
+      - frontend/package-lock.json
+      - frontend/src/lib/a11y/useDialogFocus.ts
+      - frontend/src/lib/a11y/useRovingFocus.ts
+      - docs/ARCHITECTURE.md
+      - docs/DEVELOPMENT.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #337. Lands #342. #329 and #331 (the split React 19 PRs) are superseded by #342; the orchestrator closes them if Dependabot has not. No ADR: CLAUDE.md and SPEC section 105 pin \"React\" without a version, so a major bump inside React changes no pinned decision. The historical slice 002 scope line (React 18) is left as written. Main chunk 1,896.84 kB (541.29 kB gzip) on React 18, 1,975.94 kB (564.01 kB gzip) on React 19; the service worker still precaches the same 15 shell files (only hashes change)."
+
   - id: "116"
     title: "Aircraft search with a second filter: keep the candidate list driving without sqlite_stat1"
     phase: 9
