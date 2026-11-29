@@ -36,6 +36,10 @@ const TONE_PRESENTATION: Record<
 interface StatusPillProps {
   tone: StatusTone;
   label: string;
+  /** Overrides the tone's own icon, for a state that shares a tone with
+   * another but must not look identical to it (a feeder "Not sending"
+   * beside "Degraded", roadmap slice 107). */
+  icon?: LucideIcon;
   className?: string;
 }
 
@@ -47,8 +51,9 @@ interface StatusPillProps {
  * correctly in greyscale, and `data-tone` gives tests something stable to
  * assert on that is not a colour class.
  */
-export function StatusPill({ tone, label, className }: StatusPillProps) {
-  const { icon: Icon, className: toneClass } = TONE_PRESENTATION[tone];
+export function StatusPill({ tone, label, icon, className }: StatusPillProps) {
+  const { icon: toneIcon, className: toneClass } = TONE_PRESENTATION[tone];
+  const Icon = icon ?? toneIcon;
   return (
     <span
       data-tone={tone}

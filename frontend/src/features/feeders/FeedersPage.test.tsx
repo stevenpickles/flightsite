@@ -174,6 +174,44 @@ describe("FeedersPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a feeder forwarding nothing as Not sending, with the reason in words (slice 107)", async () => {
+    installFeedersApiMock({
+      feeders: feedersResponse({
+        feeders: [
+          feeder({
+            name: "flightaware",
+            label: "FlightAware",
+            kind: "piaware",
+            state: "up",
+            not_sending: {
+              reason: "decoder_down",
+              since: "2026-09-26T14:00:00.000Z",
+            },
+          }),
+          feeder({ name: "fr24", label: "FlightRadar24", state: "up" }),
+        ],
+      }),
+    });
+    renderPage();
+
+    const card = await screen.findByTestId("feeder-not-sending");
+    const flightaware = card.closest('[data-testid="feeder-card"]');
+    expect(flightaware).toHaveAttribute("data-feeder", "flightaware");
+    const scoped = within(flightaware as HTMLElement);
+    // One pill per card (e2e locates it by `[data-tone]`), word + icon.
+    const pill = scoped.getByText("Not sending", { selector: "[data-tone]" });
+    expect(pill).toHaveAttribute("data-tone", "warn");
+    expect(pill.querySelector("svg")).not.toBeNull();
+    expect(
+      (flightaware as HTMLElement).querySelectorAll("[data-tone]"),
+    ).toHaveLength(1);
+    expect(scoped.getByText(/local decoder is down/)).toBeInTheDocument();
+    expect(scoped.getByText("Its own status reads up.")).toBeInTheDocument();
+    expect(scoped.getByText("Not sending since")).toBeInTheDocument();
+    // The healthy feeder beside it is untouched.
+    expect(screen.getAllByTestId("feeder-not-sending")).toHaveLength(1);
+  });
+
   it("renders the stats link as a plain, never-fetched internal redirect anchor", async () => {
     const { fetchMock } = installFeedersApiMock({
       feeders: feedersResponse({
