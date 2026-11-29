@@ -3164,6 +3164,35 @@ slices:
     risk_level: low
     notes: "Hotfix in the slice 096/102 pattern: advisories that fails security on dev since at least 2026-11-16 and blocked slice 103's PR (#300). Numbered after 103, which was branched first."
 
+  - id: "111"
+    title: "Alert webhook: one optional out-of-browser channel"
+    phase: 9
+    branch: "111-alert-webhook"
+    status: in_progress
+    depends_on: ["088"]
+    objective: "Deliver receiver self-alerts (decoder_down and the rest) — and optionally every alert — to an owner-configured URL as a small JSON POST, off by default, so an outage is noticed without a FlightSite tab open (issue #293; owner decision 2026-11-28 amending SPEC §48/§79)."
+    scope:
+      - "config: `webhook` section (enabled, url and header_value as secrets, header_name, scope self_alerts|all, min_severity, link_base_url); hot-applied, read late; no migration"
+      - "backend: flightsite.webhook — an activity-feed listener that enqueues without blocking; a bounded queue, one delivery task, timeout, limited retries with backoff, drop-and-count on overflow; no redirects, response body not read; per-condition coalescing (one message per condition per 5 min, final state always delivered) and an hourly cap on aircraft alerts; resolution messages for self-alerts"
+      - "api: POST /api/internal/webhook/test; diagnostics `webhook` block (counts, last error, never the URL)"
+      - "frontend: Settings → Webhook section (masked URL and header value, scope, send test)"
+      - "docs: ADR-0019, SPEC §48/§79 amendment, API.md payload and diagnostics, CONFIGURATION.md, SECURITY.md §10"
+    out_of_scope:
+      - "email, native push, vendor-specific integrations (Slack/Home Assistant apps), templated payloads"
+    acceptance_criteria:
+      - "webhook off by default; a decoder_down raise and its restore each POST once to the configured URL"
+      - "a slow, failing or flooding receiver never blocks the activity pass or ingestion; overflow is dropped and counted"
+      - "the URL and header value never appear in logs, diagnostics or API responses (sentinel tests)"
+      - "send test reports success or a sanitized error"
+    required_tests: [payload wording, coalescing and hourly cap, delivery against a local HTTP server (success, 5xx retry, 4xx no retry, redirect not followed, timeout), queue overflow, secret sentinels, settings section]
+    expected_artifacts:
+      - backend/src/flightsite/webhook/
+      - docs/adr/0019-alert-webhook.md
+      - planning/SPEC.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Issue #293. Owner decision 2026-11-28 (given to Fable in chat): admit a minimal generic webhook channel."
+
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
 # 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
