@@ -80,6 +80,8 @@ from flightsite.activity.model import StoredActivityEvent
 from flightsite.config.models import Settings, WebhookSettings
 from flightsite.db.clock import utc_now_ms
 from flightsite.webhook.message import (
+    CURRENTLY_ACTIVE_SUFFIX,
+    STILL_ACTIVE_SUFFIX,
     WebhookMessage,
     build_test_message,
     iso_ms,
@@ -216,6 +218,7 @@ class WebhookService:
     __slots__ = (
         "_active",
         "_announce_at_ms",
+        "_announce_suffix",
         "_backoff_s",
         "_client",
         "_client_factory",
@@ -279,6 +282,7 @@ class WebhookService:
         self._grace_ms = int(announce_grace_s * 1000)
         self._started_ms: int | None = None
         self._announce_at_ms: int | None = None
+        self._announce_suffix = STILL_ACTIVE_SUFFIX
         self._receiver: str | None = None
         self._test_cooldown_s = test_cooldown_s
         self._policy = policy if policy is not None else DeliveryPolicy()
@@ -403,6 +407,7 @@ class WebhookService:
         self._receiver = self._receiver_id()
         if self._active is not None:
             self._announce_at_ms = now_ms + self._grace_ms
+            self._announce_suffix = STILL_ACTIVE_SUFFIX
         self._task = asyncio.create_task(self._run(), name="flightsite-webhook")
 
     def _receiver_id(self) -> str | None:
@@ -434,6 +439,8 @@ class WebhookService:
         self._policy.forget_receiver()
         if self._active is not None and self._started_ms is not None:
             self._announce_at_ms = max(self._clock(), self._started_ms + self._grace_ms)
+            # A new receiver cares what is active, not that FlightSite restarted.
+            self._announce_suffix = CURRENTLY_ACTIVE_SUFFIX
 
     def _announce_active(self) -> None:
         """Re-announce what is active now: the monitor resumed it silently.
@@ -462,6 +469,7 @@ class WebhookService:
                         subject=alert.subject,
                         label=alert.label,
                         link_base=link_base,
+                        suffix=self._announce_suffix,
                     )
                 )
         except Exception as exc:  # pragma: no cover - defensive: start must not fail

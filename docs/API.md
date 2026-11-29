@@ -1739,7 +1739,9 @@ seam as the WebSocket `activity_batch` frame (§4.4), so each event reaches it o
   faster than 90 s never re-announces.
 - *A new receiver:* switching the webhook on, or saving a different URL, forgets what the
   previous receiver was told and announces the self-alerts active now (after the same
-  90 s start-up grace, or at once if it has passed).
+  90 s start-up grace, or at once if it has passed), with `message` ending "Currently
+  active" and `event_id: null`. A message in flight to the old URL at that moment does
+  not count as telling the new one, so the new receiver may get it twice.
 - *Aircraft alerts* are best-effort: one round of three attempts, then dropped.
 
 **Rate limits.** At most one message per self-alert condition every 5 minutes: a

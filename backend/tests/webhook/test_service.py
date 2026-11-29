@@ -339,6 +339,8 @@ async def test_retries_stop_when_the_webhook_is_disabled(
     await asyncio.sleep(0.1)
     assert len(receiver.requests) == 1
     assert harness.service.failed == 0
+    # Dropped, not put back in its slot to be retried later.
+    assert harness.service.policy.deferred == 0
 
 
 async def test_stop_makes_one_last_bounded_attempt(receiver: Receiver) -> None:
@@ -376,10 +378,11 @@ async def test_start_reannounces_a_still_active_self_alert(
 
     harness = Harness(settings_for(receiver.url), active=lambda: [Active()], announce_grace_s=0.3)
     started.append(harness)
-    began = time.monotonic()
     await harness.service.start()
+    # Half-way through the grace nothing may have been sent.
+    await asyncio.sleep(0.15)
+    assert receiver.requests == []
     await harness.settle(lambda: harness.service.sent == 1)
-    assert time.monotonic() - began >= 0.25
     document = json.loads(receiver.requests[0].body)
     assert document["type"] == "self_alert_raised"
     assert document["message"] == (
@@ -665,3 +668,55 @@ async def test_stop_tries_a_failing_condition_once_not_in_a_loop(receiver: Recei
     # until the budget runs out.
     assert len(receiver.requests) == 2
     assert time.monotonic() - began < 1.0
+
+
+async def test_a_url_change_during_a_post_to_the_old_url_still_tells_the_new_one(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    """The old receiver's success must not be recorded as the new one's."""
+    receiver.plan = [Planned(delay_s=0.6)]
+    harness = Harness(
+        settings_for(f"{receiver.url}/old"), active=lambda: [ActiveAlert()], announce_grace_s=0.0
+    )
+    started.append(harness)
+    await harness.service.start()
+    await harness.settle(lambda: len(receiver.requests) == 1)
+    harness.settings = settings_for(f"{receiver.url}/new")
+    harness.service.apply_settings()
+    await harness.settle(lambda: harness.service.sent == 2)
+    assert [r.path for r in receiver.requests] == ["/old", "/new"]
+    assert json.loads(receiver.requests[1].body)["message"].endswith("Currently active")
+
+
+async def test_a_receiver_change_inside_the_start_grace_waits_for_it(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    harness = Harness(
+        Settings.model_validate({"webhook": {"enabled": False, "url": receiver.url}}),
+        active=lambda: [ActiveAlert()],
+        announce_grace_s=1.0,
+    )
+    started.append(harness)
+    await harness.service.start()
+    harness.settings = settings_for(receiver.url)
+    harness.service.apply_settings()
+    await asyncio.sleep(0.3)
+    assert receiver.requests == []
+    await harness.settle(lambda: harness.service.sent == 1)
+
+
+async def test_disable_then_re_enable_with_the_same_url_re_announces(
+    receiver: Receiver, started: list[Harness]
+) -> None:
+    harness = Harness(
+        settings_for(receiver.url), active=lambda: [ActiveAlert()], announce_grace_s=0.0
+    )
+    started.append(harness)
+    await harness.service.start()
+    await harness.settle(lambda: harness.service.sent == 1)
+    harness.settings = Settings.model_validate({"webhook": {"enabled": False, "url": receiver.url}})
+    harness.service.apply_settings()
+    await asyncio.sleep(0.05)
+    harness.settings = settings_for(receiver.url)
+    harness.service.apply_settings()
+    await harness.settle(lambda: harness.service.sent == 2)

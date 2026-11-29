@@ -161,3 +161,31 @@ def test_a_published_self_alert_reaches_the_receiver(
         time.sleep(0.02)
     assert len(receiver.requests) == 1
     assert json.loads(receiver.requests[0].body)["event_id"] == 501
+
+
+def test_enabling_by_put_announces_an_active_self_alert(
+    client: TestClient, receiver: Receiver
+) -> None:
+    """Pins the config apply step (`_apply_webhook`): no event is needed."""
+    from flightsite.alerts.self_alerts import ActiveSelfAlert
+
+    app = client.app
+    webhook = app.state.webhook  # type: ignore[attr-defined]
+    # The monitor has nothing active in a test app; stand in for its `active()`.
+    webhook._active = lambda: (
+        ActiveSelfAlert(
+            condition="decoder_down", since_ms=1_795_000_000_000, detail={"minutes": 5}
+        ),
+    )
+    webhook._grace_ms = 0
+    webhook._announce_at_ms = None
+
+    configure(client, f"{receiver.url}/{TOKEN}")
+
+    deadline = time.monotonic() + 5.0
+    while not receiver.requests and time.monotonic() < deadline:
+        time.sleep(0.02)
+    assert len(receiver.requests) == 1
+    document = json.loads(receiver.requests[0].body)
+    assert document["condition"] == "decoder_down"
+    assert document["message"].endswith("Currently active")

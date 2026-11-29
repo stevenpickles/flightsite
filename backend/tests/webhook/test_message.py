@@ -246,3 +246,21 @@ def test_test_message_is_marked_as_a_test() -> None:
 )
 def test_format_duration(seconds: float, text: str) -> None:
     assert format_duration(seconds) == text
+
+
+def test_an_announcement_says_why_it_was_sent() -> None:
+    from flightsite.webhook.message import CURRENTLY_ACTIVE_SUFFIX, message_for_active
+
+    restart = message_for_active(condition="decoder_down", since_ms=T0, now_ms=T0)
+    receiver = message_for_active(
+        condition="feeder_offline",
+        since_ms=T0,
+        now_ms=T0,
+        subject="fr24",
+        label="FlightRadar24",
+        suffix=CURRENTLY_ACTIVE_SUFFIX,
+    )
+    assert restart.message == "Still active after a FlightSite restart"
+    assert receiver.title == "Self-alert: FlightRadar24 offline"
+    assert receiver.message == "Currently active"
+    assert receiver.event_id is None

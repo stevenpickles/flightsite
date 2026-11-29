@@ -64,6 +64,8 @@ class _KeyState:
     last_attempt_ms: int | None = None
     pending: WebhookMessage | None = None
     in_flight: bool = False
+    #: The receiver generation the in-flight message was taken under.
+    in_flight_generation: int = 0
 
 
 class DeliveryPolicy:
@@ -79,7 +81,15 @@ class DeliveryPolicy:
     ``rate_limited``) are cumulative for the process.
     """
 
-    __slots__ = ("_cap", "_interval_ms", "_keys", "_sent", "coalesced", "rate_limited")
+    __slots__ = (
+        "_cap",
+        "_generation",
+        "_interval_ms",
+        "_keys",
+        "_sent",
+        "coalesced",
+        "rate_limited",
+    )
 
     def __init__(
         self, *, key_interval_ms: int = KEY_MIN_INTERVAL_MS, hourly_cap: int = HOURLY_CAP
@@ -92,6 +102,9 @@ class DeliveryPolicy:
         self._cap = hourly_cap
         self._keys: dict[str, _KeyState] = {}
         self._sent: deque[int] = deque()
+        #: Bumped by :meth:`forget_receiver`; a delivery taken under an older
+        #: generation went to the *previous* receiver and teaches nothing.
+        self._generation = 0
         self.coalesced = 0
         self.rate_limited = 0
 
@@ -127,6 +140,7 @@ class DeliveryPolicy:
             self.coalesced += 1
             return None
         state.in_flight = True
+        state.in_flight_generation = self._generation
         state.last_attempt_ms = now_ms
         return message
 
@@ -159,8 +173,10 @@ class DeliveryPolicy:
         What the *old* receiver was told says nothing about the new one, so
         every condition's "told" state and attempt time are cleared: the next
         message for a condition is news, and goes without waiting out an
-        interval measured against someone else.
+        interval measured against someone else. A message in flight to the
+        old receiver when this happens cannot write its success back.
         """
+        self._generation += 1
         for state in self._keys.values():
             state.told_resolved = None
             state.last_attempt_ms = None
@@ -176,9 +192,13 @@ class DeliveryPolicy:
         if key is None:
             return
         state = self._keys.setdefault(key, _KeyState())
+        stale = state.in_flight and state.in_flight_generation != self._generation
         state.in_flight = False
         if ok:
-            state.told_resolved = message.resolved
+            # A success against the receiver that was replaced mid-flight says
+            # nothing about the new one (worst case: one duplicate to it).
+            if not stale:
+                state.told_resolved = message.resolved
         elif state.pending is None:
             state.pending = message
 

@@ -61,7 +61,11 @@ default, configurable for self-alerts only or for all alerts.
    - *Restores without a raise* are sent deliberately: after a restart the receiver may
      still hold the "down" a previous process delivered, and only the restore clears it.
    - *A new receiver* (webhook switched on, or a different URL saved) starts with no
-     "told" state and is sent the self-alerts active now, after the same grace.
+     "told" state and is sent the self-alerts active now ("Currently active"), after the
+     same grace. Each such save re-announces regardless of the 5-minute interval — the
+     interval belongs to the old receiver — so the only bound is how often the owner
+     saves. A success from a POST still in flight to the old URL is not recorded for the
+     new one (a receiver generation), at the cost of at most one duplicate.
    - *Aircraft alerts* are best-effort: one round of attempts, then dropped.
 3. **It can never block anything.** The listener only builds the message: a self-alert
    goes into its condition's slot (never shed), an aircraft alert is `put_nowait` on a

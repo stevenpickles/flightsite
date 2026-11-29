@@ -391,6 +391,8 @@ def message_for_event(
 
 #: Appended to a still-active self-alert re-announced after a restart.
 STILL_ACTIVE_SUFFIX: Final = "Still active after a FlightSite restart"
+#: Appended to one announced to a newly configured receiver.
+CURRENTLY_ACTIVE_SUFFIX: Final = "Currently active"
 
 
 def message_for_active(
@@ -402,8 +404,12 @@ def message_for_active(
     subject: str | None = None,
     label: str | None = None,
     link_base: str | None = None,
+    suffix: str = STILL_ACTIVE_SUFFIX,
 ) -> WebhookMessage:
-    """A raise for a self-alert that is active *now*, for the start-up announcement.
+    """A raise for a self-alert that is active *now*, for an announcement.
+
+    ``suffix`` says why: :data:`STILL_ACTIVE_SUFFIX` after a restart,
+    :data:`CURRENTLY_ACTIVE_SUFFIX` for a newly configured receiver.
 
     Built through the same wording as the live raise, so the receiver cannot
     tell the two apart except by the suffix and the missing ``event_id``.
@@ -424,7 +430,7 @@ def message_for_active(
             id=0, ts_ms=now_ms, type="self_alert_raised", severity="high", payload=payload
         )
         base = _self_alert(event, link_base)
-    text = _join([base.message or None, STILL_ACTIVE_SUFFIX]) or STILL_ACTIVE_SUFFIX
+    text = _join([base.message or None, suffix]) or suffix
     return replace(base, event_id=None, message=text)
 
 
