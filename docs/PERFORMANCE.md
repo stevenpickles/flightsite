@@ -300,8 +300,8 @@ first tick, reporting the scenario's shape rather than the pipeline's health.
 ### 4.1 In the test suite
 
 The hard gates run on **every PR**, as part of the ordinary backend test run (in CI,
-in the backend job's serial `perf`/`drill` step, so they are never timed beside the
-pytest-xdist workers that run the rest of the suite):
+in the backend workflow's serial `perf`/`drill` job, so they are never timed beside
+the pytest-xdist workers that run the rest of the suite):
 
 ```bash
 cd backend && uv run pytest tests/perf

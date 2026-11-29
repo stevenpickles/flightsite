@@ -1,8 +1,24 @@
 name: backend
 
-# Backend quality gates: ruff (lint + format), mypy (strict), pytest with the
-# coverage gate enforced via backend/pyproject.toml (--cov-fail-under=80) over
-# the parallel and serial pytest steps combined.
+# Backend quality gates: ruff (lint + format), mypy (strict), pytest, and the
+# 80 % coverage gate (backend/pyproject.toml) over the whole suite.
+#
+# Shape (issue #305). The suite used to be one ~15 min single-process step.
+# It now runs as two jobs on separate runners, at the same time, and a third
+# job that combines their coverage and is the required `backend` check:
+#
+#   tests-parallel  everything except `perf` and `drill`, under pytest-xdist
+#   tests-serial    ruff + mypy, then `perf` (wall-clock budgets) and `drill`
+#                   (spawn-and-kill a real app) serially, on a runner nothing
+#                   else is using -- the condition their budgets and CI
+#                   headroom are written for (#260)
+#   backend         `coverage combine` of both, `coverage report` against
+#                   pyproject's fail_under = 80; fails if either job failed
+#
+# The `-m` passed to pytest replaces pyproject's addopts `-m 'not load'`
+# rather than adding to it, which is why both expressions restate `not load`.
+# Both test jobs pass --cov-fail-under=0: each holds only part of the suite,
+# and the gate is the `backend` job's, over the combined data.
 #
 # Trigger note (roadmap slice 003): the `pull_request` trigger intentionally has
 # NO path filter, even though this workflow only touches backend/. The `backend`
@@ -31,8 +47,8 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  backend:
-    name: backend
+  tests-parallel:
+    name: backend tests (parallel)
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -53,6 +69,50 @@ jobs:
       - name: Install dependencies
         run: uv sync --locked
 
+      # `-n auto` is one worker per vCPU (4 on ubuntu-latest); measured, 8
+      # workers were no faster, so the suite is CPU-bound there. `--dist
+      # loadfile` keeps a file on one worker, so module-scoped fixtures
+      # (generated datasets, migrated databases) are built once, not per worker.
+      - name: pytest (xdist; not perf, not drill)
+        run: >-
+          uv run pytest -n auto --dist loadfile
+          -m 'not load and not perf and not drill'
+          --cov-fail-under=0 --durations=30
+
+      - name: Keep coverage data
+        if: ${{ !cancelled() }}
+        run: mv .coverage .coverage.parallel
+
+      - name: Upload coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-parallel
+          path: backend/.coverage.parallel
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  tests-serial:
+    name: backend lint, types and serial tests
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.8"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
       - name: Ruff lint
         run: uv run ruff check .
 
@@ -62,30 +122,70 @@ jobs:
       - name: mypy (strict)
         run: uv run mypy
 
-      # The suite runs in two steps (issue #305). The `-m` given here replaces
-      # pyproject's `-m 'not load'` rather than adding to it, which is why both
-      # expressions restate `not load`.
-      #
-      # 1. Everything except `perf` and `drill`, spread over the runner's vCPUs
-      #    with pytest-xdist. Coverage is collected and reported but not
-      #    gated: it is not yet the whole suite.
-      # 2. `perf` (wall-clock budgets) and `drill` (spawn-and-kill a real app)
-      #    serially, on a CPU nothing else in the job is using, which is the
-      #    condition their budgets and CI headroom are written for (#260).
-      #    `--cov-append` adds to step 1's data, so the report and the 80 %
-      #    gate (pyproject's --cov-fail-under) cover the whole suite.
-      #
-      # `--dist loadfile` keeps a file on one worker, so module-scoped fixtures
-      # (generated datasets, migrated databases) are built once, not per worker.
-      # Step 2 runs even when step 1 failed, so one red run shows every failure.
-      - name: pytest (parallel)
-        run: >-
-          uv run pytest -n 8 --dist loadfile
-          -m 'not load and not perf and not drill'
-          --cov-fail-under=0 --durations=30
-
-      - name: pytest (serial perf and drill; whole-suite coverage gate)
+      # Runs even when lint or types failed, so one red run shows every failure.
+      - name: pytest (serial perf and drill)
         if: ${{ !cancelled() }}
         run: >-
           uv run pytest -m '(perf or drill) and not load'
-          --cov-append --durations=30
+          --cov-fail-under=0 --durations=30
+
+      - name: Keep coverage data
+        if: ${{ !cancelled() }}
+        run: mv .coverage .coverage.serial
+
+      - name: Upload coverage data
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: coverage-serial
+          path: backend/.coverage.serial
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  # The required status check. It keeps the name `backend` that branch
+  # protection already requires, and it is green only if both test jobs are
+  # and the combined coverage clears the gate.
+  backend:
+    name: backend
+    needs: [tests-parallel, tests-serial]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Both test jobs passed
+        env:
+          PARALLEL: ${{ needs.tests-parallel.result }}
+          SERIAL: ${{ needs.tests-serial.result }}
+        run: |
+          echo "tests-parallel: $PARALLEL, tests-serial: $SERIAL"
+          test "$PARALLEL" = success && test "$SERIAL" = success
+
+      # coverage reads the measured source files to report on them.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.8"
+          enable-cache: true
+          cache-dependency-glob: "backend/uv.lock"
+
+      - name: Install dependencies
+        run: uv sync --locked
+
+      - name: Download coverage data
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: coverage-*
+          path: backend
+          merge-multiple: true
+
+      # fail_under = 80 comes from [tool.coverage.report] in pyproject.toml.
+      - name: Combined coverage gate (whole suite, >= 80 %)
+        run: |
+          uv run coverage combine .coverage.parallel .coverage.serial
+          uv run coverage report --show-missing --skip-covered

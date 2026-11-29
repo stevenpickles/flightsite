@@ -218,8 +218,8 @@ How the harness runs:
 - **`flightsite-perf`** is the same harness standalone, for qualifying real hardware.
 - **Anything timed runs alone.** CI's backend job runs the suite under pytest-xdist
   *except* the `perf` (wall-clock budget) and `drill` (spawn-and-kill) markers, which
-  run afterwards in a serial step with coverage appended, so the 80 % gate still covers
-  the whole suite (issue #305). A test that asserts a duration must carry `perf`;
+  run serially in a job of their own on another runner; a final `backend` job combines
+  both jobs' coverage, so the 80 % gate still covers the whole suite (issue #305). A test that asserts a duration must carry `perf`;
   otherwise it is timed on a CPU shared with three other workers.
 
 **Hard gates (fail CI/release):**

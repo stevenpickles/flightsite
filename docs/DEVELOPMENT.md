@@ -72,8 +72,10 @@ another worktree.
 ### Running the backend suite in parallel
 
 `uv run pytest` runs the whole suite in one process, coverage gate included, and is
-always correct. It is also slow (≈ 16 min on a CI runner), so CI splits it in two
-(`.github/workflows/backend.yml`, issue #305) and the same split works locally:
+always correct. It is also slow (≈ 15 min on a CI runner), so CI splits it in two —
+an xdist job and a serial `perf`/`drill` job on separate runners, whose coverage a
+final `backend` job combines and gates (`.github/workflows/backend.yml`, issue #305).
+The same split works locally, one step after the other:
 
 ```bash
 cd backend
