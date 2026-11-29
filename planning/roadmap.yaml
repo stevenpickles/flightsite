@@ -3168,7 +3168,7 @@ slices:
     title: "Dependency refresh: consolidate the open Dependabot PRs"
     phase: 9
     branch: "112-deps-refresh"
-    status: in_progress
+    status: merged
     depends_on: []
     objective: "Land the backlog of Dependabot PRs (#285, #191, #190, #266, #303, #238, #304, plus the vitest group #236 applied by hand) in one slice and one CI cycle, align the hard-pinned uv version with the docker image, and stop Dependabot reopening PRs that cannot land (TypeScript 7, node 25)."
     scope:
