@@ -129,11 +129,22 @@ constraint. That walks the whole candidate list once per outer row.
 and 3.54; the slice-112 review saw the same on every version it tried).
 
 SQLite documents that the left table of a ``CROSS JOIN`` stays in an outer
-loop relative to the right table. ``search_hit`` is joined to nothing but the
-outer ``aircraft``, which must come after it, so its only way in is the
-candidate list: each candidate is read once, and the second filter is checked
-on the primary-key lookups that follow. The cost is that of ``q`` alone, with
-or without statistics. Measured at three years, cold: ``q=dal&type=b738``
+loop relative to the right table. That pins ``search_hit`` ahead of the outer
+``aircraft`` and nothing more. ``search_hit`` is joined to nothing but the
+outer ``aircraft``, so its only way in is the candidate list: each candidate
+is read once, and the second filter is checked on the primary-key lookups that
+follow. The cost is that of ``q`` alone, with or without statistics.
+
+The documented rule does not stop a filtered LEFT JOIN, once SQLite has made
+it inner, from being planned ahead of ``search_hit``. That plan would walk the
+list once per row of that table again. What keeps SQLite from choosing it is
+cost: with ``search_hit`` unconstrained by that table, the plan is priced as a
+product of the two. Nothing guarantees that across versions, so the guard is
+the plan assertion in ``tests/perf/storage/test_list_search.py``
+(``_assert_search_drives_the_filtered_list``). It requires ``search_hit``
+ahead of every joined-table lookup, cold and after ``ANALYZE``, for each filter
+combination. The one exception is ``operator_groups`` by its unique slug, which
+is at most one row. Measured at three years, cold: ``q=dal&type=b738``
 about 40 ms page and about 40 ms count; ``q=a&type=b738`` about 230 ms each,
 the same as ``q=a`` alone.
 
@@ -158,6 +169,8 @@ from sqlalchemy import ColumnElement, Join, Select, UnaryExpression, func, selec
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.attributes import InstrumentedAttribute
+from sqlalchemy.orm.util import AliasedClass
 from sqlalchemy.sql.compiler import SQLCompiler
 
 from flightsite.api.search import normalize_query, prefix_match
@@ -290,7 +303,10 @@ def _render_cross_join(element: _CrossJoin, compiler: SQLCompiler, **kw: Any) ->
     # The left side is a bare aliased table, so the first " JOIN " in the
     # rendered text is this join's own keyword. `visit_join` rather than
     # rendering the three parts here: it also records the join for
-    # SQLAlchemy's cartesian-product linter. It is untyped upstream.
+    # SQLAlchemy's cartesian-product linter. It is untyped upstream and is
+    # compiler internals rather than public API. If an upgrade changes it,
+    # `test_the_search_fixes_its_join_order` (tests/perf/storage) fails on the
+    # rendered SQL.
     rendered: str = compiler.visit_join(element, **kw)  # type: ignore[no-untyped-call]
     left, keyword, right = rendered.partition(" JOIN ")
     if not keyword:
@@ -318,7 +334,9 @@ def _joined_query(source: Join | None = None) -> Select[Any]:
     )
 
 
-def _search_condition(term: str, hit: Any) -> ColumnElement[bool]:
+def _search_condition(
+    term: str, hit: type[Aircraft] | AliasedClass[Aircraft]
+) -> ColumnElement[bool]:
     """``q``: the airframe ``hit`` matches ``term`` on any of the five identifiers.
 
     Built as ``hit.id IN (<union of index-driven branches>)``. See the module
@@ -363,7 +381,7 @@ def _search_condition(term: str, hit: Any) -> ColumnElement[bool]:
         select(flown.aircraft_id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
         select(flown.aircraft_id).where(prefix_match(flown.callsign_first, term, fold="nocase")),
     )
-    hit_id: ColumnElement[int] = hit.id
+    hit_id: InstrumentedAttribute[int] = hit.id
     return hit_id.in_(union_all(*branches))
 
 

@@ -128,18 +128,49 @@ def _assert_search_drives_the_filtered_list(rendered: str) -> None:
 
     The first step reads the search's own ``aircraft`` alias through the
     candidate list. The one exception is ``operator_groups`` by its unique slug,
-    which is at most one row, so the list is still walked once. The plan that
-    hung did two things this rules out: it entered through the second filter's
-    index (``ix_amr_type`` or ``ix_class_mission`` on an equality), and it used
-    the candidate list as an index constraint on each airframe lookup,
-    ``(icao24=? AND rowid=?)``. That walked the list once per row.
+    which is at most one row, and then ``search_hit`` must be the very next
+    step, so the list is still walked once. Either way ``search_hit`` comes
+    before every outer ``aircraft``, ``aircraft_metadata_resolved`` and
+    ``aircraft_classification`` lookup. The trailing ``" using"`` in those
+    prefixes leaves out the ``_1``/``_2`` aliases inside the ``IN``.
+
+    This is the guard for #323, not the ``CROSS JOIN`` alone: that only pins
+    ``search_hit`` ahead of the outer ``aircraft``. A filtered LEFT JOIN that
+    SQLite turns into an inner join could legally be planned ahead of
+    ``search_hit``, and then the list would be walked once per row of that
+    table. The planner avoids it on cost, and this assertion checks that it does.
+
+    The plan that hung did two things this rules out: it entered through the
+    second filter's index (``ix_amr_type`` or ``ix_class_mission`` on an
+    equality), and it used the candidate list as an index constraint on each
+    airframe lookup, ``(icao24=? AND rowid=?)``. That walked the list once per row.
     """
     _assert_aircraft_search_is_indexed(rendered)
-    first = rendered.split("|")[0].strip()
-    assert first.startswith("search search_hit using integer primary key") or (
-        first.startswith("search operator_groups using")
-        and "sqlite_autoindex_operator_groups_1 (slug=?)" in first
-    ), f"the filtered search is not entered through its candidate list: {rendered}"
+    steps = [step.strip() for step in rendered.split("|")]
+    if steps[0].startswith("search operator_groups using"):
+        assert "sqlite_autoindex_operator_groups_1 (slug=?)" in steps[0], rendered
+        assert len(steps) > 1 and steps[1].startswith(
+            "search search_hit using integer primary key"
+        ), f"operator_groups is not followed by the candidate list: {rendered}"
+    else:
+        assert steps[0].startswith("search search_hit using integer primary key"), (
+            f"the filtered search is not entered through its candidate list: {rendered}"
+        )
+    hit = next(i for i, step in enumerate(steps) if step.startswith("search search_hit "))
+    outer = [
+        i
+        for i, step in enumerate(steps)
+        if step.startswith(
+            (
+                "search aircraft using",
+                "search aircraft_metadata_resolved using",
+                "search aircraft_classification using",
+            )
+        )
+    ]
+    assert all(hit < i for i in outer), (
+        f"a joined table is read before the candidate list: {rendered}"
+    )
     # Only on `aircraft` and its alias: after `ANALYZE` the smoke dataset reads
     # `operator_groups` as `(slug=? AND rowid=?)`, which is a join key, not the list.
     assert not any(
@@ -291,6 +322,10 @@ async def test_a_filtered_search_answers_inside_the_budget(
     Before slice 116, ``q=dal&type=b738`` did not finish in 15 s at three
     years without ``sqlite_stat1``; it now costs what ``q`` alone does. This
     runs before the ``ANALYZE`` test below, so it is the cold case.
+
+    On the smoke dataset this is a ceiling, not a measurement: the candidate
+    lists are too short for the per-row walk to show. The guard for #323 is
+    the plan assertions (:func:`_assert_search_drives_the_filtered_list`).
     """
     started = time.perf_counter()
     rows, total = await AircraftHistoryRepository(database).list_aircraft(
