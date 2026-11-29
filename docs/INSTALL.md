@@ -432,6 +432,29 @@ once and stops if it cannot read it (`--force` overrides): if the ultrafeeder we
 is not on host port 8080, set `SDRWD_STATS_URL` in that file first. Stop it (`sudo systemctl stop
 flightsite-sdr-watchdog`) while you work on the decoder stack or the dongle.
 
+**3. Optionally show it on the Health page.** FlightSite's Health page has an *SDR
+watchdog* card (slice 107). Without further setup it reads **Not installed** — the
+FlightSite containers cannot see the host's `/run`. To let the backend read the
+watchdog's `status.json`, uncomment this line under `flightsite-backend` → `volumes`
+in FlightSite's `compose.yaml` and recreate the backend:
+
+```yaml
+      - /run/flightsite-sdr-watchdog:/run/flightsite-sdr-watchdog:ro
+```
+
+```bash
+cd /opt/flightsite && docker compose up -d flightsite-backend
+```
+
+Mount the **directory**, read-only, never the file itself: the watchdog replaces
+`status.json` on every tick, and a single-file mount keeps showing the first copy. The
+file holds no secrets, and FlightSite publishes only an allowlisted subset of it (no
+device paths). Leave the line commented on a host without the watchdog: Docker would
+create an empty `/run/flightsite-sdr-watchdog` there, which is harmless but pointless.
+If you ever uninstall and reinstall the watchdog while FlightSite runs, run the `up -d`
+above once more so the mount points at the new directory. The card reads **Not
+reporting** while the watchdog is stopped for maintenance.
+
 ---
 
 ## 8. Upgrading

@@ -1102,7 +1102,8 @@ Top-level sections: `status` (`ok`/`degraded`/`down`, the roll-up the health ban
 renders), `ready` + `subsystems`, `versions`, `uptime`, `decoder`, `live`,
 `live_events` (slice 075), `database` (`quick_check`, `storage`, `row_counts`,
 `maintenance`, `recovery`), `metadata`, `notifications`, `enrichment`, `websocket`,
-`feeders` (slice 077), `self_alerts` (slice 088), `counters`, `recent_errors`.
+`feeders` (slice 077), `sdr_watchdog` (slice 107), `self_alerts` (slice 088),
+`counters`, `recent_errors`.
 
 Read-only in the strong sense: no writer session, and no fresh `quick_check` — that
 pragma takes the writer lock, so the endpoint reports the result the maintenance
@@ -1118,10 +1119,12 @@ Two contract details worth knowing:
 
   ```json
   "feeders": {"configured": 6, "up": 4, "degraded": 1, "down": 0, "unknown": 1,
-              "docker_socket": "available"}
+              "not_sending": 0, "docker_socket": "available"}
   ```
 
-  `up + degraded + down + unknown == configured`. Any `down` rolls `status` up to
+  `up + degraded + down + unknown == configured`. `not_sending` (slice 107) counts the
+  feeders whose `not_sending` overlay is set in `GET /api/v1/feeders` (§3.12) — a
+  subset of `up + degraded`, not a fifth state — and moves nothing. Any `down` rolls `status` up to
   `degraded`, never to `down` — FlightSite itself is still receiving. `docker_socket` is
   `unset` when `feeders.docker_socket` is not configured, otherwise `available` or
   `unreachable`; the path is never published. `recent_errors` gains a `feeders`
@@ -1152,6 +1155,34 @@ Two contract details worth knowing:
   `feeder_offline` and are `null` otherwise. The block does not move `status`: the
   decoder and feeder sections already do. `null` only from an app built without the
   monitor (a test harness).
+- `sdr_watchdog` (slice 107) reports the optional host SDR watchdog
+  ([ADR-0018](adr/0018-host-sdr-watchdog.md)) from its own `status.json`, which the
+  backend can read only through the opt-in read-only mount in `compose.yaml`
+  ([INSTALL.md](INSTALL.md#sdr-dongle-resilience)):
+
+  ```json
+  "sdr_watchdog": {
+    "status": "ok", "schema_version": 1,
+    "updated_at": "2026-11-28T11:59:58.000Z", "age_s": 2.0,
+    "dry_run": false, "budget_left": 5,
+    "dongle": {"present": true, "reappearances": 2},
+    "decoder": {"live": true, "last_advance_age_s": 1.4},
+    "last_action": {"at": "2026-11-28T11:49:58.000Z", "target": "ultrafeeder",
+                    "reason": "reappeared", "attempt": 1, "dry_run": false, "ok": true}
+  }
+  ```
+
+  `status` is `not_installed` (no file: the mount is not set up or the watchdog is not
+  installed — every other field `null`), `ok`, `stale` (the file is older than 120 s:
+  the watchdog is stopped or gone; the last figures it wrote are still reported),
+  `unreadable` (unreadable, oversized or not JSON), or `unsupported_version` (a
+  `status.json` format other than version 1; only `schema_version` is set).
+  `updated_at` is the file's modification time — the watchdog's own timestamps are
+  monotonic-clock seconds — and `last_action.at` is derived from it. Fields are
+  allowlisted and type-checked one by one; unknown fields are ignored and a mistyped
+  one reads `null`. The dongle's device path and bus/device numbers are never
+  published. `last_action` is `null` until the watchdog acts (or rehearses, under
+  `dry_run`); `reason` is `not_live` or `reappeared`. The block never moves `status`.
 - `notifications` carries only what the server can know — the configured severities —
   and `permission_known_by` is always `"client"`. Browser permission is unobservable
   from the backend, so the health page joins this with the frontend notification store
@@ -1292,7 +1323,8 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
       "adsb_out": {"connected": true, "since": "2026-09-20T09:00:01.000Z"},
       "detail": {"host": "feed.adsbexchange.com", "outlier_pct": 0.8},
       "web_url": null,
-      "stats_link": true
+      "stats_link": true,
+      "not_sending": null
     }
   ],
   "local_pages": [{"label": "tar1090", "url": "http://fermi.local:8080/"}]
@@ -1304,6 +1336,18 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   quiet, a `link_only` entry — and is never a softer `down`. `down` is committed only
   after **two consecutive** `down` readings, so one dropped request never shows as an
   outage. `since` is when the current state began (`null` before the first poll).
+- **`not_sending`** (slice 107, issue #290) is `null`, or `{"reason": …, "since": …}`
+  when a feeder whose `state` is `up` or `degraded` is judged to be forwarding nothing —
+  its own status says its link to the network is fine, but there is nothing on it.
+  `reason` is `decoder_down` (the decoder connection is down, or the `readsb` feeder
+  reads `down`), `decoder_silent` (the `readsb` feeder decoded no messages in the last
+  minute) — both applied to the kinds that forward the local decoder's data: `piaware`,
+  `fr24`, `ultrafeeder` and `opensky_logs` — or `no_data_sent` (the feeder's own
+  counters show nothing sent: OpenSky's cumulative bytes sent unchanged between two
+  statistics blocks while online). `since` is when this run of not sending began. It
+  is an overlay, not a fifth state: it is never set on `down` or `unknown`, opens no
+  episode, sends no activity event and does not change `availability_pct`
+  ([ADR-0017](adr/0017-feeder-status-sources.md), amendment of 2026-11-28).
 - **`observability`** says where the state was read: `http` (the network's own status
   document), `docker` (container logs or health through the opt-in socket), or `none`.
 - **`mlat`** and **`adsb_out`** are `null` for kinds that do not have them, and
