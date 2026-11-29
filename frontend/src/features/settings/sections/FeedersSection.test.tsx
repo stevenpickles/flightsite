@@ -375,7 +375,7 @@ describe("FeedersSection", () => {
       );
     });
 
-    it("is not offered for a kind with no data flow from the decoder", () => {
+    it("is not offered for readsb (the decoder itself)", () => {
       installConfigApiMock();
       renderSection(configWithFeeders({ entries: [RECEIVER_ENTRY] }));
       expect(

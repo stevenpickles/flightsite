@@ -505,7 +505,11 @@ export function FeedersSection({ config, secretsSet }: FeedersSectionProps) {
                               <select
                                 aria-label={`Feeder ${index + 1} fed by the local decoder`}
                                 aria-invalid={decoderField.message !== null}
-                                aria-describedby={`feeders-entry-${index}-decoder-help`}
+                                aria-describedby={
+                                  decoderField.message !== null
+                                    ? `feeders-entry-${index}-decoder-help feeders-entry-${index}-decoder-error`
+                                    : `feeders-entry-${index}-decoder-help`
+                                }
                                 value={entry.usesLocalDecoder}
                                 onChange={(event) => {
                                   updateEntry(index, {

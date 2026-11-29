@@ -46,9 +46,10 @@ interface FeederKindFields {
   url: boolean;
   container: boolean;
   hostPorts: boolean;
-  /** Kinds that forward the local decoder's data by default, so the
-   * `uses_local_decoder` override is meaningful (the backend rejects `true`
-   * on the rest). */
+  /** Kinds where the `uses_local_decoder` override is meaningful: the four
+   * that forward the local decoder's data by default, plus docker_health
+   * (not decoder-fed by default). The backend rejects `true` on readsb and
+   * link_only, which never get the control. */
   decoderChoice: boolean;
 }
 

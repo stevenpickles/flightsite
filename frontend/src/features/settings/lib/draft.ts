@@ -428,8 +428,8 @@ function feederEntryDraftToConfig(entry: FeederEntryDraft): FeederEntryConfig {
       fields.hostPorts && beastPort !== null ? Math.trunc(beastPort) : null,
     web_url: entry.webUrl.trim().length > 0 ? entry.webUrl.trim() : null,
     // "Default" leaves the key out rather than writing `null`: an entry that
-    // never had it must save without it, and a kind with no data flow from the
-    // decoder never sends it (the backend rejects `true` there).
+    // never had it must save without it, and a kind without the control
+    // (readsb, link_only) never sends it (the backend rejects `true` there).
     ...(fields.decoderChoice && entry.usesLocalDecoder !== "default"
       ? { uses_local_decoder: entry.usesLocalDecoder === "yes" }
       : {}),

@@ -3456,7 +3456,7 @@ slices:
     depends_on: ["107"]
     objective: "Let a feeder entry say whether it depends on the local decoder, so the Feeders page's not-sending overlay is not wrong for a feeder with its own input (a piaware on a second dongle)."
     scope:
-      - "backend: optional FeederEntry.uses_local_decoder (null/absent keeps the by-kind default); true rejected for readsb, docker_health and link_only; one helper replaces direct DECODER_FED_KINDS use in the overlay; hot-applies with the entry"
+      - "backend: optional FeederEntry.uses_local_decoder (null/absent keeps the by-kind default); true rejected for readsb and link_only; one helper replaces direct DECODER_FED_KINDS use in the overlay; hot-applies with the entry"
       - "frontend: Settings -> Feeders tri-state control (Default by kind / Yes / No) that never writes an explicit null"
       - "docs: CONFIGURATION.md key, ADR-0017 amendment of 2026-11-29 replacing the fixed-dependency-list known limit"
     out_of_scope:
@@ -3469,7 +3469,6 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #320."
-
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
