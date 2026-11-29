@@ -81,6 +81,7 @@ from flightsite.receiver_metrics import ReceiverMetricsService, StatsJsonPoller
 from flightsite.reset import apply_pending_reset
 from flightsite.sightings import PersistenceWorker
 from flightsite.watchlists import WatchlistService
+from flightsite.webhook import WebhookService
 
 logger = structlog.get_logger(__name__)
 
@@ -519,6 +520,21 @@ def _build_self_alerts(app: FastAPI) -> SelfAlertMonitor:
     )
 
 
+def _build_webhook(app: FastAPI) -> WebhookService:
+    """The optional alert webhook (slice 111, ADR-0019).
+
+    Reads ``app.state.settings`` late on every use, so a Settings save of the
+    ``webhook`` section applies to the next message with no apply step, and
+    an install that never enables it does nothing beyond one idle task.
+    """
+
+    def settings() -> Settings | None:
+        current: Settings | None = getattr(app.state, "settings", None)
+        return current
+
+    return WebhookService(settings=settings)
+
+
 def _include_feeders_internal(app: FastAPI) -> None:
     """Mount slice 077's ``/api/internal/feeders`` router (the stats-link redirect)."""
     app.include_router(feeders_internal.router, prefix="/api/internal", include_in_schema=False)
@@ -600,6 +616,7 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     maintenance: MaintenanceService = app.state.maintenance
     feeders: Any | None = app.state.feeders
     self_alerts: SelfAlertMonitor = app.state.self_alerts
+    webhook: WebhookService = app.state.webhook
 
     # Migrations and the integrity check run before startup is declared
     # complete. They never abort startup: a failure leaves the `database`
@@ -717,6 +734,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # backfills and recoveries startup is still running.
         await maintenance.start()
 
+    # The alert webhook needs no database: it only consumes what the activity
+    # service publishes, and with the webhook disabled it is one idle task.
+    await webhook.start()
     # The lifecycle sweep runs whether or not a decoder is configured: an
     # empty live set costs nothing to sweep, and starting it unconditionally
     # means the store behaves identically the moment ingestion does start.
@@ -802,6 +822,9 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # it runs after analytics so a busiest-day record it might announce is
         # measured against rollups that are already final.
         await activity.stop()
+        # After the activity service, whose final pass is the last publisher;
+        # whatever is still queued is abandoned rather than waited on.
+        await webhook.stop()
         await database.dispose()
         logger.info("app_shutdown")
 
@@ -1102,6 +1125,11 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
         health=_decoder_health(app),
     )
     app.state.activity.subscribe(_broadcast_activity(app))
+    # The optional alert webhook (slice 111, ADR-0019): a second listener on
+    # the same seam, so it sees exactly the events the WebSocket does —
+    # created once, after commit — and only enqueues on it.
+    app.state.webhook = _build_webhook(app)
+    app.state.activity.subscribe(app.state.webhook.on_activity)
     # Feeder status (slice 077, ADR-0017): polls the networks this receiver
     # feeds over the LAN and, only when the owner opts in, the Docker Engine
     # socket. Its own low-frequency task, writing samples and outage episodes

@@ -339,6 +339,136 @@ class SelfAlertSettings(_ConfigModel):
     feeder_offline_enabled: bool = True
 
 
+#: Which alerts the webhook carries (slice 111): the receiver self-alerts only,
+#: or every alert — self-alerts plus aircraft alert matches and emergencies.
+WebhookScope = Literal["self_alerts", "all"]
+AlertSeverityName = Literal["info", "interesting", "high", "critical"]
+
+#: An RFC 9110 header field name (a ``token``).
+_HEADER_NAME_RE: Final = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,64}$")
+#: Headers the delivery sets itself, or that would let a configured header
+#: change how the request is framed rather than what it says.
+_RESERVED_HEADERS: Final = frozenset(
+    {"host", "content-type", "content-length", "transfer-encoding", "connection", "te", "upgrade"}
+)
+WEBHOOK_URL_MAX_LENGTH: Final = 2048
+
+
+def _blank_secret_is_none(value: Any) -> Any:
+    raw = value.get_secret_value() if isinstance(value, SecretStr) else value
+    if raw is None or (isinstance(raw, str) and not raw.strip()):
+        return None
+    return value
+
+
+class WebhookSettings(_ConfigModel):
+    """The optional alert webhook — slice 111, ADR-0019. Hot-applied on save.
+
+    One outbound HTTP ``POST`` of a small JSON document per alert, to a URL the
+    owner configures — an ntfy topic, a Gotify ``/message`` endpoint, a Home
+    Assistant webhook trigger, a Discord channel webhook. Off by default
+    (SPEC §48/§79 as amended on 2026-11-28).
+
+    ``url`` and ``header_value`` are **secrets**: a webhook URL usually *is* its
+    credential (a token in the path or the query string), and the optional
+    header is there to carry an ``Authorization`` value. Both are typed
+    :class:`SecretStr`, so every secret rule covers them by construction —
+    masked in the config API, written only to ``secrets.yaml``, redacted from
+    diagnostics — and their validation messages never echo the value.
+
+    Private and loopback addresses are allowed on purpose: the receiver is
+    normally another appliance on the owner's LAN. What is restricted is the
+    scheme (``http``/``https`` only); the delivery never follows a redirect and
+    never reads the response body (:mod:`flightsite.webhook`).
+
+    Read late on every delivery, so a save is the whole of applying it.
+    """
+
+    enabled: bool = False
+    url: SecretStr | None = None
+    #: ``self_alerts``: decoder down, message-rate collapse, feeder offline,
+    #: and their recoveries. ``all``: those plus aircraft alerts.
+    scope: WebhookScope = "self_alerts"
+    #: Lowest aircraft-alert severity sent when ``scope`` is ``all``. Self-alerts
+    #: always go: each one is something the owner can act on.
+    min_severity: AlertSeverityName = "interesting"
+    #: An optional extra request header, e.g. ``Authorization``. The name is
+    #: configuration; the value is a secret. Sent only when both are set.
+    header_name: str | None = None
+    header_value: SecretStr | None = None
+    #: How the owner reaches FlightSite (``http://fermi.local:8090``). When set,
+    #: each message links back to the page that explains it. FlightSite cannot
+    #: know this itself: it sits behind a published port it never sees.
+    link_base_url: HttpUrl | None = None
+
+    @field_validator("url", "header_value", mode="before")
+    @classmethod
+    def _blank_is_none(cls, value: Any) -> Any:
+        return _blank_secret_is_none(value)
+
+    @field_validator("link_base_url", mode="before")
+    @classmethod
+    def _blank_link_is_none(cls, value: Any) -> Any:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @field_validator("url")
+    @classmethod
+    def _url_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        # Every message names the rule, never the value: it is a secret.
+        if len(raw) > WEBHOOK_URL_MAX_LENGTH:
+            raise ValueError(f"webhook.url must be at most {WEBHOOK_URL_MAX_LENGTH} characters")
+        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+            raise ValueError("webhook.url must not contain whitespace or control characters")
+        try:
+            parts = urlsplit(raw)
+            _ = parts.port  # raises ValueError on a malformed port
+        except ValueError:
+            raise ValueError("webhook.url is not a valid URL") from None
+        if parts.scheme.lower() not in ("http", "https"):
+            raise ValueError("webhook.url must be an http:// or https:// URL")
+        if not parts.hostname:
+            raise ValueError("webhook.url must name a host")
+        return SecretStr(raw)
+
+    @field_validator("header_name", mode="before")
+    @classmethod
+    def _header_name_shape(cls, value: Any) -> Any:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        if not isinstance(value, str):
+            return value
+        name = value.strip()
+        if not _HEADER_NAME_RE.match(name):
+            raise ValueError("webhook.header_name must be an HTTP header name (letters, digits, -)")
+        if name.lower() in _RESERVED_HEADERS:
+            raise ValueError(f"webhook.header_name may not be {name!r}: FlightSite sets it")
+        return name
+
+    @field_validator("header_value")
+    @classmethod
+    def _header_value_shape(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value().strip()
+        if any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
+            raise ValueError("webhook.header_value must not contain control characters")
+        return SecretStr(raw)
+
+    @model_validator(mode="after")
+    def _url_required_when_enabled(self) -> Self:
+        if self.enabled and self.url is None:
+            raise ValueError(
+                "webhook.enabled requires a webhook URL "
+                "(set it in Settings, secrets.yaml or FLIGHTSITE_WEBHOOK__URL)"
+            )
+        return self
+
+
 #: The ``feeders`` entry-name shape: a lowercase slug, so a name is safe in a
 #: URL path segment (``/api/v1/feeders/{name}/history``), a dedupe key and a
 #: ``secrets.yaml`` key without any escaping.
@@ -590,6 +720,7 @@ class Settings(BaseSettings):
     alerts: AlertSettings = Field(default_factory=AlertSettings)
     feeders: FeederSettings = Field(default_factory=FeederSettings)
     self_alerts: SelfAlertSettings = Field(default_factory=SelfAlertSettings)
+    webhook: WebhookSettings = Field(default_factory=WebhookSettings)
 
     @classmethod
     def settings_customise_sources(
