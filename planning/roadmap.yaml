@@ -3168,7 +3168,7 @@ slices:
     title: "Frontend and dev-tooling polish: StrictMode recentre, alerts URL state, shared error helpers, visual volumes, basemap e2e"
     phase: 9
     branch: "108-frontend-polish"
-    status: in_progress
+    status: merged
     depends_on: []
     objective: "Resolve five small frontend/dev-tooling issues in one slice: #267, #211, #212, #244, #210."
     scope:
