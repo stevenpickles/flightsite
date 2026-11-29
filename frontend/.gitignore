@@ -19,7 +19,6 @@ coverage
 # by the copy script re-running on install/build, not by git, so it can
 # never drift from whatever maplibre-gl version is actually installed.
 /public/maplibre-gl-worker.mjs
-/public/maplibre-gl-shared.mjs
 
 # Editor directories and files
 .vscode/*
