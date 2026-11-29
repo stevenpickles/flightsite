@@ -153,6 +153,7 @@ class FakeContainer:
     health: str | None = None
     paused: bool = False
     restarting: bool = False
+    cid: str | None = None  # the container id; None = derived from its name
 
 
 def container_id(name: str) -> str:
@@ -181,6 +182,8 @@ class FakeDocker:
     images: set[str] = field(default_factory=set)  # image/volume names (not containers)
     restarts: list[str] = field(default_factory=list)
     on_restart: list[object] = field(default_factory=list)
+    clock: FakeClock | None = None  # advanced by restart_duration during a restart
+    restart_duration: float = 0.0
     _restart_count: int = 0
 
     def __call__(self, argv: list[str], timeout_s: float) -> RunResult:
@@ -202,6 +205,8 @@ class FakeDocker:
         if verb == "restart":
             assert argv[2:4] == ["-t", "20"]
             self.restarts.append(name)
+            if self.clock is not None:
+                self.clock.advance(self.restart_duration)
             if self.restart_mode == "stop_only":
                 found = self.lookup(name)
                 assert found is not None
@@ -232,8 +237,12 @@ class FakeDocker:
         """Resolve like Docker: a name first, then a unique id prefix."""
         if ref in self.containers:
             return ref, self.containers[ref]
-        hits = [(n, c) for n, c in self.containers.items() if container_id(n).startswith(ref)]
+        hits = [(n, c) for n, c in self.containers.items() if self.cid(n).startswith(ref)]
         return hits[0] if len(hits) == 1 else None
+
+    def cid(self, name: str) -> str:
+        c = self.containers.get(name)
+        return c.cid if c is not None and c.cid is not None else container_id(name)
 
     def _start(self, name: str) -> None:
         self._restart_count += 1
@@ -270,7 +279,7 @@ class FakeDocker:
                 }
                 if c.health is not None:
                     state["Health"] = {"Status": c.health}
-                out.append(f"/{name} {container_id(name)} {json.dumps(state)}")
+                out.append(f"/{name} {self.cid(name)} {json.dumps(state)}")
         stdout = "".join(line + "\n" for line in out)
         stderr = "".join(line + "\n" for line in err)
         return RunResult(1 if err else 0, stdout, stderr)
@@ -353,6 +362,8 @@ class Harness:
         if armed and not self.arm_store.path.exists():
             # Most scenarios are about a host whose stats URL is known to work.
             self.arm_store.save(self.cfg.stats_url)
+        if self.docker.clock is None:
+            self.docker.clock = self.clock
         observer = Observer(cfg=self.cfg, fetch=self.stats, run=self.docker)
         self.deps = Deps(
             observe=observer.observe,

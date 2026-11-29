@@ -238,6 +238,8 @@ INSPECT_FORMAT = "{{.Name}} {{.Id}} {{json .State}}"
 # ``Error response from daemon: No such container: <name>`` (Docker 29; older
 # engines and untyped inspects say ``No such object``), one line per missing name.
 _MISSING_RE = re.compile(r"No such (?:container|object): (\S+)\s*$")
+# A configured value that is matched against container ids too (`docker ps` shows 12).
+_ID_PREFIX_RE = re.compile(r"^[0-9a-f]{12,64}$")
 
 
 def _parse_state(text: str) -> ContainerState | None:
@@ -287,15 +289,22 @@ def inspect_containers(
         parts = line.strip().split(" ", 2)
         if len(parts) == 3 and parts[0].startswith("/"):
             lines.append((parts[0][1:], parts[1], _parse_state(parts[2])))
+    # Docker prints a container once per argument that resolved to it (a decoder
+    # given by id and also listed as a feeder by name): one entry per id.
+    unique = list({cid: (line_name, cid, state) for line_name, cid, state in lines}.values())
     found: dict[str, ContainerState | None] = {}
     for name in names:
-        # Docker resolves a name before an id prefix; so do we.
-        by_name = [state for line_name, _, state in lines if line_name == name]
-        by_id = [state for _, cid, state in lines if cid.startswith(name)]
+        # Docker resolves a name before an id prefix; so do we. A value is tried as an
+        # id prefix only if it looks like one (12-64 lower-case hex digits): a short
+        # hex-looking *name* (`cafe`, `1090`) whose container is gone must read as
+        # missing/unknown, never as an unrelated container whose id starts with it.
+        by_name = [state for line_name, _, state in unique if line_name == name]
         if by_name:
             found[name] = by_name[0]
-        elif len(by_id) == 1:
-            found[name] = by_id[0]
+        elif _ID_PREFIX_RE.match(name):
+            by_id = [state for _, cid, state in unique if cid.startswith(name)]
+            if len(by_id) == 1:
+                found[name] = by_id[0]
     missing = set()
     for line in result.stderr.splitlines():
         match = _MISSING_RE.search(line)

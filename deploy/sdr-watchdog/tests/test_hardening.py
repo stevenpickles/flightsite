@@ -234,7 +234,7 @@ def test_a_stop_request_keeps_the_check_for_the_next_process(tmp_path: Path) -> 
     h = started(tmp_path)
     _stop_only_restart(h)
     h.stop_requested = True
-    h.run_for(INCOMPLETE_RESTART_S + 5)
+    h.run_for(INCOMPLETE_RESTART_S)  # the start is due, but a stop is pending
     assert h.docker.starts == []
     assert h.named("decoder_start_skipped")[0]["reason"] == "stopping"
     saved = json.loads((h.state_dir / "state.json").read_text())
@@ -547,3 +547,140 @@ def test_a_decoder_configured_by_container_id_is_matched(tmp_path: Path) -> None
     h.stats.alive = False
     h.run_for(120)
     assert h.docker.restarts == [ref]
+
+
+# --- second review round (Fable, PR #319) ----------------------------------------
+
+
+def test_a_hex_looking_decoder_name_never_restarts_another_container(tmp_path: Path) -> None:
+    # Regression probe: decoder `cafe` is gone; an unrelated container's id starts
+    # with `cafe`. Before: 4 restarts of the wrong container in 10 min.
+    cfg = replace(CFG, decoder_container="cafe", feeder_containers=())
+    docker = FakeDocker(containers={"other": FakeContainer(cid="cafe" + "0" * 60)})
+    h = Harness(tmp_path, cfg, docker=docker)
+    h.stats.alive = False
+    h.sysfs.plug()
+    h.start()
+    h.run_for(600)
+    assert h.docker.restarts == []
+
+
+@pytest.mark.parametrize(("timeout_s", "failed_ticks"), [(60, 2), (80, 1)])
+def test_a_timed_out_restart_survives_failed_inspects_after_it_returned(
+    tmp_path: Path, timeout_s: int, failed_ticks: int
+) -> None:
+    # The client timed out after SDRWD_DOCKER_TIMEOUT_S; then Docker did not answer
+    # for a tick or two (a 10 s inspect timeout each, plus the tick). Counted from
+    # issue, a 90 s expiry dropped the check and the decoder stayed stopped.
+    cfg = replace(CFG, docker_timeout_s=timeout_s)
+    h = started(tmp_path, cfg)
+    h.docker.restart_duration = float(timeout_s)
+    _stop_only_restart(h)
+    h.docker.mode = "timeout"
+    for _ in range(failed_ticks):
+        h.step(seconds=CFG.tick_s + 10)
+    h.docker.mode = "ok"
+    h.step()
+    assert h.docker.starts == ["ultrafeeder"]
+
+
+def test_failed_ticks_after_an_answered_restart_drop_its_check(tmp_path: Path) -> None:
+    # Probe: refused restart (answered, still running), 8 failed ticks, an operator
+    # stop 40 s after the answer, then a good tick: never started.
+    h = started(tmp_path)
+    h.docker.restart_rc = 1
+    h.stats.alive = False
+    while not h.docker.restarts:
+        h.step()
+
+    def broken() -> object:
+        raise RuntimeError("observe failed")
+
+    good = h.watchdog.deps
+    h.watchdog.deps = replace(good, observe=broken)  # type: ignore[arg-type]
+    for _ in range(8):
+        h.clock.advance(CFG.tick_s)
+        h.watchdog._guarded_tick()
+    h.docker.containers["ultrafeeder"].running = False
+    h.watchdog.deps = good
+    h.step()
+    h.run_for(120)
+    assert h.docker.starts == []
+
+
+def test_an_answered_check_is_dropped_when_docker_is_unreachable_next(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    h.docker.restart_rc = 1
+    h.stats.alive = False
+    while not h.docker.restarts:
+        h.step()
+    h.docker.mode = "unreachable"
+    h.step()  # the first observation after the answer is lost
+    h.docker.containers["ultrafeeder"].running = False  # an operator stop meanwhile
+    h.docker.mode = "ok"
+    h.run_for(120)
+    assert h.docker.starts == []
+
+
+def test_a_15_s_tick_on_a_10_s_readsb_does_not_flap(tmp_path: Path) -> None:
+    # Probe: deltas alternate 10/20 s; judged on the median that was 393 slow/ok lines
+    # in 400 ticks. A missed document only inflates a delta, so the smallest counts.
+    h = Harness(tmp_path, replace(CFG, tick_s=15))
+    h.sysfs.plug()
+    h.start()
+    h.step(400)
+    assert h.named("stats_cadence") == []
+    assert h.results[-1].state.cadence_status == "ok"
+
+
+def test_a_clock_step_before_the_first_sample_is_rejected(tmp_path: Path) -> None:
+    # The step lands on the third document, i.e. it would be the very first sample.
+    h = Harness(tmp_path)
+    h.sysfs.plug()
+    h.start()
+    h.tick()  # document 1 (first of the run)
+    h.step(2)  # document 2
+    h.stats.now_offset = 7200.0
+    h.step(2)  # document 3: 7210 s of readsb clock in 10 s of ours
+    h.run_for(300)
+    assert h.named("stats_cadence") == []
+
+
+def test_the_first_document_after_an_outage_is_not_a_sample(tmp_path: Path) -> None:
+    # Without the run rule, the delta across a 120 s fetch outage (plausible against
+    # our clock too) would be a lone 120+ s sample: a bogus too_slow verdict.
+    h = Harness(tmp_path)
+    h.sysfs.plug()
+    h.start()
+    h.tick()
+    h.stats.mode = "refused"
+    h.run_for(120)
+    h.stats.mode = "ok"
+    h.run_for(120)
+    assert h.named("stats_cadence") == []
+
+
+def test_a_stall_that_resumes_after_the_age_out_is_not_a_sample(tmp_path: Path) -> None:
+    h = started(tmp_path)
+    h.stats.frozen = h.stats(h.cfg.stats_url, 3.0)
+    h.run_for(40)  # > max(window, 3 x 10 s): the samples age out
+    assert h.results[-1].state.cadence_deltas == ()
+    h.stats.frozen = None
+    h.run_for(60)
+    assert h.named("stats_cadence") == []
+    assert max(h.results[-1].state.cadence_deltas, default=0.0) <= 15
+
+
+def test_present_absent_ambiguous_then_the_same_device_is_a_reappearance(
+    tmp_path: Path,
+) -> None:
+    # Same sysfs/bus/dev as before, so only "was absent" makes it a reappearance.
+    h = started(tmp_path)  # 1-1, bus 1, dev 2
+    h.sysfs.unplug("1-1")
+    h.step()
+    h.sysfs.plug("1-1", devnum=2)
+    h.sysfs.plug("1-2", devnum=3)
+    h.step()
+    h.sysfs.unplug("1-2")
+    h.step()
+    assert len(h.named("dongle_reappeared")) == 1

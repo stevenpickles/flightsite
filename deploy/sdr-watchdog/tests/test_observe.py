@@ -256,17 +256,17 @@ def test_partial_output_reads_found_and_missing_names_apart() -> None:
 
 
 def test_real_docker_29_partial_output_is_parsed() -> None:
-    # Captured from Docker 29.9.3 (slice 105), one found, one missing, one created
-    # (ids shortened for the line length).
+    # Captured from Docker 29.9.3 on 2026-11-29 with INSPECT_FORMAT (slice 105 review):
+    # one running container, one missing name, one created container.
     stdout = (
-        "/sdrwd-t105-a 4f1ea0c2d9b7 "
-        '{"Status":"running","Running":true,"Paused":false,"Restarting":false,'
-        '"OOMKilled":false,"Dead":false,"Pid":2381,"ExitCode":0,"Error":"",'
-        '"StartedAt":"2026-11-29T03:57:10.548150747Z","FinishedAt":"0001-01-01T00:00:00Z"}\n'
-        "/sdrwd-t105-b 9c3d77e1aa02 "
-        '{"Status":"created","Running":false,"Paused":false,"Restarting":false,'
-        '"OOMKilled":false,"Dead":false,"Pid":0,"ExitCode":0,"Error":"",'
-        '"StartedAt":"0001-01-01T00:00:00Z","FinishedAt":"0001-01-01T00:00:00Z"}\n'
+        "/sdrwd-t105-a 4b4d36a1291ffb630f903b1102206eec8ab66225bcb9c6d7c7d36b77dfc678b3 "
+        '{"Dead":false,"Error":"","ExitCode":0,"FinishedAt":"0001-01-01T00:00:00Z",'
+        '"OOMKilled":false,"Paused":false,"Pid":473,"Restarting":false,"Running":true,'
+        '"StartedAt":"2026-11-29T05:28:26.052067389Z","Status":"running"}\n'
+        "/sdrwd-t105-b 81d3b0e379855ab7cf9bdb9a38dea44c5c281948880e55d21880ac9b5d9a8bbe "
+        '{"Dead":false,"Error":"","ExitCode":0,"FinishedAt":"0001-01-01T00:00:00Z",'
+        '"OOMKilled":false,"Paused":false,"Pid":0,"Restarting":false,"Running":false,'
+        '"StartedAt":"0001-01-01T00:00:00Z","Status":"created"}\n'
     )
     stderr = "Error response from daemon: No such container: nosuch1\n"
 
@@ -275,9 +275,43 @@ def test_real_docker_29_partial_output_is_parsed() -> None:
 
     states = inspect_containers(run, "/d", ("sdrwd-t105-a", "nosuch1", "sdrwd-t105-b"))
     a, b = states["sdrwd-t105-a"], states["sdrwd-t105-b"]
-    assert a is not None and a.running and a.started_at == "2026-11-29T03:57:10.548150747Z"
+    assert a is not None and a.running and a.started_at == "2026-11-29T05:28:26.052067389Z"
     assert b is not None and b.exists and not b.running
     assert states["nosuch1"] == ContainerState(exists=False)
+    # The same output, asked for by id prefix (`docker ps` shows 12 hex digits).
+    by_id = inspect_containers(run, "/d", ("4b4d36a1291f",))
+    assert by_id["4b4d36a1291f"] == a
+
+
+def test_a_hex_looking_name_is_never_matched_as_an_id_prefix() -> None:
+    # Review regression: decoder named `cafe` is gone; Docker resolves `cafe` as an id
+    # prefix of an unrelated container. That must not read as the decoder.
+    docker = FakeDocker(containers={"other": FakeContainer(cid="cafe" + "0" * 60)})
+    states = inspect_containers(docker, "/usr/bin/docker", ("cafe",))
+    assert states == {"cafe": None}
+
+
+def test_an_ambiguous_id_prefix_matches_nothing() -> None:
+    prefix = "abcdef012345"
+    stdout = (
+        f'/one {prefix}{"1" * 52} {{"Running": true, "StartedAt": "x"}}\n'
+        f'/two {prefix}{"2" * 52} {{"Running": true, "StartedAt": "y"}}\n'
+    )
+
+    def run(argv: list[str], timeout: float) -> RunResult:
+        return RunResult(0, stdout, "")
+
+    assert inspect_containers(run, "/d", (prefix,)) == {prefix: None}
+
+
+def test_a_decoder_by_id_also_listed_as_a_feeder_by_name_is_one_container() -> None:
+    # Docker prints the container once per argument; both lines carry the same id.
+    docker = FakeDocker(containers={"ultrafeeder": FakeContainer()})
+    ref = docker.cid("ultrafeeder")[:12]
+    obs = observe_docker(docker, Config(decoder_container=ref, feeder_containers=("ultrafeeder",)))
+    assert obs.reachable is True
+    assert obs.decoder is not None and obs.decoder.running
+    assert obs.feeders["ultrafeeder"] is not None
 
 
 def test_missing_marker_matches_the_whole_name_only() -> None:

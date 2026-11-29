@@ -7,7 +7,6 @@ the caller writes them (design §3 "Decide", §4.3 event vocabulary).
 
 from __future__ import annotations
 
-import statistics
 from dataclasses import dataclass, field, replace
 from typing import Literal
 
@@ -30,21 +29,26 @@ HOUR_S = 3600.0
 # check then waits until this long after the restart was issued: by then the stop
 # phase (<= ~20 s) and the daemon's start are long over.
 INCOMPLETE_RESTART_S = 45.0
-# An unanswered check still unresolved this long after issue (the watchdog was down,
-# Docker unreachable) is dropped: 45 s + systemd's RestartSec=10 + margin. Anything
-# older could be an operator's stop, never the restart's.
+# Expiry, so a stop observed later is never taken for the restart's:
+# - answered (in this process): resolved by the next observation attempt, whatever
+#   it shows; Docker unreachable then drops it, and so does a failed tick (act layer);
+# - unanswered, returned in this process (the client timed out after up to
+#   SDRWD_DOCKER_TIMEOUT_S): dropped this long after the call returned, which leaves
+#   several ticks of failed inspects to ride out;
+UNANSWERED_AFTER_RETURN_S = 45.0
+# - loaded from state.json (the watchdog died during the call): dropped this long
+#   after issue, 45 s + systemd's RestartSec=10 + margin. An answered check loaded
+#   from state.json is dropped by the act layer outright.
 RESTART_CHECK_EXPIRY_S = 90.0
-# An answered check is resolved by the very next observation of the same process; the
-# act layer drops one loaded from state.json (the watchdog restarted in between, so
-# a stop seen now could be anyone's).
 
 # stats.json cadence (issue #297, design 105 §5): the interval between distinct
-# documents, as the median of the last few readsb ``now`` deltas. A delta is a sample
-# only between two documents each seen fresh (neither the first of a run of fetches
-# without error, whose age is unknown) and only if it agrees with our own monotonic
-# clock (see _fold_liveness). Each sample is therefore a real measurement, so one is
-# enough for a verdict: waiting for more would let a too-slow cadence restart the
-# decoder before it is known, and every such restart begins a new run.
+# documents, judged as the *smallest* of the last few readsb ``now`` deltas (a missed
+# document only ever inflates a delta, e.g. 10/20 s with a 15 s tick and a 10 s
+# readsb). A delta is a sample only between two documents each seen fresh (neither
+# the first of a run of fetches without error, whose age is unknown) and only if it
+# agrees with our own monotonic clock (see _fold_liveness). Each sample is therefore
+# a real measurement, so one is enough for a verdict, which means fewer needless
+# restarts before a too-slow cadence is known.
 CADENCE_SAMPLES = 5
 CADENCE_MIN_SAMPLES = 1
 
@@ -92,12 +96,15 @@ class RestartCheck:
     issued the restart; a different value later means something started it.
     ``answered_mono`` is when ``docker restart`` returned with an answer from the
     daemon (any exit code), None while unanswered (timed out, or never returned).
+    ``returned_mono`` is when the call returned in this process, answered or not;
+    it is not persisted (a check loaded from state.json has None).
     """
 
     mono: float
     target: str
     started_at: str | None
     answered_mono: float | None = None
+    returned_mono: float | None = None
 
 
 @dataclass(frozen=True)
@@ -217,10 +224,10 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
             # Plausible against our own monotonic clock: both documents were seen
             # within a tick of being written, so they were written about as far
             # apart as we saw them (slack for the tick and observe jitter). A
-            # wall-clock step in readsb's `now` (NTP after boot on a Pi without RTC)
-            # fails this and is not a cadence sample.
-            and doc.now - prev_now
-            <= (now - s.prev_doc_mono) + cfg.tick_s + cfg.liveness_window_s / 2
+            # wall-clock step in readsb's `now` (NTP after boot on a Pi without RTC),
+            # forwards or backwards, fails this and is not a cadence sample.
+            and abs((doc.now - prev_now) - (now - s.prev_doc_mono))
+            <= cfg.tick_s + cfg.liveness_window_s / 2
         ):
             deltas = (*deltas, doc.now - prev_now)[-CADENCE_SAMPLES:]
         streak = s.streak_docs + 1
@@ -249,19 +256,20 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
     if deltas and doc_mono is not None and now - doc_mono > _cadence_stale_s(deltas, cfg):
         # No distinct document for well over the measured cadence (stats.json frozen,
         # or unreachable): the old verdict says nothing about now. Forget it, so a
-        # `too_slow` verdict cannot block a dead-decoder restart forever.
+        # `too_slow` verdict cannot block a dead-decoder restart forever. The run
+        # ends too: the stall's end must not become a sample of its own.
         deltas = ()
+        streak = 0
     cadence = _cadence_status(deltas, cfg)
     if cadence != s.cadence_status and (
         cadence in ("slow", "too_slow") or s.cadence_status in ("slow", "too_slow")
     ):
-        median = round(statistics.median(deltas), 1) if deltas else None
         out.append(
             Log(
                 "stats_cadence",
                 {
                     "status": cadence,
-                    "cadence_s": median,
+                    "cadence_s": round(min(deltas), 1) if deltas else None,
                     "liveness_window_s": cfg.liveness_window_s,
                 },
             )
@@ -308,14 +316,14 @@ def _fold_liveness(stats: StatsObs, s: State, cfg: Config, now: float, out: list
 
 def _cadence_stale_s(deltas: tuple[float, ...], cfg: Config) -> float:
     """How long without a distinct document before the cadence samples are dropped."""
-    return max(float(cfg.liveness_window_s), 3.0 * statistics.median(deltas))
+    return max(float(cfg.liveness_window_s), 3.0 * min(deltas))
 
 
 def cadence_s(s: State) -> float | None:
-    """The measured stats.json cadence (median interval), None until enough samples."""
+    """The measured stats.json cadence (smallest recent interval), None while unknown."""
     if len(s.cadence_deltas) < CADENCE_MIN_SAMPLES:
         return None
-    return float(statistics.median(s.cadence_deltas))
+    return float(min(s.cadence_deltas))
 
 
 def _cadence_status(deltas: tuple[float, ...], cfg: Config) -> CadenceStatus:
@@ -323,10 +331,10 @@ def _cadence_status(deltas: tuple[float, ...], cfg: Config) -> CadenceStatus:
     read dead), ``too_slow`` above the window (every gap reads dead)."""
     if len(deltas) < CADENCE_MIN_SAMPLES:
         return "unknown"
-    median = statistics.median(deltas)
-    if median > cfg.liveness_window_s:
+    cadence = min(deltas)
+    if cadence > cfg.liveness_window_s:
         return "too_slow"
-    if median > cfg.liveness_window_s / 2:
+    if cadence > cfg.liveness_window_s / 2:
         return "slow"
     return "ok"
 
@@ -554,8 +562,12 @@ def _fold_restart_check(
     age = now - check.mono
     if check.target != cfg.decoder_container:
         return None, None
-    if check.answered_mono is None and age > RESTART_CHECK_EXPIRY_S:
-        return None, None
+    # (An answered check needs no expiry: this observation resolves or drops it.)
+    if check.answered_mono is None:
+        since = age if check.returned_mono is None else now - check.returned_mono
+        limit = RESTART_CHECK_EXPIRY_S if check.returned_mono is None else UNANSWERED_AFTER_RETURN_S
+        if since > limit:
+            return None, None
     if not obs.docker.reachable:
         # An answered check is only good for the first observation after the call.
         return (None if check.answered_mono is not None else check), None
@@ -718,8 +730,8 @@ def record_restart_result(state: State, ok: bool, rc: int, now: float) -> State:
     its restart check answered when the daemon answered (``rc`` is not -1: the
     client neither timed out nor failed to run)."""
     check = state.persisted.restart_check
-    if rc != -1 and check is not None:
-        check = replace(check, answered_mono=now)
+    if check is not None:
+        check = replace(check, returned_mono=now, answered_mono=now if rc != -1 else None)
         state = replace(state, persisted=replace(state.persisted, restart_check=check))
     if state.last_action is None:
         return state

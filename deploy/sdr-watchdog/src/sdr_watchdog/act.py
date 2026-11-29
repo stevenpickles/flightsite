@@ -326,7 +326,9 @@ class Watchdog:
         if self.cfg.dry_run or not self.persist:
             return state  # belt and braces: the policy emits no Start in dry-run
         if self.should_stop():
-            # Not issued: keep the check, so the next process (state.json) decides again.
+            # Not issued: keep the check in state.json. The next process decides again
+            # only for an unanswered restart (within 90 s of issue); it drops an
+            # answered one, so then no start follows.
             self.deps.logger.event(
                 "decoder_start_skipped", {"reason": "stopping", "target": action.target}
             )
@@ -344,6 +346,17 @@ class Watchdog:
             )
         return state
 
+    def _drop_answered_check(self) -> None:
+        """An answered restart check is only good for the first observation after the
+        call; a failed tick is that observation lost, so a stop seen later could be
+        anyone's (ADR-0018 decision 8). Persisted with the next good tick."""
+        state = self.state
+        if state is None:
+            return
+        check = state.persisted.restart_check
+        if check is not None and check.answered_mono is not None:
+            self.state = replace(state, persisted=replace(state.persisted, restart_check=None))
+
     def _guarded_tick(self) -> None:
         """One loop tick: an unexpected error while observing/deciding is logged (once
         per change of error type) and the loop carries on, until
@@ -359,6 +372,7 @@ class Watchdog:
                 self.deps.logger.event("tick_error", {"error": error})
             self._tick_error = error
             self._tick_errors += 1
+            self._drop_answered_check()
             if self._tick_errors >= MAX_CONSECUTIVE_TICK_ERRORS:
                 raise TickErrorLimitError(error, self._tick_errors) from exc
             return
