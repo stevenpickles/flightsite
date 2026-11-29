@@ -303,6 +303,7 @@ async def test_cells_are_keyed_by_the_receivers_local_day(
 # --------------------------------------------------------------- write cost
 
 
+@pytest.mark.perf
 async def test_a_full_flush_of_banded_cells_fits_the_db_write_cycle_budget(
     repository: MetricsRepository,
 ) -> None:
@@ -311,11 +312,19 @@ async def test_a_full_flush_of_banded_cells_fits_the_db_write_cycle_budget(
     The worst case is every cell of the day occupied — 72 sectors x 3 bands,
     one upsert of 216 rows — landing on rows that already exist, so every row
     takes the conflict path. Measured over repeated flushes and judged on the
-    slowest against the reference budget the perf harness reports
-    (``docs/PERFORMANCE.md``), so a regression that turned the single upsert
-    into per-row statements fails here rather than on a Pi.
+    slowest, so a regression that turned the single upsert into per-row
+    statements fails here rather than on a Pi.
+
+    The bound is the budget's *asserted* one — ``db_write_cycle_ms`` with its
+    CI headroom — like every other in-suite timing gate, not the bare 250 ms
+    reference figure (``docs/PERFORMANCE.md``). Asserted at face value it
+    failed on shared runners at 523-623 ms whose other 5,600 tests passed and
+    which passed on re-run (issue #260): one contended flush, not a slower
+    write. The row-count assertions are the correctness half and carry no
+    allowance. ``perf``-marked, so CI runs it in the serial step rather than
+    beside xdist workers (issue #305).
     """
-    budget_ms = budget_for("db_write_cycle_ms").value
+    budget_ms = budget_for("db_write_cycle_ms").asserted
     day = "2026-09-01"
     empty = LifetimeDelta()
     timings: list[float] = []
@@ -332,4 +341,6 @@ async def test_a_full_flush_of_banded_cells_fits_the_db_write_cycle_budget(
     stored = await repository.band_ranges_from(day)
     assert len(stored) == 216
     assert {entry.samples for _, entry in stored} == {32}
-    assert max(timings) < budget_ms, f"slowest banded flush {max(timings):.1f} ms"
+    assert max(timings) < budget_ms, (
+        f"slowest banded flush {max(timings):.1f} ms against a bound of {budget_ms:.0f} ms"
+    )
