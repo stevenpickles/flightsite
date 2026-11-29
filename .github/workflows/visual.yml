@@ -49,7 +49,7 @@ jobs:
     # different browser builds. scripts/visual.mjs fails the run if the
     # installed Playwright and this image disagree.
     container:
-      image: mcr.microsoft.com/playwright:v1.62.1-noble
+      image: mcr.microsoft.com/playwright:v1.65.1-noble
       # Chromium's default 64 MB /dev/shm is too small for the full-page
       # screenshots of the Analytics and Receiver pages.
       options: --ipc=host
