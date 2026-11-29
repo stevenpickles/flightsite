@@ -75,9 +75,50 @@ updates:
         patterns:
           - "vitest"
           - "@vitest/*"
+          # jest-dom 8 peers vitest >=5 <6, so it moves with vitest.
+          - "@testing-library/jest-dom"
+      # react and react-dom must move together (react-dom peers an exact react
+      # version); Dependabot opened them as separate PRs (#329, #331) and both
+      # failed `npm ci` with ERESOLVE.
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
       frontend-minor-patch:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # e2e/ is its own npm project (Playwright specs and the visual baselines).
+  - package-ecosystem: "npm"
+    directory: "/e2e"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "frontend"
+    groups:
+      # @playwright/test is pinned exactly and must stay in lockstep with the
+      # container image in .github/workflows/visual.yml
+      # (mcr.microsoft.com/playwright:vX-noble, ~line 52). Its PR therefore
+      # needs that image bump plus visual baseline regeneration, so it must not
+      # ride along in the minor/patch group.
+      playwright:
+        patterns:
+          - "@playwright/test"
+      e2e-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "@playwright/test"
         update-types:
           - "minor"
           - "patch"
