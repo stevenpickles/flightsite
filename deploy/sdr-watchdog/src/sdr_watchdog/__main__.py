@@ -25,7 +25,7 @@ from sdr_watchdog.config import Config, ConfigError, load_config
 from sdr_watchdog.logfmt import Logger
 from sdr_watchdog.notify import Notifier
 from sdr_watchdog.observe import Observer, subprocess_run, urllib_fetch
-from sdr_watchdog.state import BOOT_ID_PATH, StateStore, read_boot_id
+from sdr_watchdog.state import BOOT_ID_PATH, ArmStore, StateStore, read_boot_id
 
 EXIT_OK = 0
 EXIT_RUNTIME = 1
@@ -63,6 +63,7 @@ def default_deps(cfg: Config, logger: Logger, env: Mapping[str, str]) -> Deps:
         run=subprocess_run,
         clock=monotonic,
         store=StateStore(cfg.state_dir),
+        arm_store=ArmStore(cfg.data_dir),
         boot_id=lambda: read_boot_id(BOOT_ID_PATH),
         logger=logger,
         notify=notifier.notify,

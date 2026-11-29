@@ -74,6 +74,11 @@ SMOKE_RECOVERY_TICKS = 8
 
 HARD_METRICS = [budget.metric for budget in BUDGETS if budget.gate is GateKind.HARD]
 
+#: Every test here reads one wall-clock run, so the module carries the ``perf``
+#: marker: CI runs it in the serial step, off a CPU shared with xdist workers
+#: (issue #305), which is the condition the hard gates' CI headroom assumes.
+pytestmark = pytest.mark.perf
+
 
 @pytest.fixture(scope="module")
 def report(tmp_path_factory: pytest.TempPathFactory) -> HarnessReport:

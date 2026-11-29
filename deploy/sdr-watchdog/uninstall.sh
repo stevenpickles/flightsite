@@ -15,6 +15,7 @@ readonly INSTALL_ROOT="/opt/flightsite-sdr-watchdog"
 readonly ENV_DIR="/etc/flightsite"
 readonly ENV_FILE="${ENV_DIR}/sdr-watchdog.env"
 readonly STATE_DIR="/run/flightsite-sdr-watchdog"
+readonly DATA_DIR="/var/lib/flightsite-sdr-watchdog"
 
 DRY_RUN=0
 PURGE=0
@@ -28,6 +29,8 @@ Stop and disable ${UNIT_NAME}, then remove:
   ${DROPIN_DIR}/  (local drop-in overrides, if any)
   ${INSTALL_ROOT}/
   ${STATE_DIR}/  (runtime state: restart budget, status.json)
+  ${DATA_DIR}/  (durable state: armed.json, the arming gate; the unit's
+                StateDirectory=, so SDRWD_DATA_DIR overrides are not looked for)
 and run systemctl daemon-reload.
 
 Options:
@@ -103,6 +106,9 @@ main() {
     fi
     if [[ -e "${STATE_DIR}" ]]; then
         run rm -rf -- "${STATE_DIR}"
+    fi
+    if [[ -e "${DATA_DIR}" ]]; then
+        run rm -rf -- "${DATA_DIR}"
     fi
 
     if [[ "${PURGE}" -eq 1 ]]; then

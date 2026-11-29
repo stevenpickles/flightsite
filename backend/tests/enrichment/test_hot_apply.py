@@ -535,7 +535,7 @@ def test_a_save_that_enables_enrichment_starts_the_provider(client: TestClient) 
     assert service.running is True
     assert isinstance(service._provider, AeroDataBoxProvider)
     # The key was stored, and the response still does not carry it.
-    assert response.json()["secrets_set"] == {"enrichment.aerodatabox_api_key": True}
+    assert response.json()["secrets_set"]["enrichment.aerodatabox_api_key"] is True
     assert SECRET_SENTINEL not in response.text
 
 
@@ -583,7 +583,7 @@ def test_a_save_that_disables_enrichment_drops_the_provider_not_the_worker(
     assert service.running is True
     assert service.enabled is True
     # The key is still stored — it is the flag that was turned off.
-    assert response.json()["secrets_set"] == {"enrichment.aerodatabox_api_key": True}
+    assert response.json()["secrets_set"]["enrichment.aerodatabox_api_key"] is True
 
 
 def test_a_saved_budget_and_ttl_reach_the_running_worker(client: TestClient) -> None:

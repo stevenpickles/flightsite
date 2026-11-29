@@ -32,7 +32,11 @@ def test_get_config_reports_first_run_and_defaults(client: TestClient) -> None:
     assert body["config"]["display_radius_nm"] == 250.0
     assert body["config"]["alert_radius_nm"] is None
     assert body["config"]["receiver"]["port"] == 8080
-    assert body["secrets_set"] == {"enrichment.aerodatabox_api_key": False}
+    assert body["secrets_set"] == {
+        "enrichment.aerodatabox_api_key": False,
+        "webhook.url": False,
+        "webhook.header_value": False,
+    }
 
 
 def test_put_config_persists_and_clears_first_run(
@@ -104,7 +108,11 @@ def test_secret_is_write_only_and_masked_on_read(
 
     # The response that just accepted the secret must not echo it back.
     assert put_body["config"]["enrichment"]["aerodatabox_api_key"] == SECRET_MASK
-    assert put_body["secrets_set"] == {"enrichment.aerodatabox_api_key": True}
+    assert put_body["secrets_set"] == {
+        "enrichment.aerodatabox_api_key": True,
+        "webhook.url": False,
+        "webhook.header_value": False,
+    }
     assert SECRET_SENTINEL not in json.dumps(put_body)
 
     get_response = client.get("/api/internal/config")
@@ -360,4 +368,8 @@ def test_the_opensky_toggle_introduces_no_secret(client: TestClient) -> None:
     """Unlike the enrichment toggle, this one gates no API key (SPEC §29)."""
     body = client.get("/api/internal/config").json()
 
-    assert body["secrets_set"] == {"enrichment.aerodatabox_api_key": False}
+    assert body["secrets_set"] == {
+        "enrichment.aerodatabox_api_key": False,
+        "webhook.url": False,
+        "webhook.header_value": False,
+    }

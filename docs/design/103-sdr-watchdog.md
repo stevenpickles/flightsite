@@ -5,6 +5,12 @@ required changes), amended after the §6.1 hardware results, the two code review
 adversarial review and the bias-tee finding (§3 "Reappearance restart"), 2026-11-28. This document is design rationale and is **not canonical**: slice scope
 and status live in `planning/roadmap.yaml` (SPEC §92), the decision in ADR-0018.
 
+**Superseded in part by slice 105** ([105-sdr-watchdog-hardening.md](105-sdr-watchdog-hardening.md)):
+arming gate, one guarded `docker start` after an incomplete own restart, a budget slot
+reserved for a dead decoder, stats-cadence check, ambiguous→single as a first sighting,
+one `docker inspect` per tick, `SDRWD_DATA_DIR`. Where §3–§4 below disagree with it,
+the 105 note is current.
+
 ## 1. Incident (fermi.local, 2026-11-27/28)
 
 | UTC | Event |

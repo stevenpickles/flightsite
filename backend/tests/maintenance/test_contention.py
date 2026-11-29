@@ -49,8 +49,29 @@ SLOWDOWN_ALLOWANCE = 4.0
 #: Floor under the allowance, so a microsecond baseline is not hypersensitive.
 MINIMUM_ALLOWANCE_S = 0.005
 
-#: Filler rows written and then deleted, to give ``VACUUM`` real work to do.
-FILLER_ROWS = 4_000
+#: Pause between timed batches while the cycle runs. Not ``sleep(0)``: a loop
+#: that only ever yields to the event loop never releases the GIL, and the
+#: maintenance cycle runs in aiosqlite's worker thread, which must win the GIL
+#: back after every SQLite call it makes. Against a busy-spinning main thread
+#: each of those handoffs waits out the interpreter's switch interval, so the
+#: cycle — and the test, which applies until the cycle is done — stretched from
+#: about two seconds to 29 s on a shared runner and to 39 minutes on another
+#: (issue #305's first measured run). The product never spins like that either:
+#: ingestion applies one batch per decoder poll, a second apart. Two
+#: milliseconds still puts hundreds of timed applies inside the cycle.
+APPLY_GAP_S = 0.002
+
+#: Fewest timed applies that must land while the cycle is running for its
+#: median to mean anything. Each sample costs an apply plus the gap, about
+#: 4.5 ms on a shared runner under coverage; with 4,000 filler rows the cycle
+#: there fitted only three, hence the larger seed below.
+MIN_DURING_SAMPLES = 10
+
+#: Filler rows that survive the seeding delete (as many again are deleted), so
+#: the cycle's ``VACUUM`` has live pages to rewrite as well as space to
+#: reclaim. That rewrite is what stretches the cycle long enough for
+#: :data:`MIN_DURING_SAMPLES` applies to land inside it on a fast runner.
+FILLER_ROWS = 40_000
 
 VACUUM_READY = make_stats(
     db_bytes=4 * VACUUM_MIN_DB_BYTES, reclaimable_ratio=VACUUM_MIN_RECLAIMABLE_RATIO + 0.1
@@ -89,18 +110,23 @@ async def _median_apply_time(live: LiveStore, *, samples: int = SAMPLES) -> floa
 
 
 async def _seed_reclaimable_space(database: Database) -> None:
-    """Write and then delete enough rows that a ``VACUUM`` has work to do."""
+    """Leave ``VACUUM`` both space to reclaim and live pages to rewrite.
+
+    ``VACUUM`` copies the live content into a fresh file, so its cost is set
+    by what *survives* the delete rather than by what was deleted: half the
+    rows stay, which is what makes the cycle long enough for
+    :data:`MIN_DURING_SAMPLES` applies to land inside it.
+    """
     async with database.writer_session() as session:
         await session.execute(
-            insert(Meta).values(
-                [
-                    {"key": f"filler-{index:05d}", "value": "x" * 400, "updated_ms": 1}
-                    for index in range(FILLER_ROWS)
-                ]
-            )
+            insert(Meta),
+            [
+                {"key": f"filler-{index:06d}", "value": "x" * 400, "updated_ms": 1}
+                for index in range(2 * FILLER_ROWS)
+            ],
         )
     async with database.writer_session() as session:
-        await session.execute(delete(Meta).where(Meta.key.like("filler-%")))
+        await session.execute(delete(Meta).where(Meta.key < f"filler-{FILLER_ROWS:06d}"))
 
 
 @pytest.mark.perf
@@ -122,14 +148,19 @@ async def test_the_live_picture_is_unaffected_while_a_maintenance_cycle_runs(
     )
     cycle = asyncio.create_task(service.run_cycle())
 
+    # Only applies taken while the cycle is still running count: one taken
+    # after it finished is a baseline sample, and would dilute the median.
     timings: list[float] = []
-    while not cycle.done() or len(timings) < SAMPLES:
+    while not cycle.done():
         timings.append(_apply_once(live, offset_s=float(len(timings))))
-        await asyncio.sleep(0)
+        await asyncio.sleep(APPLY_GAP_S)
     report = await cycle
 
     # The cycle really did the expensive thing; otherwise this proves nothing.
     assert report.jobs[VACUUM_JOB].outcome is JobOutcome.OK
+    assert len(timings) >= MIN_DURING_SAMPLES, (
+        f"only {len(timings)} applies landed inside the maintenance cycle"
+    )
 
     timings.sort()
     during_s = timings[len(timings) // 2]
@@ -142,6 +173,7 @@ async def test_the_live_picture_is_unaffected_while_a_maintenance_cycle_runs(
     assert worst_s < APPLY_BUDGET_S
 
 
+@pytest.mark.perf
 async def test_the_live_picture_is_unaffected_while_maintenance_waits_for_the_writer(
     database: Database, clock: ManualClock, counters: CounterRegistry, live: LiveStore
 ) -> None:

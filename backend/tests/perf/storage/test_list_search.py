@@ -135,6 +135,7 @@ async def test_the_searches_are_index_driven_without_statistics(database: Databa
     await _plans_hold(database)
 
 
+@pytest.mark.perf
 @pytest.mark.parametrize("q", QUERIES)
 async def test_the_searches_answer_inside_the_budget(database: Database, q: str) -> None:
     """Through the repositories the endpoints call, page and count together."""

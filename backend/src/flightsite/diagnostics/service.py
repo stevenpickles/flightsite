@@ -737,6 +737,27 @@ def _self_alerts_section(app: FastAPI) -> dict[str, Any] | None:
     return section
 
 
+def _webhook_section(app: FastAPI) -> dict[str, Any] | None:
+    """Slice 111: the alert webhook's delivery counts and last failure.
+
+    Straight from :meth:`~flightsite.webhook.WebhookService.snapshot`, which
+    reports whether a URL is *configured* and never the URL or the header
+    value — both secrets, and the redaction below would catch them anyway.
+    ``None`` when the app has no webhook service (a test harness). Does not
+    move the overall ``status``: a receiver the owner points at is not
+    FlightSite's health.
+    """
+    service = _state(app, "webhook")
+    snapshot = getattr(service, "snapshot", None)
+    if not callable(snapshot):
+        return None
+    try:
+        section: dict[str, Any] = snapshot()
+    except Exception:  # pragma: no cover - defensive: diagnostics must render
+        return None
+    return section
+
+
 def _recent_errors(ring: ErrorRing) -> dict[str, list[dict[str, Any]]]:
     """SPEC §67: recent ingestion / database / enrichment / WebSocket errors."""
     snapshot = ring.snapshot(limit=RECENT_ERROR_LIMIT)
@@ -842,6 +863,7 @@ async def collect_diagnostics(
         "feeders": feeders,
         "sdr_watchdog": sdr_watchdog,
         "self_alerts": _self_alerts_section(app),
+        "webhook": _webhook_section(app),
         "counters": dict(counter_values),
         "recent_errors": _recent_errors(buffer),
     }
