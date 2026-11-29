@@ -173,3 +173,43 @@ async def test_the_searches_stay_index_driven_after_analyze(database: Database) 
         await session.execute(text("ANALYZE"))
 
     await _plans_hold(database)
+
+
+def _windowed_sightings_page(q: str) -> str:
+    """The page the Sightings page actually asks for: ``q`` with a window."""
+    filtered = sightings._joined_query().where(
+        *sightings._filters(
+            icao=None,
+            from_ms=1_700_000_000_000,
+            to_ms=None,
+            interesting=None,
+            open_only=None,
+            q=q,
+        )
+    )
+    return _sql(
+        filtered.order_by(
+            sightings._direction(sightings.SORT_COLUMNS["started_at"], "desc"),
+            Sighting.id.asc(),
+        ).limit(50)
+    )
+
+
+def _assert_windowed_search_reads_the_window(rendered: str) -> None:
+    """The window bounds the outer read; the search never sweeps all history.
+
+    A ``sightings.id IN (<every match>)`` candidate list would build the whole
+    history's matches to keep today's — the shape slice 112 reserves for the
+    unbounded read.
+    """
+    assert "search sightings using index ix_sightings_started (started_ms>?" in rendered, rendered
+    assert "compound query" not in rendered, rendered
+    assert not scans_without_an_index(rendered, "sightings"), rendered
+    assert "sightings_1" not in rendered, rendered
+
+
+@pytest.mark.parametrize("q", QUERIES)
+async def test_a_windowed_search_reads_the_window_not_all_history(
+    database: Database, q: str
+) -> None:
+    _assert_windowed_search_reads_the_window(await plan(database, _windowed_sightings_page(q)))

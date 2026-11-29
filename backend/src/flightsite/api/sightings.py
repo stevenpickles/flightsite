@@ -109,8 +109,11 @@ The callsign terms are why rev 0018 adds ``ix_sightings_callsign`` and
 a prefix that matched nothing walked every sighting newest-first before
 answering "none" — 1.6 s over slice 050's 1.64M three-year sightings — and
 with it that answer is an empty index range. The broadest query, one letter,
-is a union of two index reads and a sort of what they found: ~400 ms at that
-scale, against a few milliseconds for a typical three-character prefix.
+is a union of two index reads and a sort of what they found — about 400 ms at
+that scale on the original multi-index ``OR`` plan, against a few milliseconds
+for a typical three-character prefix. A window, ``icao`` or ``open`` bounds the
+read instead, and the search is then tested on that slice; see
+:func:`_search_condition` for the two plans.
 """
 
 from __future__ import annotations
@@ -118,9 +121,10 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, select, union_all
+from sqlalchemy import ColumnElement, Select, UnaryExpression, func, or_, select, union_all
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.operators import custom_op
 
 from flightsite.api.search import normalize_query, prefix_match
 from flightsite.db import Database
@@ -262,28 +266,57 @@ def _joined_query() -> Select[Any]:
     )
 
 
-def _search_condition(term: str) -> ColumnElement[bool]:
+def _unindexed(column: Any) -> ColumnElement[Any]:
+    """``column`` as SQLite's unary-plus expression, which no index can serve.
+
+    A plain ``OR`` of indexable terms is planned as a multi-index ``OR`` over
+    the callsign indexes on SQLite 3.40-3.49 — every match in all of history,
+    then the window applied — however narrow the window. Making the callsign
+    terms non-indexable leaves the window's own index (``ix_sightings_started``,
+    ``ix_sightings_aircraft`` or ``ix_sightings_open``) as the only way in, and
+    the three terms are tested on that slice.
+    """
+    return UnaryExpression(column, operator=custom_op("+"), type_=column.type)
+
+
+def _search_condition(term: str, *, bounded: bool) -> ColumnElement[bool]:
     """``q``: the sighting's ICAO address or either callsign starts with ``term``.
 
     Every term is phrased on ``sightings`` itself — the address as
     ``aircraft_id IN (<airframes under the prefix>)`` rather than as a
-    predicate on the joined ``aircraft`` row — so SQLite can answer the ``OR``
-    as a union of index reads (``ix_sightings_aircraft``,
-    ``ix_sightings_callsign``, ``ix_sightings_callsign_first``). A predicate
-    on the joined table would leave it
-    one plan: walk every sighting newest-first and test each, which is fast
-    when the prefix is common and a full scan of a table retained forever
-    when it matches nothing (see the module docstring's measurement).
-    ``by_icao`` and ``flown`` are aliases so the subqueries are not
-    correlated to the outer join's ``aircraft`` and ``sightings``.
+    predicate on the joined ``aircraft`` row — so the search never leaves
+    the plan as "walk every sighting newest-first and test each": fast when
+    the prefix is common, a full read of a table retained forever when it
+    matches nothing (see the module docstring's measurement). ``by_icao`` and
+    ``flown`` are aliases so the subqueries are not correlated to the outer
+    join's ``aircraft`` and ``sightings``.
+
+    Two shapes, chosen by whether another filter already bounds the read
+    (``bounded``: a window, ``icao`` or ``open``):
+
+    * **bounded** — an ``OR`` whose callsign terms cannot use an index
+      (:func:`_unindexed`), so the planner reads the bounding index
+      (``ix_sightings_started`` / ``ix_sightings_aircraft`` /
+      ``ix_sightings_open``) and tests the three terms on that slice: under
+      1 ms for a day's window on SQLite 3.40, 3.49 and 3.54. A prefix that
+      matches nothing walks the whole window instead (~80 ms for a window of
+      250,000 sightings), the one case the unbounded shape answers instantly.
+    * **unbounded** — ``sightings.id IN (<one branch per term>)``. SQLite 3.54
+      stopped planning the multi-index ``OR`` for prefix-range ``AND LIKE``
+      terms and walked the whole table, whereas one branch per term reads one
+      index each on every version. The candidate set is materialised in
+      full, so it is only right when nothing else narrows the read — with a
+      window it would build the whole history's matches to keep today's.
     """
     by_icao = aliased(Aircraft)
-    flown = aliased(Sighting)
     airframes = select(by_icao.id).where(prefix_match(by_icao.icao24, term, fold="lower"))
-    # One `SELECT` per term, unioned, rather than an `OR`: SQLite 3.54 stopped
-    # planning the multi-index `OR` for prefix-range `AND LIKE` terms and fell
-    # back to walking every sighting newest-first. A branch with a single
-    # range reads its index on every SQLite version.
+    if bounded:
+        return or_(
+            Sighting.aircraft_id.in_(airframes),
+            prefix_match(_unindexed(Sighting.callsign_last), term, fold="nocase"),
+            prefix_match(_unindexed(Sighting.callsign_first), term, fold="nocase"),
+        )
+    flown = aliased(Sighting)
     candidates = union_all(
         select(flown.id).where(flown.aircraft_id.in_(airframes)),
         select(flown.id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
@@ -312,7 +345,8 @@ def _filters(
     if icao is not None:
         conditions.append(Aircraft.icao24 == icao)
     if q is not None:
-        conditions.append(_search_condition(q))
+        bounded = from_ms is not None or to_ms is not None or icao is not None or bool(open_only)
+        conditions.append(_search_condition(q, bounded=bounded))
     if from_ms is not None:
         conditions.append(Sighting.started_ms >= from_ms)
     if to_ms is not None:
