@@ -3438,7 +3438,7 @@ slices:
       - "TypeScript 7 (#309) and node 25"
       - "a Playwright version bump (needs the visual.yml image bump and baseline regeneration)"
     acceptance_criteria:
-      - "`npm ci`, lint, typecheck, format:check, build and the frontend suite pass; `grep -r maplibre-gl-shared frontend --exclude-dir=node_modules` finds only the lockfile"
+      - "`npm ci`, lint, typecheck, format:check, build and the frontend suite pass; `grep -r maplibre-gl-shared frontend --exclude-dir=node_modules` finds nothing"
     required_tests: [existing frontend suite, src/sw precache and routing tests]
     expected_artifacts:
       - .github/dependabot.yml
@@ -3446,7 +3446,7 @@ slices:
       - frontend/scripts/copy-maplibre-worker.mjs
     preferred_agent: sonnet
     risk_level: low
-    notes: "Lands PRs #336, #333, #332, #330 and #327. Closes #314 #315. #329 and #331 (react, react-dom, @types/react*) are superseded by the new react group."
+    notes: "Lands PRs #336, #333, #332, #330 and #327. Closes #314 #315. #329 and #331 (React 19) are not landed here; the React 19 upgrade is slice 115 (#337). The react group only makes Dependabot propose the four packages together. Until 115 merges, the next Dependabot run may open a grouped React 19 PR that stays red."
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

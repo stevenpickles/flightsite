@@ -27,7 +27,7 @@
  * - every non-GET request.
  *
  * and, by default, any same-origin path the build did not list, such as the
- * un-hashed MapLibre worker scripts at the site root.
+ * un-hashed MapLibre worker script at the site root.
  */
 
 export type SwRoute = "passthrough" | "navigation" | "shell";

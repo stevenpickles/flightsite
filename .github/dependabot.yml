@@ -3,12 +3,6 @@
 # Weekly update PRs for every ecosystem currently in the repository, grouped so
 # routine minor/patch bumps land as a single PR instead of one-per-dependency
 # noise; major version bumps are left ungrouped so they get individual review.
-#
-# The `docker` entry has no Dockerfiles to scan yet (they arrive in roadmap
-# slice 006 — see planning/roadmap.yaml). Dependabot simply finds nothing to
-# update at "/" until those land; the entry is pre-registered here so docker
-# updates start flowing automatically the moment slice 006 merges, with no
-# further Dependabot configuration change required.
 version: 2
 updates:
   # The backend is managed by uv (`backend/uv.lock`); the `pip` ecosystem never
