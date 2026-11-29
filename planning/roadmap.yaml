@@ -3519,6 +3519,36 @@ slices:
     risk_level: low
     notes: "Closes #320."
 
+  - id: "119"
+    title: "Dependency wave 2: Playwright 1.65, httpx 0.29, e2e typecheck in CI and ignore rules"
+    phase: 9
+    branch: "119-dependency-wave-2"
+    status: merged
+    depends_on: ["114"]
+    objective: "Land the open Dependabot PRs for Playwright, axe-core, httpx and types-pyyaml, regenerate the visual baselines on the new Playwright image, run the e2e typecheck in CI, and stop Dependabot proposing the TypeScript 7 and @types/node 26 bumps that cannot land."
+    scope:
+      - "merge (--no-ff) the Dependabot head branches of #340 (@axe-core/playwright 4.14.1), #344 (httpx 0.29.0), #345 (types-pyyaml patch) and #339 (@playwright/test 1.65.1, with the .github/workflows/visual.yml image bumped to v1.65.1-noble in the same merge)"
+      - ".github/dependabot.yml: ignore typescript semver-major in the /e2e entry (#309, as in /frontend); ignore @types/node semver-major in /e2e and /frontend (tracks the Node 24 runtime; lift with the next LTS move)"
+      - ".github/workflows/e2e.yml: run `npm run typecheck` in e2e/ (it previously ran nowhere in CI)"
+      - "regenerate the visual baselines on the Playwright 1.65.1 image"
+    out_of_scope:
+      - "TypeScript 7 (#309) and @types/node 26"
+    acceptance_criteria:
+      - "#339, #340, #344 and #345 are MERGED; #341 and #343 are closed with the ignore rules in place"
+      - "the e2e typecheck runs in CI and is green; the visual job is green on the new image"
+    required_tests: [e2e typecheck, visual suite on the 1.65.1 image, targeted backend tests touching httpx]
+    expected_artifacts:
+      - .github/dependabot.yml
+      - .github/workflows/e2e.yml
+      - .github/workflows/visual.yml
+      - e2e/package.json
+      - e2e/package-lock.json
+      - backend/uv.lock
+      - "e2e/visual/__screenshots__/feeders-dark.png and receiver-light.png (anti-aliasing only)"
+    preferred_agent: sonnet
+    risk_level: medium
+    notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

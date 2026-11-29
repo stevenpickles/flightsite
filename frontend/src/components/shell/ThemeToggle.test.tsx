@@ -22,7 +22,9 @@ describe("ThemeToggle", () => {
 
     expect(screen.getByText("Dark theme")).toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /toggle theme \(currently dark/i }),
+      screen.getByRole("button", {
+        name: "Dark theme — click to change theme",
+      }),
     ).toBeInTheDocument();
   });
 
@@ -31,7 +33,9 @@ describe("ThemeToggle", () => {
     const { ThemeToggle } = await import("./ThemeToggle");
     render(<ThemeToggle />);
 
-    const button = screen.getByRole("button", { name: /toggle theme/i });
+    const button = screen.getByRole("button", {
+      name: /click to change theme/i,
+    });
 
     await user.click(button);
     expect(screen.getByText("Light theme")).toBeInTheDocument();
@@ -53,7 +57,9 @@ describe("ThemeToggle", () => {
     const first = await import("./ThemeToggle");
     const { unmount } = render(<first.ThemeToggle />);
 
-    await user.click(screen.getByRole("button", { name: /toggle theme/i }));
+    await user.click(
+      screen.getByRole("button", { name: /click to change theme/i }),
+    );
     expect(window.localStorage.getItem(STORAGE_KEY)).toBe("light");
     unmount();
 
@@ -72,7 +78,9 @@ describe("ThemeToggle", () => {
 
     expect(screen.queryByText("Dark theme")).not.toBeInTheDocument();
     expect(
-      screen.getByRole("button", { name: /toggle theme \(currently dark/i }),
+      screen.getByRole("button", {
+        name: "Dark theme — click to change theme",
+      }),
     ).toBeInTheDocument();
   });
 });
