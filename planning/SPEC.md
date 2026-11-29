@@ -445,6 +445,16 @@ matched higher-priority condition may create another notification; include usefu
 information (callsign/tail, aircraft type, classification, altitude, distance, match
 reason); clicking should open/select the aircraft in FlightSite where practical.
 
+> **Amendment (2026-11-28, owner decision recorded by Fable):** the browser is no longer
+> the *only* channel. One optional out-of-browser channel is admitted: a **generic
+> webhook** — an outbound HTTP POST of a small JSON alert document to a URL the owner
+> configures, off by default, configurable to carry the receiver self-alerts only (the
+> default; e.g. `decoder_down`, with a message when each clears) or every alert. It
+> covers ntfy, Gotify, Home Assistant and Discord-style receivers without
+> vendor-specific code. Delivery never blocks ingestion or alerting, is rate-limited so
+> a flapping condition cannot spam, and treats the URL as a secret. Email and native
+> mobile push remain out of v1 (§79). Recorded in ADR-0019; implemented in slice 111.
+
 # 49. Interesting Aircraft Panel
 
 Persistent or easily accessible panel listing currently interesting aircraft. Sort by
@@ -695,6 +705,13 @@ future/backlog section of the roadmap.
 > decoder, and feeder monitoring only reads the status those feeders publish on the
 > LAN — optionally their container logs through an opt-in Docker socket — without
 > ingesting anything from them. Recorded in ADR-0017; implemented in slice 077.
+
+> **Amendment (2026-11-28, owner decision recorded by Fable):** one generic alert
+> **webhook** is admitted to v1 as an optional, default-off notification channel (see
+> the §48 amendment). It is not a Slack or Home Assistant *integration*: FlightSite
+> posts one documented JSON document to an owner-supplied URL, and whatever receives it
+> is the owner's. Email notifications and native mobile push stay non-goals.
+> Recorded in ADR-0019; implemented in slice 111.
 
 # 80. Accessibility
 

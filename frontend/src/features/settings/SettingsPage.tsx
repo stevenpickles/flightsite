@@ -14,6 +14,7 @@ import { ReceiverSection } from "@/features/settings/sections/ReceiverSection";
 import { RetentionSection } from "@/features/settings/sections/RetentionSection";
 import { SelfAlertsSection } from "@/features/settings/sections/SelfAlertsSection";
 import { UnitsTimeSection } from "@/features/settings/sections/UnitsTimeSection";
+import { WebhookSection } from "@/features/settings/sections/WebhookSection";
 import { useConfigQuery } from "@/lib/api/config";
 
 const item = requireNavItem("/settings");
@@ -103,6 +104,7 @@ export function SettingsPage() {
         <AlertsSection config={config} />
         <NotificationsSection config={config} />
         <SelfAlertsSection config={config} />
+        <WebhookSection config={config} secretsSet={secretsSet} />
         <EnrichmentSection config={config} hasStoredKey={hasStoredKey} />
         <MetadataSection timezone={config.timezone} config={config} />
         <RetentionSection config={config} />

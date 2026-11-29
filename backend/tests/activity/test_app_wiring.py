@@ -77,11 +77,16 @@ def test_the_service_is_attached_to_the_post_import_seam(isolated_data_dir: Path
 
 
 def test_new_events_are_published_onto_the_websocket(isolated_data_dir: Path) -> None:
-    """The §4.4 frame's source. Without this subscription the feed is REST-only."""
+    """The §4.4 frame's source. Without this subscription the feed is REST-only.
+
+    Two listeners since slice 111: the WebSocket broadcaster and the alert
+    webhook, which hangs off the same post-commit seam.
+    """
     app = create_app(isolated_data_dir)
 
     service: ActivityService = app.state.activity
-    assert len(service._listeners) == 1
+    assert len(service._listeners) == 2
+    assert app.state.webhook.on_activity in service._listeners
 
 
 def test_readiness_is_untouched_by_the_activity_service(isolated_data_dir: Path) -> None:

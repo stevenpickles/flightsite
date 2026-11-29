@@ -92,6 +92,8 @@ def test_secrets_state_reports_each_stored_key(configured: Settings) -> None:
         "enrichment.aerodatabox_api_key": False,
         "feeders.stats_urls.flightaware": True,
         "feeders.stats_urls.fr24": True,
+        "webhook.url": False,
+        "webhook.header_value": False,
     }
 
 
