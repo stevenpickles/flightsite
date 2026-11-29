@@ -2,6 +2,7 @@ import { Link } from "react-router-dom";
 
 import { DetailRow, HealthCard } from "@/features/health/components/HealthCard";
 import { StatusPill } from "@/features/health/components/StatusPill";
+import { NOT_SENDING_PRESENTATION } from "@/features/feeders/lib/status";
 import type { DiagnosticsFeeders } from "@/lib/api/diagnostics";
 
 interface FeedersHealthCardProps {
@@ -27,22 +28,37 @@ const DOCKER_SOCKET_LABEL: Record<DiagnosticsFeeders["docker_socket"], string> =
 export function FeedersHealthCard({ feeders }: FeedersHealthCardProps) {
   const anyDown = feeders.down > 0;
   const anyDegradedOrUnknown = feeders.degraded > 0 || feeders.unknown > 0;
+  // Roadmap slice 107: absent from an older backend, then simply not shown.
+  const notSending = feeders.not_sending;
   const status = anyDown
     ? { tone: "bad" as const, label: "Problem" }
-    : anyDegradedOrUnknown
-      ? { tone: "warn" as const, label: "Degraded" }
-      : { tone: "ok" as const, label: "Healthy" };
+    : notSending !== undefined && notSending > 0
+      ? NOT_SENDING_PRESENTATION
+      : anyDegradedOrUnknown
+        ? { tone: "warn" as const, label: "Degraded" }
+        : { tone: "ok" as const, label: "Healthy" };
 
   return (
     <HealthCard
       titleId="health-feeders"
       title="Feeders"
       description="Every network this receiver feeds (SPEC §67)."
-      status={<StatusPill tone={status.tone} label={status.label} />}
+      status={
+        <StatusPill
+          tone={status.tone}
+          label={status.label}
+          icon={"icon" in status ? status.icon : undefined}
+        />
+      }
     >
       <DetailRow label="Configured" value={feeders.configured} />
       <DetailRow label="Up" value={feeders.up} />
       <DetailRow label="Degraded" value={feeders.degraded} />
+      {notSending !== undefined && (
+        // A subset of Up + Degraded, not a fifth state: the feeder's own
+        // status reads fine but the local decoder gives it nothing to send.
+        <DetailRow label="Not sending (of up/degraded)" value={notSending} />
+      )}
       <DetailRow label="Down" value={feeders.down} />
       <DetailRow label="Unknown" value={feeders.unknown} />
       <DetailRow
