@@ -1,8 +1,8 @@
 """Act / persist / report: execute policy actions and run the tick loop.
 
 All I/O primitives are injected (:class:`Deps`) so the whole loop runs under test
-with fakes: observer, docker runner, monotonic clock, state store, boot id,
-notifier and logger.
+with fakes: observer, docker runner, monotonic clock, state store, arm store, boot
+id, notifier and logger.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ from __future__ import annotations
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 from sdr_watchdog import __version__
@@ -21,15 +21,17 @@ from sdr_watchdog.policy import (
     Log,
     PolicyAction,
     Restart,
+    Start,
     State,
     budget_left,
+    cadence_s,
     cancel_restart,
     decide,
     initial_state,
     record_restart_result,
     skip_fields,
 )
-from sdr_watchdog.state import StateStore
+from sdr_watchdog.state import ArmStore, StateStore
 
 STATUS_VERSION = 1
 # Consecutive failed ticks (≈ 1 min at the default 5 s tick) after which the loop gives
@@ -54,8 +56,17 @@ class RestartOutcome:
 
 
 def restart_container(run: Runner, docker: str, name: str, timeout_s: float) -> RestartOutcome:
-    """``docker restart -t 20 <name>`` via argv. Never ``docker start``."""
-    argv = [docker, "restart", "-t", "20", name]
+    """``docker restart -t 20 <name>`` via argv."""
+    return _docker_action(run, [docker, "restart", "-t", "20", name], timeout_s)
+
+
+def start_container(run: Runner, docker: str, name: str, timeout_s: float) -> RestartOutcome:
+    """``docker start <name>`` via argv: only ever the follow-up to a watchdog restart
+    that left the container stopped (issue #296, policy ``Start``)."""
+    return _docker_action(run, [docker, "start", name], timeout_s)
+
+
+def _docker_action(run: Runner, argv: list[str], timeout_s: float) -> RestartOutcome:
     try:
         result = run(argv, timeout_s)
     except subprocess.TimeoutExpired:
@@ -88,12 +99,19 @@ def status_document(state: State, cfg: Config, now: float) -> dict[str, Any]:
         "last_action": last,
         "budget_left": budget_left(state.persisted, cfg, now),
         "dry_run": cfg.dry_run,
+        # slice 105 (additive, same version): arming gate, stats cadence, and whether
+        # the watchdog's latest restart is still awaiting confirmation.
+        "armed": state.armed,
+        "stats_cadence_s": cadence_s(state),
+        "restart_unconfirmed": state.persisted.restart_check is not None,
     }
 
 
 def action_to_json(action: PolicyAction) -> dict[str, Any]:
     if isinstance(action, Log):
         return {"type": "log", "event": action.event, "fields": dict(action.fields)}
+    if isinstance(action, Start):
+        return {"type": "start", "target": action.target}
     return {"type": "restart", "target": action.target, "attempt": action.attempt}
 
 
@@ -124,6 +142,7 @@ class Deps:
     run: Runner
     clock: Callable[[], float]
     store: StateStore
+    arm_store: ArmStore
     boot_id: Callable[[], str]
     logger: Logger
     notify: Callable[[str], None]
@@ -182,6 +201,7 @@ class Watchdog:
         self._saved: Any = None
         self._tick_error: str | None = None
         self._tick_errors = 0
+        self._armed_saved = False
         self.state: State | None = None
 
     @property
@@ -198,8 +218,16 @@ class Watchdog:
         max_wait = float(self.cfg.restart_verify_s + self.cfg.backoff_max_s)
         loaded = d.store.load(self._boot_id, now, max_wait_s=max_wait)
         if loaded.discarded is not None:
-            d.logger.event("state_discarded", {"reason": loaded.discarded})
-        self.state = initial_state(now, loaded.persisted)
+            d.logger.event("state_discarded", {"reason": loaded.discarded, "file": "state.json"})
+        armed = d.arm_store.load(self.cfg.stats_url)
+        if armed.discarded is not None:
+            d.logger.event("state_discarded", {"reason": armed.discarded, "file": "armed.json"})
+        if not armed.armed:
+            # Arming gate (issue #294): a wrong SDRWD_STATS_URL never sees an advance,
+            # so it must not read as a dead decoder to restart.
+            d.logger.event("unarmed", {"stats_url": self.cfg.stats_url})
+        self._armed_saved = armed.armed
+        self.state = initial_state(now, loaded.persisted, armed=armed.armed)
         self._saved = loaded.persisted if loaded.discarded is None else None
 
     def _save_state(self, state: State) -> None:
@@ -234,8 +262,11 @@ class Watchdog:
                 d.logger.event(action.event, action.fields)
             elif isinstance(action, Restart):
                 state = self._restart(action, state)
+            elif isinstance(action, Start):
+                state = self._start(action, state)
         self._save_state(state)
         if self.persist:
+            self._save_armed(state)
             d.store.save_status(status_document(state, self.cfg, now))
         self.state = state
         return TickResult(now=now, observation=plan.observation, actions=actions, state=state)
@@ -262,6 +293,42 @@ class Watchdog:
                 "restart_failed", {"rc": outcome.rc, "stderr": excerpt(outcome.stderr)}
             )
         return record_restart_result(state, outcome.ok, outcome.rc)
+
+    def _save_armed(self, state: State) -> None:
+        """Record arming durably (also in dry-run: it is an observation, not an action).
+
+        Not fatal: the gate is kept in memory, and the next process re-arms on its
+        first advance; failing here must not take the watchdog down.
+        """
+        if not state.armed or self._armed_saved:
+            return
+        self._armed_saved = True
+        try:
+            self.deps.arm_store.save(self.cfg.stats_url)
+        except OSError as exc:
+            self.deps.logger.event("armed_save_failed", {"error": type(exc).__name__})
+
+    def _start(self, action: Start, state: State) -> State:
+        if self.cfg.dry_run or not self.persist:
+            return state  # belt and braces: the policy emits no Start in dry-run
+        if self.should_stop():
+            # Not issued: keep the check, so the next process (state.json) decides again.
+            self.deps.logger.event(
+                "decoder_start_skipped", {"reason": "stopping", "target": action.target}
+            )
+            return replace(state, persisted=replace(state.persisted, restart_check=action.check))
+        # The check is already cleared in ``state``: persist that first, so a crash
+        # mid-start cannot lead to a second start.
+        self._save_state(state)
+        self.deps.notify("WATCHDOG=1")
+        outcome = start_container(
+            self.deps.run, self.cfg.docker, action.target, float(self.cfg.docker_timeout_s)
+        )
+        if not outcome.ok:
+            self.deps.logger.event(
+                "start_failed", {"rc": outcome.rc, "stderr": excerpt(outcome.stderr)}
+            )
+        return state
 
     def _guarded_tick(self) -> None:
         """One loop tick: an unexpected error while observing/deciding is logged (once

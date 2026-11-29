@@ -20,9 +20,10 @@ _CONTAINER_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
 _CONTAINER_RE = re.compile(_CONTAINER_PATTERN)
 _HEX4_RE = re.compile(r"^[0-9a-f]{4}$")
 _INT_RE = re.compile(r"^[0-9]+$")
-# Each feeder costs one `docker inspect` (10 s timeout) per tick; with the stats
-# fetch (<= 30 s) and the decoder inspect that keeps one observe <= 80 s, under the
-# unit's WatchdogSec=90 (design §4.1).
+# The decoder and every feeder are inspected by one `docker inspect` call (10 s
+# timeout) per tick, so with the stats fetch (<= 30 s) one observe stays <= 40 s,
+# well under the unit's WatchdogSec=90 (design 105 §5). The cap keeps the log and
+# the status document small.
 MAX_FEEDERS = 4
 
 
@@ -55,6 +56,7 @@ class Config:
     restart_on_reappearance: bool = True
     dry_run: bool = False
     state_dir: str = "/run/flightsite-sdr-watchdog"
+    data_dir: str = "/var/lib/flightsite-sdr-watchdog"
     sysfs_root: str = "/sys"
     docker: str = "/usr/bin/docker"
     http_timeout_s: int = 3
@@ -167,6 +169,7 @@ _PARSERS: dict[str, Callable[[str], Any]] = {
     "restart_on_reappearance": _flag,
     "dry_run": _flag,
     "state_dir": _abs_path,
+    "data_dir": _abs_path,
     "sysfs_root": _abs_path,
     "docker": _abs_path,
     "http_timeout_s": _int_range(1, 30),

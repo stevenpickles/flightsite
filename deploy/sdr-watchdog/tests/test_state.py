@@ -8,8 +8,8 @@ from pathlib import Path
 
 import pytest
 
-from sdr_watchdog.policy import ActionRecord, Persisted
-from sdr_watchdog.state import StateStore, atomic_write_json, read_boot_id
+from sdr_watchdog.policy import ActionRecord, Persisted, RestartCheck
+from sdr_watchdog.state import ArmStore, StateStore, atomic_write_json, read_boot_id
 from tests.fakes import BOOT_A, BOOT_B
 
 P = Persisted(
@@ -33,6 +33,7 @@ def test_round_trip_and_schema(tmp_path: Path) -> None:
         "backoff_s": 30.0,
         "next_allowed_mono": 190.0,
         "reappearance_pending": False,
+        "restart_check": None,
     }
     loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
     assert loaded.discarded is None
@@ -205,3 +206,74 @@ def test_read_boot_id(tmp_path: Path) -> None:
     path.write_text("")
     with pytest.raises(ValueError):
         read_boot_id(str(path))
+
+
+# --- restart check (issue #296) and armed.json (issue #294) ---------------------
+
+
+def test_restart_check_round_trips(tmp_path: Path) -> None:
+    store = StateStore(str(tmp_path))
+    check = RestartCheck(mono=150.0, target="ultrafeeder", started_at="2026-11-27T10:00:00Z")
+    store.save(replace(P, restart_check=check), BOOT_A)
+    assert json.loads((tmp_path / "state.json").read_text())["restart_check"] == {
+        "mono": 150.0,
+        "target": "ultrafeeder",
+        "started_at": "2026-11-27T10:00:00Z",
+    }
+    loaded = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT)
+    assert loaded.persisted.restart_check == check
+
+
+def test_state_without_restart_check_loads_as_none(tmp_path: Path) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(P, BOOT_A)
+    data = json.loads((tmp_path / "state.json").read_text())
+    del data["restart_check"]
+    (tmp_path / "state.json").write_text(json.dumps(data))
+    assert store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT).persisted.restart_check is None
+
+
+def test_future_restart_check_is_clamped_to_now(tmp_path: Path) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(replace(P, restart_check=RestartCheck(900.0, "ultrafeeder", None)), BOOT_A)
+    check = store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT).persisted.restart_check
+    assert check == RestartCheck(200.0, "ultrafeeder", None)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [[], "x", {"mono": 1.0, "target": 3, "started_at": None}, {"target": "u", "started_at": 1}],
+)
+def test_invalid_restart_check_is_invalid(tmp_path: Path, value: object) -> None:
+    store = StateStore(str(tmp_path))
+    store.save(P, BOOT_A)
+    data = json.loads((tmp_path / "state.json").read_text())
+    data["restart_check"] = value
+    (tmp_path / "state.json").write_text(json.dumps(data))
+    assert store.load(BOOT_A, now_mono=200.0, max_wait_s=MAX_WAIT).discarded == "invalid"
+
+
+URL = "http://127.0.0.1:8080/data/stats.json"
+
+
+def test_armed_is_keyed_by_the_stats_url(tmp_path: Path) -> None:
+    arm = ArmStore(str(tmp_path / "lib"))
+    assert arm.load(URL).armed is False
+    assert arm.load(URL).discarded is None
+    arm.save(URL)  # creates the directory
+    assert arm.load(URL).armed is True
+    # A changed (possibly wrong) URL does not inherit the arming.
+    assert arm.load("http://127.0.0.1:8081/data/stats.json").armed is False
+    data = json.loads(arm.path.read_text())
+    assert set(data) == {"version", "stats_url", "armed_utc"}
+    assert data["armed_utc"].endswith("Z")
+
+
+@pytest.mark.parametrize(
+    "content", ["{not json", '{"version": 2, "stats_url": "x"}', "[]", '{"version": 1}']
+)
+def test_bad_armed_file_is_unarmed_and_reported(tmp_path: Path, content: str) -> None:
+    arm = ArmStore(str(tmp_path))
+    arm.path.write_text(content)
+    loaded = arm.load(URL)
+    assert (loaded.armed, loaded.discarded) == (False, "invalid")

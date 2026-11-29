@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import subprocess
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -230,28 +231,22 @@ class DockerUnreachableError(Exception):
     pass
 
 
-_MISSING_MARKERS = ("No such object", "No such container")
+# One line per container that exists: ``/<name> <State as JSON>``. Container names
+# are validated (no spaces), so the first space ends the name.
+INSPECT_FORMAT = "{{.Name}} {{json .State}}"
+# ``Error response from daemon: No such container: <name>`` (Docker 29; older
+# engines and untyped inspects say ``No such object``), one line per missing name.
+_MISSING_RE = re.compile(r"No such (?:container|object): (\S+)\s*$")
 
 
-def inspect_container(run: Runner, docker: str, name: str) -> ContainerState:
-    """Inspect one container; raise :class:`DockerUnreachableError` if Docker is not usable."""
-    # ``--type container``: a same-named image or volume reads as missing, not as an
-    # unusable Docker.
-    argv = [docker, "inspect", "--type", "container", "--format", "{{json .State}}", name]
+def _parse_state(text: str) -> ContainerState | None:
+    """One container's ``.State`` JSON, or None if it is not a usable document."""
     try:
-        result = run(argv, INSPECT_TIMEOUT_S)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise DockerUnreachableError(type(exc).__name__) from exc
-    if result.returncode != 0:
-        if any(marker in result.stderr for marker in _MISSING_MARKERS):
-            return ContainerState(exists=False)
-        raise DockerUnreachableError(f"rc={result.returncode}")
-    try:
-        state = json.loads(result.stdout)
-    except ValueError as exc:
-        raise DockerUnreachableError("malformed inspect output") from exc
+        state = json.loads(text)
+    except ValueError:
+        return None
     if not isinstance(state, dict) or not isinstance(state.get("Running"), bool):
-        raise DockerUnreachableError("malformed inspect output")
+        return None
     started = state.get("StartedAt")
     health_obj = state.get("Health")
     health = health_obj.get("Status") if isinstance(health_obj, dict) else None
@@ -267,6 +262,46 @@ def inspect_container(run: Runner, docker: str, name: str) -> ContainerState:
     )
 
 
+def inspect_containers(
+    run: Runner, docker: str, names: tuple[str, ...]
+) -> dict[str, ContainerState | None]:
+    """Inspect every name with **one** ``docker inspect`` process (issue #295).
+
+    ``docker inspect`` prints the containers it found and exits 1 if any name is
+    missing, naming each missing one on stderr, so the output is read per name:
+    a ``ContainerState`` for a found container, ``ContainerState(exists=False)`` for
+    a name stderr reports missing, ``None`` for a name it says nothing usable about
+    (unparsable line, an unreachable daemon). Raises :class:`DockerUnreachableError`
+    only when the command itself could not run (no binary, timeout).
+    """
+    # ``--type container``: a same-named image or volume reads as missing, not as an
+    # unusable Docker.
+    argv = [docker, "inspect", "--type", "container", "--format", INSPECT_FORMAT, *names]
+    try:
+        result = run(argv, INSPECT_TIMEOUT_S)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise DockerUnreachableError(type(exc).__name__) from exc
+    found: dict[str, ContainerState | None] = {}
+    for line in result.stdout.splitlines():
+        name, sep, rest = line.strip().partition(" ")
+        if sep and name.startswith("/"):
+            found[name[1:]] = _parse_state(rest)
+    missing = set()
+    for line in result.stderr.splitlines():
+        match = _MISSING_RE.search(line)
+        if match:
+            missing.add(match.group(1))
+    out: dict[str, ContainerState | None] = {}
+    for name in names:
+        if name in found:
+            out[name] = found[name]
+        elif name in missing:
+            out[name] = ContainerState(exists=False)
+        else:
+            out[name] = None
+    return out
+
+
 @dataclass(frozen=True)
 class DockerObs:
     reachable: bool
@@ -276,21 +311,21 @@ class DockerObs:
 
 
 def observe_docker(run: Runner, cfg: Config) -> DockerObs:
-    """Inspect the decoder first; only a decoder failure makes Docker unreachable.
+    """One inspect for the decoder and every feeder; only the decoder decides reachability.
 
-    A feeder that cannot be inspected is recorded as ``None`` (unknown) and does not
-    stop decoder action: feeders are observed only (design §3).
+    A decoder Docker says nothing usable about makes Docker unreachable (no action
+    this tick). A feeder that cannot be read is recorded as ``None`` (unknown) and
+    does not stop decoder action: feeders are observed only (design §3).
     """
+    names = tuple(dict.fromkeys((cfg.decoder_container, *cfg.feeder_containers)))
     try:
-        decoder = inspect_container(run, cfg.docker, cfg.decoder_container)
+        states = inspect_containers(run, cfg.docker, names)
     except DockerUnreachableError:
         return DockerObs(reachable=False)
-    feeders: dict[str, ContainerState | None] = {}
-    for name in cfg.feeder_containers:
-        try:
-            feeders[name] = inspect_container(run, cfg.docker, name)
-        except DockerUnreachableError:
-            feeders[name] = None
+    decoder = states[cfg.decoder_container]
+    if decoder is None:
+        return DockerObs(reachable=False)
+    feeders = {name: states[name] for name in cfg.feeder_containers}
     return DockerObs(reachable=True, decoder=decoder, feeders=feeders)
 
 

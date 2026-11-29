@@ -28,6 +28,7 @@ def test_defaults_match_the_design_table() -> None:
         "SDRWD_RESTART_ON_REAPPEARANCE": "1",
         "SDRWD_DRY_RUN": "0",
         "SDRWD_STATE_DIR": "/run/flightsite-sdr-watchdog",
+        "SDRWD_DATA_DIR": "/var/lib/flightsite-sdr-watchdog",
         "SDRWD_SYSFS_ROOT": "/sys",
         "SDRWD_DOCKER": "/usr/bin/docker",
         "SDRWD_HTTP_TIMEOUT_S": "3",
