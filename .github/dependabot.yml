@@ -121,8 +121,9 @@ updates:
         versions: [">=3.13"]
       # Only even-numbered Node majors get long-term support; the builder
       # image moves between LTS lines deliberately (slice 079 moved it to 24).
-      # Explicit ranges: the "25.x" wildcard form did not match suffixed tags
-      # such as 25.9.0-trixie-slim (Dependabot opened #195 despite it).
+      # Explicit ranges: "N.x" is not a range in the docker ecosystem (it is
+      # handed to Ruby's Gem::Requirement as a literal), so the old "25.x" rule
+      # never matched and Dependabot kept rebasing #195 after the rule landed.
       - dependency-name: "node"
         versions: [">=23.0.0, <24.0.0", ">=25.0.0, <26.0.0", ">=27.0.0, <28.0.0", ">=29.0.0, <30.0.0"]
     groups:
