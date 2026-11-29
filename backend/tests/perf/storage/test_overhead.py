@@ -21,6 +21,7 @@ from __future__ import annotations
 import time
 from typing import Any
 
+import pytest
 from sqlalchemy import text
 from sqlalchemy.dialects import sqlite
 
@@ -111,6 +112,7 @@ async def test_the_candidate_reads_are_index_driven_without_statistics(
     await _plans_hold(database)
 
 
+@pytest.mark.perf
 async def test_a_ten_minute_window_answers_inside_the_budget(database: Database) -> None:
     """Through the repository the endpoint calls, on a moment with traffic."""
     at_ms = await _busiest_moment(database)
