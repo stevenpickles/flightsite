@@ -14,6 +14,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
 import type { Classification } from "@/lib/api/live";
 
 /** §3.5's documented sort keys. */
@@ -121,7 +122,7 @@ export class ApiV1Error extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

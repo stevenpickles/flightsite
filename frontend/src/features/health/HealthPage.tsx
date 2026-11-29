@@ -14,6 +14,7 @@ import { RecentErrorsSection } from "@/features/health/components/RecentErrorsSe
 import { SdrWatchdogHealthCard } from "@/features/health/components/SdrWatchdogHealthCard";
 import { SelfAlertsHealthCard } from "@/features/health/components/SelfAlertsHealthCard";
 import { StatusPill } from "@/features/health/components/StatusPill";
+import { WebhookHealthCard } from "@/features/health/components/WebhookHealthCard";
 import {
   formatAgeAgo,
   formatBytes,
@@ -581,6 +582,11 @@ export function HealthPage() {
             watchdog={data.sdr_watchdog}
             timezone={timezone}
           />
+        )}
+
+        {/* Roadmap slice 117: the optional alert webhook. */}
+        {data.webhook != null && (
+          <WebhookHealthCard webhook={data.webhook} timezone={timezone} />
         )}
       </div>
 

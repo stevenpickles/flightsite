@@ -19,7 +19,7 @@ describe("getAirports", () => {
 
     await getAirports({});
 
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/airports");
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/airports", undefined);
   });
 
   it("encodes bbox and min_size as query params", async () => {
@@ -74,7 +74,7 @@ describe("getAirspace", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     await expect(getAirspace()).resolves.toEqual(FEATURE_COLLECTION);
-    expect(fetchMock).toHaveBeenCalledWith("/api/v1/airspace");
+    expect(fetchMock).toHaveBeenCalledWith("/api/v1/airspace", undefined);
   });
 
   it("rejects with a readable error on a non-2xx response", async () => {

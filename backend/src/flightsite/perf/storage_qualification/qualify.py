@@ -209,6 +209,17 @@ async def measure_queries(
             # that walked the whole table before rev 0018's callsign index.
             ("aircraft search, callsign prefix", "/api/v1/aircraft?limit=50&q=dal"),
             ("aircraft search, one letter", "/api/v1/aircraft?limit=50&q=a"),
+            # `q` with a second filter on a joined table (slice 116, #323):
+            # without `sqlite_stat1` this once walked the whole candidate list
+            # per row and did not finish at three years.
+            (
+                "aircraft search, callsign prefix and type",
+                "/api/v1/aircraft?limit=50&q=dal&type=b738",
+            ),
+            (
+                "aircraft search, callsign prefix and classification",
+                "/api/v1/aircraft?limit=50&q=dal&classification=commercial_passenger",
+            ),
             ("sightings search, callsign prefix", "/api/v1/sightings?limit=50&q=ual"),
             ("sightings search, no match", "/api/v1/sightings?limit=50&q=zz9"),
         ]

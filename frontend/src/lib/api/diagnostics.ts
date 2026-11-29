@@ -321,6 +321,28 @@ export interface DiagnosticsSdrWatchdog {
   last_action: DiagnosticsSdrWatchdogAction | null;
 }
 
+/** Roadmap slice 111's diagnostics block (`docs/API.md` §3.11). Never the URL
+ * or a header value: `last_error` is FlightSite's own short wording
+ * (`timeout`, `HTTP 503`). Counters are cumulative for the process. */
+export interface DiagnosticsWebhook {
+  enabled: boolean;
+  configured: boolean;
+  scope?: "self_alerts" | "all" | null;
+  running?: boolean;
+  queued?: number;
+  deferred?: number;
+  sent: number;
+  failed: number;
+  retries?: number;
+  dropped: number;
+  rate_limited: number;
+  coalesced: number;
+  last_success_at?: string | null;
+  last_failure_at?: string | null;
+  last_status?: number | null;
+  last_error?: string | null;
+}
+
 /** A receiver self-alert condition (roadmap slice 088). */
 export type SelfAlertCondition =
   "decoder_down" | "message_rate" | "feeder_offline";
@@ -385,6 +407,9 @@ export interface Diagnostics {
   feeders?: DiagnosticsFeeders;
   /** Absent from a backend older than roadmap slice 107. */
   sdr_watchdog?: DiagnosticsSdrWatchdog;
+  /** Absent from a backend older than roadmap slice 111; `null` only from a
+   * test harness app built without the webhook service. */
+  webhook?: DiagnosticsWebhook | null;
   /** Absent from a backend older than roadmap slice 088; `null` only from a
    * test harness app built without the monitor. */
   self_alerts?: DiagnosticsSelfAlerts | null;

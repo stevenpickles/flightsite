@@ -155,6 +155,26 @@ async function stubFeedersNotSending(page: Page): Promise<void> {
       unknown: 0,
       not_sending: 1,
     };
+    // Slice 117: a failing webhook, so the Health page's warn-tone webhook
+    // card is covered by the same contrast scan.
+    body.webhook = {
+      enabled: true,
+      configured: true,
+      scope: "self_alerts",
+      running: true,
+      queued: 0,
+      deferred: 0,
+      sent: 3,
+      failed: 2,
+      retries: 4,
+      dropped: 0,
+      rate_limited: 0,
+      coalesced: 0,
+      last_success_at: "2025-12-31T23:00:00Z",
+      last_failure_at: "2025-12-31T23:50:00Z",
+      last_status: 503,
+      last_error: "HTTP 503",
+    };
     await route.fulfill({ json: body });
   });
 }
@@ -183,6 +203,14 @@ for (const theme of THEMES) {
             .filter({ hasText: "Not sending" })
             .first(),
         ).toBeVisible();
+        if (flow.name === "Health") {
+          await expect(
+            page
+              .locator('[data-tone="warn"]')
+              .filter({ hasText: "Last delivery failed" })
+              .first(),
+          ).toBeVisible();
+        }
         if (flow.name === "Feeders") {
           await expect(
             page

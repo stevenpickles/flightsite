@@ -3448,6 +3448,77 @@ slices:
     risk_level: low
     notes: "Lands PRs #336, #333, #332, #330 and #327. Closes #314 #315. #329 and #331 (React 19) are not landed here; the React 19 upgrade is slice 115 (#337). The react group only makes Dependabot propose the four packages together. Until 115 merges, the next Dependabot run may open a grouped React 19 PR that stays red."
 
+  - id: "116"
+    title: "Aircraft search with a second filter: keep the candidate list driving without sqlite_stat1"
+    phase: 9
+    branch: "116-aircraft-search-second-filter"
+    status: merged
+    depends_on: ["083", "112"]
+    objective: "Make GET /api/v1/aircraft with q plus type, classification or operator_group cost what q alone costs, with and without ANALYZE statistics (issue #323)."
+    scope:
+      - "history.py: q joins the list through its own aircraft alias (search_hit), CROSS JOINed ahead of the outer aircraft on id; the slice-112 UNION ALL candidate list applies to that alias. The page and the count share the statement (_filtered_query)"
+      - "tests/perf/storage/test_list_search.py: plan assertions for q with each second filter, cold and after ANALYZE; a CROSS JOIN shape check; a cold timing check; a rows-and-total comparison against the slice-112 shape over q, filter, sort, order and page"
+      - "storage qualification: probes for q=dal&type=b738 and q=dal&classification=commercial_passenger"
+    out_of_scope:
+      - "any index or migration"
+      - "the sightings q search (its own shapes, slices 110/112)"
+    acceptance_criteria:
+      - "every q plan is entered through search_hit's candidate list, never through ix_amr_type / ix_class_mission, and never probes (icao24=? AND rowid=?), with and without sqlite_stat1"
+      - "rows and total are identical to the slice-112 shape"
+    required_tests: [plan assertions cold and after ANALYZE, cold timing check, old-shape comparison]
+    expected_artifacts:
+      - backend/src/flightsite/api/history.py
+      - backend/tests/perf/storage/test_list_search.py
+      - backend/src/flightsite/perf/storage_qualification/qualify.py
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #323. Cause: a filter on a LEFT JOINed table lets SQLite simplify that join to an inner one and drive from its index; with no statistics it then looked each airframe up as (icao24=? AND rowid=?), walking the IN list once per row. Shape chosen: FROM aircraft AS search_hit CROSS JOIN aircraft ON search_hit.id = aircraft.id, with search_hit.id IN (<UNION ALL branches>). SQLite keeps a CROSS JOIN's left table outside its right table, and search_hit joins nothing else, so the candidate list is read once and the other filters are checked on primary-key lookups. The documented rule only pins search_hit ahead of the outer aircraft. A filtered LEFT JOIN made inner could legally be planned ahead of search_hit; cost is what stops it, not the rule. The guard is the plan assertion _assert_search_drives_the_filtered_list. It requires search_hit before every aircraft, aircraft_metadata_resolved and aircraft_classification lookup, with operator_groups by unique slug, immediately followed by search_hit, as the only allowed first step. Rejected: a unary plus on aircraft.id (the operator_group plan fell to SCAN aircraft USING INDEX ix_aircraft_last_seen), and a UNION or DISTINCT derived table (DISTINCT made q alone three to five times slower). Slice 050 three-year dataset (120,640 airframes, 1.64M sightings), cold: q=dal&type=b738 went from more than 15 s (aborted) to about 41 ms page and 41 ms count; q=dal&classification from more than 15 s to about 49 ms; q=a&type=b738 about 230-250 ms, at or below q=a alone (about 250-270 ms); q alone unchanged. Big-dataset plans and timings checked on SQLite 3.49.1, 3.50.4, 3.53.4 and 3.54.1, cold and after ANALYZE. The targeted tests passed on 3.49.1 and 3.54.1. 3.40.1 (production Debian) verified in a bookworm container (python:3.12-slim-bookworm, Python 3.12.16, SQLite 3.40.1): tests/perf/storage/test_list_search.py and tests/api/test_aircraft_search_api.py, 49 passed"
+
+  - id: "117"
+    title: "Health webhook card and raw-fetch error routing"
+    phase: 9
+    branch: "117-health-webhook-card-and-fetch-errors"
+    status: merged
+    depends_on: ["108", "111"]
+    objective: "Show the slice 111 alert webhook's delivery state on the Health page, and route the remaining raw-fetch API clients through fetchOrNetworkError so a transport failure never surfaces as a raw browser exception."
+    scope:
+      - "frontend: DiagnosticsWebhook type; Alert webhook Health card with disabled, not configured, delivering and failing states (word and icon, warn tone on --warning), tolerant of an absent block; last_error shown exactly as the backend sends it"
+      - "frontend: apiV1Fetch in activity, aircraft, analytics, receiverStats and sightings, plus overhead, overlays, live, receiver and feeders, use fetchOrNetworkError; each keeps its own error envelope parsing and error classes"
+      - "tests: diagnostics mock and e2e accessibility fixture carry a webhook block; a transport-failure test per client"
+    out_of_scope:
+      - "any backend change"
+      - "changing live.ts polling or retry behaviour"
+    acceptance_criteria:
+      - "the Health page renders the webhook card in each of its four states and omits it when the block is absent"
+      - "every listed client rejects with NetworkError when fetch rejects"
+    required_tests: [WebhookHealthCard states, Health page absent block, v1Transport per-client NetworkError]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #316 #318. Analytics cards keep their per-card fallback text; the hover detail for a transport failure is now NetworkError's fixed message instead of the browser's 'Failed to fetch'."
+
+  - id: "118"
+    title: "Per-feeder uses_local_decoder override"
+    phase: 9
+    branch: "118-feeders-uses-local-decoder"
+    status: merged
+    depends_on: ["107"]
+    objective: "Let a feeder entry say whether it depends on the local decoder, so the Feeders page's not-sending overlay is not wrong for a feeder with its own input (a piaware on a second dongle)."
+    scope:
+      - "backend: optional FeederEntry.uses_local_decoder (null/absent keeps the by-kind default); true rejected for readsb and link_only; one helper replaces direct DECODER_FED_KINDS use in the overlay; hot-applies with the entry"
+      - "frontend: Settings -> Feeders tri-state control (Default by kind / Yes / No) that never writes an explicit null"
+      - "docs: CONFIGURATION.md key, ADR-0017 amendment of 2026-11-29 replacing the fixed-dependency-list known limit"
+    out_of_scope:
+      - "any change to how not-sending is displayed or to feeder history"
+    acceptance_criteria:
+      - "uses_local_decoder true/false/null behaves as specified for a decoder-fed kind and a non-fed kind; a config without the key behaves identically"
+      - "the Settings request never sends an explicit null for uses_local_decoder (config.yaml writes null for unset fields like every other optional field)"
+    required_tests: [overlay override matrix and hot-apply, config validation, Settings control render and round-trip]
+    expected_artifacts: []
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #320."
+
   - id: "119"
     title: "Dependency wave 2: Playwright 1.65, httpx 0.29, e2e typecheck in CI and ignore rules"
     phase: 9
@@ -3477,6 +3548,7 @@ slices:
     preferred_agent: sonnet
     risk_level: medium
     notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

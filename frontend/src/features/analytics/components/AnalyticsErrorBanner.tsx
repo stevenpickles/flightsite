@@ -2,7 +2,7 @@
  * A single page-level failure notice for the Analytics page (R3-08): before
  * this, a shared query backing several cards (`/analytics/daily` backs
  * four) printed the identical error string once per card, and a total
- * outage printed "Failed to fetch" nine times with no statement that the
+ * outage printed the same transport error nine times with no statement that the
  * whole page — not nine unrelated things — was the problem. One of these
  * replaces all of that with one message and one Retry.
  */
