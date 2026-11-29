@@ -43,7 +43,8 @@ Install or upgrade the FlightSite SDR watchdog:
 then validate the configuration (--check-config), probe the decoder's stats
 URL once (--once), enable the service and (re)start it, so an upgrade takes
 effect. If the probe cannot read stats.json, the installer stops: the watchdog
-would treat the decoder as dead and keep restarting it.
+would never arm (it restarts nothing until it has seen stats.json advance
+at SDRWD_STATS_URL), so it would protect nothing.
 
 Options:
   --dry-run   print every action and change nothing (does not need root)
@@ -235,7 +236,7 @@ print("" if error is None else error)
 ' >&2
     printf 'install.sh: WARNING: cannot read the decoder stats at %s (%s).
 ' "${url}" "${error}" >&2
-    printf '  The watchdog would treat the decoder as dead and restart it every few minutes.
+    printf '  The watchdog would stay unarmed: it restarts nothing until it sees stats.json advance there.
 ' >&2
     printf '  If the decoder UI is not on host port 8080, set SDRWD_STATS_URL in %s.
 ' "${ENV_FILE}" >&2
@@ -306,7 +307,7 @@ main() {
 FlightSite SDR watchdog ${done_msg}.
   Status:   systemctl status ${UNIT_NAME}
   Journal:  journalctl -u ${UNIT_NAME} -f
-  State:    cat /run/flightsite-sdr-watchdog/status.json
+  State:    cat /run/flightsite-sdr-watchdog/status.json  (armed: /var/lib/flightsite-sdr-watchdog/armed.json)
   Config:   ${ENV_FILE}  (then: systemctl restart ${UNIT_NAME})
   Pause:    systemctl stop ${UNIT_NAME}
 EOF
