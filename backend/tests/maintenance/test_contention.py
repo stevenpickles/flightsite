@@ -62,11 +62,16 @@ MINIMUM_ALLOWANCE_S = 0.005
 APPLY_GAP_S = 0.002
 
 #: Fewest timed applies that must land while the cycle is running for its
-#: median to mean anything. Locally the cycle fits well over a hundred.
-MIN_DURING_SAMPLES = 20
+#: median to mean anything. Each sample costs an apply plus the gap, about
+#: 4.5 ms on a shared runner under coverage; with 4,000 filler rows the cycle
+#: there fitted only three, hence the larger seed below.
+MIN_DURING_SAMPLES = 10
 
-#: Filler rows written and then deleted, to give ``VACUUM`` real work to do.
-FILLER_ROWS = 4_000
+#: Filler rows that survive the seeding delete (as many again are deleted), so
+#: the cycle's ``VACUUM`` has live pages to rewrite as well as space to
+#: reclaim. That rewrite is what stretches the cycle long enough for
+#: :data:`MIN_DURING_SAMPLES` applies to land inside it on a fast runner.
+FILLER_ROWS = 40_000
 
 VACUUM_READY = make_stats(
     db_bytes=4 * VACUUM_MIN_DB_BYTES, reclaimable_ratio=VACUUM_MIN_RECLAIMABLE_RATIO + 0.1
@@ -105,18 +110,23 @@ async def _median_apply_time(live: LiveStore, *, samples: int = SAMPLES) -> floa
 
 
 async def _seed_reclaimable_space(database: Database) -> None:
-    """Write and then delete enough rows that a ``VACUUM`` has work to do."""
+    """Leave ``VACUUM`` both space to reclaim and live pages to rewrite.
+
+    ``VACUUM`` copies the live content into a fresh file, so its cost is set
+    by what *survives* the delete rather than by what was deleted: half the
+    rows stay, which is what makes the cycle long enough for
+    :data:`MIN_DURING_SAMPLES` applies to land inside it.
+    """
     async with database.writer_session() as session:
         await session.execute(
-            insert(Meta).values(
-                [
-                    {"key": f"filler-{index:05d}", "value": "x" * 400, "updated_ms": 1}
-                    for index in range(FILLER_ROWS)
-                ]
-            )
+            insert(Meta),
+            [
+                {"key": f"filler-{index:06d}", "value": "x" * 400, "updated_ms": 1}
+                for index in range(2 * FILLER_ROWS)
+            ],
         )
     async with database.writer_session() as session:
-        await session.execute(delete(Meta).where(Meta.key.like("filler-%")))
+        await session.execute(delete(Meta).where(Meta.key < f"filler-{FILLER_ROWS:06d}"))
 
 
 @pytest.mark.perf
