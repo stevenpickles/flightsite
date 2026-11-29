@@ -11,7 +11,7 @@
 # ---------------------------------------------------------------------------
 # Build stage: produce the static production build (frontend/dist).
 # ---------------------------------------------------------------------------
-FROM node:24.21.0-trixie-slim AS build
+FROM node:24.22.3-trixie-slim AS build
 
 WORKDIR /build
 
