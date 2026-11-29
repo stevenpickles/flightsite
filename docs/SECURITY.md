@@ -42,8 +42,19 @@ Canonical layout (SPEC §29):
 
 - Non-secret configuration: `/opt/flightsite/data/config.yaml`
 - Secrets: `/opt/flightsite/data/secrets.yaml` and/or `FLIGHTSITE_*` environment
-  variable overrides. Two kinds of secret exist: the optional AeroDataBox API key, and
-  the optional per-feeder **stats URLs** (`feeders.stats_urls.<name>`, slice 077).
+  variable overrides. Three kinds of secret exist: the optional AeroDataBox API key,
+  the optional per-feeder **stats URLs** (`feeders.stats_urls.<name>`, slice 077), and
+  the optional **alert webhook** URL and header value (`webhook.url`,
+  `webhook.header_value`, slice 111).
+
+The webhook URL is a secret because it usually carries the receiver's credential (an
+ntfy topic name, a Gotify `?token=`, a Discord or Home Assistant webhook id), and the
+header value exists to carry an `Authorization`. Both are `SecretStr`, so the rules below
+apply by construction. Beyond them, the delivery code never puts an exception's text in
+a log line, a diagnostics field or a **Send test** answer — `httpx` errors often embed
+the request URL — and describes failures only in FlightSite's own words (`timeout`,
+`connection failed`, `HTTP 503`); sentinel tests cover the snapshot, the logs, the
+config API and `/api/v1/diagnostics`.
 
 A stats URL is a secret because it usually embeds a feeder identity — a FlightAware
 user and site id, an FR24 sharing key, a UUID. FlightSite never builds one from an
@@ -87,7 +98,10 @@ leaves the previous dataset intact.
 
 ## 5. Browser Notifications
 
-Notifications use the browser Notification API only (SPEC §48). Permission is
+Notifications use the browser Notification API (SPEC §48); since the owner amendment of
+2026-11-28 the one other channel is the optional, default-off alert webhook (§10,
+[ADR-0019](adr/0019-alert-webhook.md)), whose messages follow the same content rule
+below. Permission is
 requested only after the user opts in (setup wizard or settings), never unprompted.
 Notification content includes aircraft data only — never secrets or configuration.
 Denied/blocked permission degrades cleanly and is surfaced in diagnostics.
@@ -163,6 +177,7 @@ FlightSite is local-first. The complete list of optional outbound traffic:
 | Metadata updates | Only on the manual "Update Aircraft Metadata" action | Plain HTTP(S) downloads from Mictronics/tar1090, FAA, airport-data and route-directory sources; nothing about your receiver is uploaded |
 | Feeder status polls | Only while `feeders.entries` is non-empty; one poll per entry per `feeders.poll_interval_s` | **Nothing leaves your network.** Every poll is a plain HTTP `GET` to a LAN address you configured (your own piaware, fr24feed and ultrafeeder status pages), and the optional Docker socket is local to the host. The per-network stats pages are opened by your browser when you click a link, never fetched by FlightSite. |
 | Route directory download | Only on the manual "Update Aircraft Metadata" action | One `GET https://github.com/vradarserver/standing-data/archive/refs/heads/main.zip` — a ~7 MB public archive of Virtual Radar Server standing data (CC0). No headers of yours, no key, no query string, no body: the request says nothing except which file is wanted. Nothing is uploaded, and the file is read into the local `route_directory` table and discarded ([ADR-0016](adr/0016-offline-route-directory.md)). |
+| Alert webhook | Only when `webhook.enabled` is on **and** a `webhook.url` is set; one `POST` per alert (self-alerts by default, aircraft alerts too under `scope: all`), at most one per condition per 5 min and 30 aircraft alerts per hour; plus one per **Send test** click | A small JSON document to the URL you configured ([API.md §7](API.md#7-alert-webhook-payload--slice-111)): alert type, severity, FlightSite's title/message, timestamps, the activity event id, the aircraft's ICAO address and identity fields for aircraft alerts, and a link built from `webhook.link_base_url` if you set one. Never configuration, keys or other URLs. The URL may be on your LAN or the internet — your choice; `http`/`https` only, no redirects followed, the response body never read, proxy environment variables ignored |
 | SDR watchdog stats poll (optional host service, not FlightSite) | Only if you install `flightsite-sdr-watchdog`; once per tick (default 5 s) | **Nothing leaves your network.** One HTTP `GET` to the readsb `stats.json` URL you configured (default `127.0.0.1:8080`, on the host itself); see §11. |
 
 ### The Docker socket (feeder monitoring, opt-in)

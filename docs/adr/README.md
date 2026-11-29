@@ -36,3 +36,4 @@ Trivial implementation details do not get ADRs.
 | [0016](0016-offline-route-directory.md) | An offline route directory as the primary origin/destination source | Accepted |
 | [0017](0017-feeder-status-sources.md) | Feeder status sources and the opt-in Docker socket | Accepted |
 | [0018](0018-host-sdr-watchdog.md) | Ultrafeeder hot-plug and an optional host-side SDR watchdog | Accepted |
+| [0019](0019-alert-webhook.md) | One optional out-of-browser channel — a generic alert webhook | Accepted |

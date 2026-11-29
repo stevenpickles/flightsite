@@ -110,6 +110,9 @@ So does `self_alerts.*` (slice 088). The self-alert monitor reads the section on
 receiver-metrics sample, so a new toggle or threshold applies within fifteen seconds of
 saving, with nothing to restart.
 
+So does `webhook.*` (slice 111). The delivery service reads the section on every
+message, so a new URL, scope or header is used by the next alert after you save.
+
 ### Needs a restart
 
 | Setting | Why |
@@ -493,10 +496,11 @@ appears. Edited under **Settings → Receiver self-alerts**; listed on the Healt
 | `feeder_offline_enabled` | bool | `true` | Notify when a monitored feeder (see `feeders`) goes down |
 
 Each condition raises **one** activity event and **one** browser notification per
-episode, and one "restored" pair when it ends. Notifications are browser-only (SPEC
-§48) and go through the `notifications` switches like an alert match: every self-alert
-is `high` severity (its restore is gated at `high` too, so the default `info: false`
-does not swallow it).
+episode, and one "restored" pair when it ends. Browser notifications go through the
+`notifications` switches like an alert match: every self-alert is `high` severity (its
+restore is gated at `high` too, so the default `info: false` does not swallow it). To
+hear about them with no FlightSite tab open, configure the optional
+[`webhook`](#webhook--optional-alert-webhook).
 
 - **Message rate.** The baseline is the **median** messages/second of the same local
   weekday and hour over the last eight weeks of hourly receiver metrics. Until at least
@@ -525,13 +529,58 @@ self_alerts:
   feeder_offline_enabled: false
 ```
 
+### `webhook` — optional alert webhook
+
+Slice 111 ([issue #293](https://github.com/stevenpickles/flightsite/issues/293),
+[ADR-0019](adr/0019-alert-webhook.md)). **Off by default.** Sends one HTTP `POST` of a
+small JSON document per alert to a URL you choose — an ntfy topic, a Gotify
+`/message?token=…` endpoint, a Home Assistant webhook trigger, a Discord channel
+webhook — so a decoder outage reaches your phone with no FlightSite tab open. Edited
+under **Settings → Webhook**, which also has a **Send test** button. The document is
+specified in [API.md §7](API.md#7-alert-webhook-payload--slice-111).
+[Applies immediately](#applies-immediately).
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `enabled` | bool | `false` | Requires `url` |
+| `url` | **secret** URL | unset | `http://` or `https://` only; local network addresses are fine. Lives in `secrets.yaml` (see [Secrets](#secrets)) |
+| `scope` | `self_alerts` \| `all` | `self_alerts` | `self_alerts`: decoder down, message-rate collapse, feeder offline, and a message when each clears. `all`: those plus aircraft alert matches and emergencies |
+| `min_severity` | `info` \| `interesting` \| `high` \| `critical` | `interesting` | Lowest aircraft-alert severity sent under `scope: all`. Self-alerts are always sent |
+| `header_name` | string | unset | An extra request header, e.g. `Authorization`. Not `Host`, `Content-Type`, `Content-Length`, `Transfer-Encoding`, `Connection`, `TE` or `Upgrade` |
+| `header_value` | **secret** string | unset | That header's value. Sent only when `header_name` is set |
+| `link_base_url` | URL | unset | How you reach FlightSite (`http://fermi.local:8090`). When set, each message links to the Health page or the aircraft. FlightSite cannot work this out itself — it never sees the published port |
+
+What to expect:
+
+- **Resolutions are sent.** A `decoder_down` alert is followed by a "decoder back"
+  message (`"resolved": true`) when it clears.
+- **No spam from a flapping receiver.** At most one message per condition every five
+  minutes; a held message is replaced by a newer one and sent only if it changes what
+  you were last told, so the latest state always arrives. Aircraft alerts are capped at
+  30 an hour.
+- **Never blocks anything.** Delivery runs on its own task with a 64-message queue; a
+  slow or dead receiver costs only its own messages (5 s per attempt, three attempts, 2 s
+  and 10 s apart, for timeouts, connection failures, `429` and `5xx`). Redirects are not
+  followed. A message is never re-sent after a restart.
+- **Failures are visible** on the diagnostics `webhook` block (counts, last error,
+  never the URL).
+
+```yaml
+webhook:
+  enabled: true
+  scope: self_alerts
+  link_base_url: http://fermi.local:8090
+  header_name: Authorization      # optional; its value goes in secrets.yaml
+```
+
 ---
 
 ## Secrets
 
 Secrets live in `<data-dir>/secrets.yaml`, never in `config.yaml`. The file mirrors
-the configuration tree and holds only secret leaves. There are two kinds — the
-AeroDataBox key, and one stats URL per feeder (slice 077):
+the configuration tree and holds only secret leaves. There are three kinds — the
+AeroDataBox key, one stats URL per feeder (slice 077), and the alert webhook's URL and
+optional header value (slice 111):
 
 ```yaml
 enrichment:
@@ -540,7 +589,15 @@ feeders:
   stats_urls:
     flightaware: "https://flightaware.com/adsb/stats/user/…"
     fr24: "https://www.flightradar24.com/account/feed-stats/?id=…"
+webhook:
+  url: "https://gotify.example.lan/message?token=…"
+  header_value: "Bearer …"
 ```
+
+The webhook URL is a secret because it usually *is* the credential — a token in the
+path or query string. It is never shown back in Settings, never logged and never in
+`/api/v1` or diagnostics; failures are described in FlightSite's own words (`timeout`,
+`HTTP 503`), never with the URL.
 
 A stats URL is a secret because it usually embeds your feeder identity — a username, a
 site id, a UUID. Paste the full URL you use to reach your stats page; FlightSite never
@@ -579,6 +636,8 @@ FLIGHTSITE_LOG_LEVEL=DEBUG
 FLIGHTSITE_RECEIVER__HOST=192.168.1.50
 FLIGHTSITE_RECEIVER__PORT=8081
 FLIGHTSITE_ENRICHMENT__AERODATABOX_API_KEY=…
+FLIGHTSITE_WEBHOOK__ENABLED=true
+FLIGHTSITE_WEBHOOK__URL=https://ntfy.example.lan/…
 ```
 
 These outrank both configuration files. Note that `compose.yaml` forwards only

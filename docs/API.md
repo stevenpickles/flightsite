@@ -1102,7 +1102,8 @@ Top-level sections: `status` (`ok`/`degraded`/`down`, the roll-up the health ban
 renders), `ready` + `subsystems`, `versions`, `uptime`, `decoder`, `live`,
 `live_events` (slice 075), `database` (`quick_check`, `storage`, `row_counts`,
 `maintenance`, `recovery`), `metadata`, `notifications`, `enrichment`, `websocket`,
-`feeders` (slice 077), `self_alerts` (slice 088), `counters`, `recent_errors`.
+`feeders` (slice 077), `self_alerts` (slice 088), `webhook` (slice 111), `counters`,
+`recent_errors`.
 
 Read-only in the strong sense: no writer session, and no fresh `quick_check` — that
 pragma takes the writer lock, so the endpoint reports the result the maintenance
@@ -1152,6 +1153,29 @@ Two contract details worth knowing:
   `feeder_offline` and are `null` otherwise. The block does not move `status`: the
   decoder and feeder sections already do. `null` only from an app built without the
   monitor (a test harness).
+- `webhook` (slice 111) reports the optional alert webhook's delivery (§7) — counts and
+  FlightSite's own short error wording, **never the URL or the header value**, which are
+  secrets; `configured` says only whether a URL is stored:
+
+  ```json
+  "webhook": {
+    "enabled": true, "configured": true, "scope": "self_alerts", "running": true,
+    "queued": 0, "deferred": 0,
+    "sent": 4, "failed": 1, "retries": 2, "dropped": 0, "rate_limited": 0, "coalesced": 1,
+    "last_success_at": "2026-11-28T10:42:07.118Z",
+    "last_failure_at": "2026-11-28T09:15:40.002Z",
+    "last_status": 503, "last_error": "HTTP 503"
+  }
+  ```
+
+  Counters are cumulative for the process. `sent` and `failed` count messages after
+  retries; `retries` counts extra attempts; `dropped` messages shed because the delivery
+  queue was full; `rate_limited` aircraft alerts over the hourly cap; `coalesced`
+  self-alert messages a flapping condition made redundant; `deferred` messages waiting
+  out the per-condition interval. `last_error` is one of `timeout`, `connection failed`,
+  `transport error (…)`, `request failed (…)`, `HTTP <status>` or `HTTP <3xx> (redirects
+  are not followed)`. The block does not move `status`. **Send test** does not move the
+  counters. `null` only from an app built without the service (a test harness).
 - `notifications` carries only what the server can know — the configured severities —
   and `permission_known_by` is always `"client"`. Browser permission is unobservable
   from the backend, so the health page joins this with the frontend notification store
@@ -1489,6 +1513,7 @@ config/domain models the backend uses.
 | Alert matches | `POST /alerts/matches/{id}/notified` (records that a browser notification was actually shown for one match; empty body — the assertion *is* the request; `204` whether this call marked the row or found it already marked, `404` for an unknown id) | #104 |
 | Metadata update | `POST /metadata/update` (starts run), `GET /metadata/status` (per-source status, last success, versions) | 025 |
 | Reset | `POST /reset/data` (requires `confirm` token), `POST /reset/metadata-cache` | 045 |
+| Alert webhook | `POST /webhook/test` → posts the test document (§7, `type: "test"`) once to the **saved** `webhook` configuration, enabled or not, with no retries, and answers `200` with `{ok, status_code, error, elapsed_ms}` whatever the receiver said — `error` is FlightSite's own wording (`no webhook URL is configured`, `timeout`, `connection failed`, `HTTP 404`, …), never the URL. The URL and header value are configured through `PUT /config` like any other secret | 111 |
 | Feeder stats links | `GET /feeders/{name}/stats-link` → `302` to that feeder's per-network stats page (`feeders.stats_urls.<name>` in `secrets.yaml`; for a `piaware` feeder with none configured, the site page piaware itself reports). `404` when there is no link or no such feeder. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. The only place a stats URL ever leaves the backend, and only as the `Location` of this response — never in `/api/v1`, a log line or the rendered page; `/api/v1/feeders` carries just `stats_link: true\|false` | 077 |
 
 **Alert-rule conditions** (`conditions` in the `/alert-rules` bodies and payloads;
@@ -1572,6 +1597,82 @@ reads return masked placeholders; logs and diagnostics never include them.
   slice 057 in favour of `activity_batch` (§ 4.4); ignoring the unknown replacement
   is what makes an un-updated client degrade to its REST feed instead of breaking.
 - `/api/internal` carries no compatibility promise.
+- The webhook document (§7) follows the `/api/v1` rule: fields may be added and
+  receivers must ignore unknown ones; an incompatible change bumps `schema`.
+
+---
+
+## 7. Alert Webhook Payload — slice 111
+
+The optional, default-off alert webhook ([ADR-0019](adr/0019-alert-webhook.md),
+SPEC §48/§79 as amended 2026-11-28) sends one HTTP `POST` per alert to the URL configured
+in `webhook.url` ([CONFIGURATION.md](CONFIGURATION.md)), with `Content-Type:
+application/json`, `User-Agent: FlightSite/<version> (alert webhook)`, and the optional
+`webhook.header_name: webhook.header_value` header. Any `2xx` is success. A `3xx` is a
+failure (redirects are never followed); `429` and `5xx`, timeouts and connection
+failures are retried — three attempts in all, 2 s then 10 s apart, each attempt bounded
+at 5 s; any other `4xx` is not retried. The response body is never read.
+
+```json
+{
+  "source": "flightsite",
+  "schema": 1,
+  "type": "self_alert_raised",
+  "category": "self_alert",
+  "condition": "decoder_down",
+  "subject": null,
+  "resolved": false,
+  "severity": "high",
+  "priority": 8,
+  "title": "Self-alert: decoder down",
+  "message": "Disconnected for over 5 min · connection refused",
+  "content": "**Self-alert: decoder down**\nDisconnected for over 5 min · connection refused",
+  "timestamp": "2026-11-28T09:12:00.418Z",
+  "since": "2026-11-28T09:07:00.102Z",
+  "event_id": 18342,
+  "icao24": null,
+  "link": "http://fermi.local:8090/health"
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `source`, `schema` | Always `"flightsite"`; the document version, `1` |
+| `type` | The activity event type (§3.10) — `self_alert_raised`, `self_alert_restored`, `feeder_offline`, `feeder_restored`, `alert_triggered`, `emergency_squawk` — or `test` from **Send test** |
+| `category` | `self_alert` (the station), `aircraft_alert`, or `test` |
+| `condition`, `subject` | Self-alerts: `decoder_down`, `message_rate` or `feeder_offline`, and the feeder's entry name for the last; `null` otherwise |
+| `resolved` | `true` on the message that ends an episode (`self_alert_restored`, `feeder_restored`) |
+| `severity`, `priority` | §2.8 severity of the event (a restore is `info`); `priority` is the same on Gotify's 0–10 scale (info 2, interesting 5, high 8, critical 10) |
+| `title`, `message` | The activity feed's and the browser notification's own wording; `message` may be empty and spans lines for aircraft alerts. Capped at 200 / 1000 characters. Distances and altitudes in the text follow `units` |
+| `content` | `title` and `message` as one Markdown string — the field a Discord webhook requires |
+| `timestamp`, `since` | When the event happened, and when the episode began (self-alerts); §2.2 UTC |
+| `event_id`, `icao24` | The activity event id (`GET /api/v1/activity`), and the aircraft's ICAO address for aircraft alerts |
+| `link` | `webhook.link_base_url` + `/health` (self-alerts), `/aircraft/<icao24>` (aircraft alerts) or `/` (test); `null` when no base URL is configured |
+
+**What is sent.** `webhook.scope: self_alerts` (the default) sends the receiver
+self-alerts — `decoder_down` and `message_rate` raises and restores while their
+condition is switched on, `feeder_offline` / `feeder_restored` while
+`self_alerts.feeder_offline_enabled` is on. `scope: all` adds `alert_triggered` and
+`emergency_squawk` at or above `webhook.min_severity` (default `interesting`). Nothing
+else in the activity feed is ever sent. Each event is sent at most once: the webhook
+hangs off the same post-commit seam as the WebSocket `activity_batch` frame (§4.4), so a
+restart never resends.
+
+**Rate limits.** At most one message per self-alert condition (per feeder for
+`feeder_offline`) every 5 minutes: a message that arrives sooner is held, a later one
+for the same condition replaces it, and when the interval has passed it is sent only if
+it changes what the receiver was last told — so a flapping decoder costs one message
+per 5 minutes and the final state always arrives. Aircraft alerts are capped at 30 per
+rolling hour; the rest are dropped and counted (`diagnostics.webhook.rate_limited`).
+The queue holds 64 messages; a message arriving while it is full is dropped and counted
+(`dropped`).
+
+**Receivers.** Gotify reads `title`/`message`/`priority` as-is (`…/message?token=…`).
+Discord reads `content`. A Home Assistant webhook trigger receives the whole document as
+`trigger.json`. ntfy, given a plain topic URL, shows the raw JSON as the message text;
+its message templating (query parameters on the topic URL, e.g. a title template reading
+`{{.title}}` — see the ntfy documentation for your version) turns it into a formatted
+notification.
 
 ---
 
