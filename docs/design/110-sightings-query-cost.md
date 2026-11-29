@@ -146,9 +146,38 @@ CI's Python (uv's python-build-standalone 3.12.16, from slice 112) bundles SQLit
   - `tail` 5,158 / 4,895; `aircraft_type` 1,756 / 1,581; `operator` 2,350 / 1,778.
 - **Timings, thirty-day window:** numeric keys 9.9–19 ms; text keys 278–349 ms.
 
-`tests/perf/storage/test_sightings_plans.py` passes on both 3.49.1 and 3.54.1. The
-production image (`python:3.12.16-slim-bookworm`) uses Debian's system SQLite, a third
-version. The plan tests are the guard there, too.
+### SQLite 3.40.1 (production)
+
+The production image (`python:3.12.16-slim-bookworm`) uses Debian bookworm's system
+libsqlite3, 3.40.1. I regenerated the three-year dataset inside that image (one container,
+`--cpus 2`) and measured again. After `ANALYZE`:
+
+- **Dev's statement still flips.** The default page plans `SCAN aircraft` → `SEARCH sightings
+  USING INDEX ix_sightings_aircraft` → sort, and takes 1,148 ms against 0.2 ms ascending.
+- **Slice 110's plans are the same shapes.** 3.40 spells them differently:
+  `MATERIALIZE page` where 3.49+ says `CO-ROUTINE page`, and `TEMP B-TREE FOR RIGHT
+  PART OF ORDER BY` where 3.49+ says `LAST TERM`.
+- **Timings, Since T0** (desc / asc, ms):
+  - `started_at` 0.3 / 0.3; `max_range_nm` 0.5 / 0.4.
+  - Unindexed numeric keys 206–455.
+  - `tail` 1,752 / 1,750; `aircraft_type` 904 / 884; `operator` 866 / 856.
+- **Timings, thirty-day window:** numeric keys 4–16 ms; text keys 117–120 ms.
+- **`q` inside the thirty-day window** (dev's `OR` form of `q`, which #312 reworks): a
+  bounded `MULTI-INDEX OR` over `ix_sightings_aircraft (aircraft_id=? AND
+  started_ms>?)` and the two callsign indexes. `dal` takes 535 ms; `zz9` (no match) under
+  1 ms. The deferred join does not change how `q` is planned. `q` is a `sightings`
+  predicate, so it sits inside the page-choosing query unchanged in either form.
+
+One 3.40 difference shows up only at toy scale. After `ANALYZE` of the 560-row smoke
+dataset, 3.40 walks `ix_sightings_max_range` for an unindexed numeric sort rather than
+scanning the table. From fermi's size up (90 days, ~135k sightings, checked cold, after
+ANALYZE and under three-year statistics) and at three years, it scans the table, as 3.49
+and 3.54 do. The smoke-`ANALYZE` test therefore asserts only that `sightings` is read
+alone. The cold and three-year-statistics tests keep the exact table-scan plan.
+
+`tests/perf/storage/test_sightings_plans.py`, `test_list_search.py`, `test_indexes.py`
+and the sightings API tests pass on all three versions: 3.40.1 in the production image,
+3.49.1 locally, and 3.54.1 under uv's Python 3.12.16.
 
 ## 4. Tests
 
