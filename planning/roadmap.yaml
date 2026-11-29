@@ -3168,7 +3168,7 @@ slices:
     title: "SDR watchdog hardening: arming gate, incomplete restarts, budget reserve, stats cadence, inspect cost"
     phase: 9
     branch: "105-sdr-watchdog-hardening"
-    status: in_progress
+    status: merged
     depends_on: ["103"]
     objective: "Close the slice-103 adversarial-review follow-ups on the host SDR watchdog so a misconfiguration or an edge case cannot make it restart a healthy decoder, leave the decoder stopped, or starve a dead decoder of its restart budget."
     scope:
