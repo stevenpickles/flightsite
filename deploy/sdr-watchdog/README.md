@@ -114,7 +114,10 @@ port 8080, RTL2838 dongle, feeders `piaware`, `fr24`, `opensky`), so the file
 works unmodified.
 
 Recommended: set `SDRWD_USB_SERIAL` to your dongle's serial; without it, two
-matching dongles make the watchdog refuse to act. Unknown `SDRWD_*` names and
+matching dongles make the watchdog refuse to act. Name containers by their name
+(`docker ps`), not their id: an id (or id prefix) is matched too, but compose gives a
+recreated container a new one, after which the watchdog sees it as missing.
+`SDRWD_TICK_S` must be at most half of `SDRWD_LIVENESS_WINDOW_S`. Unknown `SDRWD_*` names and
 out-of-range values are rejected: the service exits with code 2 and the journal
 says why. A configuration error leaves the unit `failed` (it is not retried every
 10 s); fix the file and `sudo systemctl restart flightsite-sdr-watchdog`.
@@ -140,10 +143,10 @@ action:
 | `decoder_live`, `decoder_dead` | readsb `stats.json` advancing or not (`now` grew and `samples_processed` is non-zero and changed); `decoder_dead` has `since_s` and `stats_error` |
 | `decoder_restart` | the watchdog restarted the decoder: `reason=not_live` (it was dead) or `reason=reappeared` (after a dongle reappearance); also attempt, backoff, dry_run, stats_error |
 | `decoder_restart_skipped` | a restart is due but not now; `trigger=` the restart that was due (`not_live` or `reappeared`), `stats_error=` too; `reason=` one of `unarmed` (no advance ever seen at this stats URL), `stats_cadence` (stats.json slower than the liveness window), `not_running`, `paused`, `restarting`, `missing`, `startup_grace`, `settling`, `absent`, `ambiguous`, `backoff`, `budget`, `budget_reserve` (a reappearance may not take the slot reserved for a dead decoder), `verify_window`, `docker_unreachable`, `stopping` (a stop request arrived before the restart) |
-| `unarmed`, `armed` | at start: not armed for `stats_url=` (restarts nothing yet); the first stats.json advance arms it (written to `armed.json`; `armed_save_failed` if that write fails, armed in memory anyway) |
-| `stats_cadence` | the measured stats.json cadence changed status: `slow` (above half the liveness window: warning), `too_slow` (above it: dead-decoder restarts refused), `ok`; with `cadence_s` and `liveness_window_s` |
+| `unarmed`, `armed` | at start: not armed for `stats_url=` (restarts nothing yet); the first stats.json advance arms it (written to `armed.json`; `armed_save_failed` if that write fails: armed in memory anyway, retried every tick) |
+| `stats_cadence` | the measured stats.json cadence changed status: `slow` (above half the liveness window: warning), `too_slow` (above it: dead-decoder restarts refused), then `ok`, or `unknown` once no new document has arrived for a while (the verdict is forgotten); with `cadence_s` and `liveness_window_s` |
 | `restart_failed` | `docker restart` failed (exit code, stderr excerpt) |
-| `restart_incomplete`, `decoder_start` | 45 s after its own restart the decoder is still stopped with its old start time: the watchdog starts it **once** (`start_failed` if that fails; `decoder_start_skipped reason=stopping` if a stop request came first) |
+| `restart_incomplete`, `decoder_start` | its own restart left the decoder stopped with its old start time: the watchdog starts it **once** (`start_failed` if that fails; `decoder_start_skipped reason=stopping` if a stop request came first) |
 | `budget_exhausted` | hourly restart budget used up; observing only |
 | `docker_unreachable` | Docker did not answer for the decoder; no action this tick |
 | `feeder_health` | a feeder container's health changed (logged only; `unknown` if it could not be inspected) |
@@ -224,11 +227,14 @@ documents. Raise `SDRWD_LIVENESS_WINDOW_S` above the cadence.
 
 `docker restart` is a stop followed by a start inside the Docker daemon, and on
 Docker 29 the daemon completes both even if the client is killed (tested, design
-105 §2). If the decoder is still stopped 45 s after the watchdog's own restart,
-with the start time it had before that restart, the watchdog logs
-`event=restart_incomplete` and runs `docker start` on it **once**. Anything else that
-started or stopped the container after the restart (you, compose) changes or keeps
-a different start time, and the watchdog leaves it alone.
+105 §2). If the watchdog's own restart still left the decoder stopped, with the start
+time it had before that restart, the watchdog logs `event=restart_incomplete` and runs
+`docker start` on it **once**. It decides at the first look after `docker restart`
+answered; only if the command got no answer (it timed out) does it wait until 45 s
+after the restart, as the daemon may still be stopping it. A container that anyone
+started after the restart, or that was seen running after it, is left alone, so a
+`docker stop` of yours is undone only if it lands in that short window (design 105
+§2.2 states it exactly). Pause the watchdog (`systemctl stop`) before maintenance.
 
 ### After a reappearance
 

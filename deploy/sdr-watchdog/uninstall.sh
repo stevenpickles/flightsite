@@ -29,7 +29,8 @@ Stop and disable ${UNIT_NAME}, then remove:
   ${DROPIN_DIR}/  (local drop-in overrides, if any)
   ${INSTALL_ROOT}/
   ${STATE_DIR}/  (runtime state: restart budget, status.json)
-  ${DATA_DIR}/  (durable state: armed.json, the arming gate)
+  ${DATA_DIR}/  (durable state: armed.json, the arming gate; the unit's
+                StateDirectory=, so SDRWD_DATA_DIR overrides are not looked for)
 and run systemctl daemon-reload.
 
 Options:

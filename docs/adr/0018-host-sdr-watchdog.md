@@ -4,8 +4,8 @@
 the same date, implemented in slice 103, issue
 [#289](https://github.com/stevenpickles/flightsite/issues/289); amended the same day
 with the restart after a dongle reappearance, decision 5, after the bias-tee finding.
-Decision 8 — slice 105's hardening — is **Proposed** in that slice's PR and becomes
-Accepted when the owner merges it; until then decisions 1–7 stand unchanged.)
+Decision 8, slice 105's hardening, accepted 2026-11-29 (Fable decision on the review of
+PR #319).)
 
 ## Context
 
@@ -110,7 +110,7 @@ containers any power over the host. The full analysis, budgets and hardware test
 7. **FlightSite itself is unchanged.** No FlightSite container, API, database table or
    image changes; FlightSite does not read the watchdog's state (a Health card for it is
    issue [#291](https://github.com/stevenpickles/flightsite/issues/291)).
-8. **Hardening (slice 105, Proposed; design
+8. **Hardening (slice 105, accepted 2026-11-29, Fable decision; design
    [105-sdr-watchdog-hardening.md](../design/105-sdr-watchdog-hardening.md)).**
    (a) *Arming gate* (#294): no restart until a stats.json advance has been seen for
    the configured stats URL on this host, recorded durably in
@@ -119,15 +119,26 @@ containers any power over the host. The full analysis, budgets and hardware test
    acts. (b) *One guarded `docker start`* (#296), the only exception to decision 3's
    "never starts a stopped container": on Docker 29.9.3 the daemon completed every
    restart whose client was killed (7/7, CLI and Engine API), but Docker 24–28 was not
-   tested, so if 45 s after the watchdog's **own** restart the decoder exists, is not
-   running and still has the `StartedAt` it had before that restart, the watchdog runs
-   `docker start` on it once (persisted in `state.json`). A container that anything
-   started after the restart, or that is missing, is never started; so a container an
-   operator stopped stays stopped. (c) One slot of the hourly budget is reserved for a
+   tested. So when the watchdog's **own** restart leaves the decoder existing, not
+   running and with the `StartedAt` it had before that restart, the watchdog runs
+   `docker start` on it once. It decides on the first observation after
+   `docker restart` returned with the daemon's answer (any exit code); only when the
+   client got no answer (timeout, or the watchdog died during the call) does it wait
+   until 45 s after the restart was issued for the stop phase to end, kept in
+   `state.json` for at most 90 s across a watchdog restart. A decoder seen running
+   after the restart's answer, started by anything after it, or missing, is never
+   started. The remaining window in which an operator's `docker stop` could be undone
+   is therefore: between `docker restart` returning and the next observation (about
+   one tick), or, for an unanswered restart, during the call and up to 45 s (90 s
+   across a watchdog restart) after it was issued; both are logged
+   (`restart_incomplete`). (c) One slot of the hourly budget is reserved for a
    dead decoder (#298). (d) The measured stats.json cadence is warned about above half
    the liveness window and blocks dead-decoder restarts above the window (#297).
-   (e) ambiguous → single without an earlier unambiguous sighting is a first sighting
-   (#299). (f) One `docker inspect` per tick for all containers (#295).
+   Samples are cross-checked against the monotonic clock and age out when documents
+   stop, and `SDRWD_TICK_S` must be at most half the liveness window.
+   (e) ambiguous → single without an earlier unambiguous sighting (and without an
+   absence before it) is a first sighting (#299). (f) One `docker inspect` per tick
+   for all containers, matched by name or id prefix (#295).
 
 ## Consequences
 

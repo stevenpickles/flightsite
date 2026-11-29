@@ -1,6 +1,6 @@
 # Slice 105 — SDR watchdog hardening
 
-Status: **implemented design**, 2026-11-28. Follow-ups #294–#299 from the slice-103
+Status: **implemented design**, 2026-11-28; amended 2026-11-29 after Fable's review of PR #319. Follow-ups #294–#299 from the slice-103
 adversarial reviews of the host SDR watchdog (`deploy/sdr-watchdog/`). Rationale only,
 **not canonical**: scope and status live in `planning/roadmap.yaml`, the decision in
 ADR-0018 (amended by this slice, decision 8). The base design is
@@ -56,39 +56,57 @@ same major line. A follow-up start is still added, narrowly, because:
   through the API).
 - Other paths can still end in stop-without-start: the daemon failing the start phase
   (`docker restart` exits non-zero), or a daemon restart between the two phases.
-- The guard makes it impossible for this to undo an operator's stop (below), so the
-  ADR-0018 principle "never start a container someone stopped" still holds.
+- The guard confines it to a stop the watchdog's own restart can have caused; the
+  window in which an operator's stop could be mistaken for one is stated exactly below
+  ("Remaining window").
 
 Mechanism (`policy._fold_restart_check`):
 
 1. Every real restart (never in dry-run) records `restart_check = {mono, target,
-   started_at}` in `state.json`, **before** the `docker restart` runs. `started_at` is
-   the decoder's `State.StartedAt` observed in that tick. `state.json` survives a
-   watchdog restart within a boot, so a watchdog killed mid-restart (systemd's final
-   SIGKILL, a crash) resolves it in the next process.
-2. Each later tick resolves it:
-   - a **different StartedAt** (running or not): something started the decoder after the
-     restart was issued — the restart, an operator, compose. Resolved, **no start**. This
-     is what makes an operator `docker stop` after a completed restart untouchable.
-   - container **missing** (compose down): resolved, no start.
-   - Docker unreachable: kept (until the 600 s expiry).
-   - fewer than **45 s** since the restart was issued: wait (the stop phase takes ≤ ~20 s
-     plus the daemon's start; the evidence shows the start 0.2 s after the stop).
-   - **running with the old StartedAt** after 45 s: the restart never stopped it
-     (`restart_failed` was logged). Resolved, no start; a later operator stop is safe.
-   - **not running with the old StartedAt** after 45 s: the watchdog's own restart
-     stopped it and nothing started it. Log `restart_incomplete` and `decoder_start`, and
-     issue **one** `docker start <decoder>` (`start_failed` if that fails; never retried).
-   - older than 600 s: dropped.
-3. The check is cleared in `state.json` before the start runs, so a crash mid-start
+   started_at, answered_mono}` in `state.json`, **before** the `docker restart` runs.
+   `started_at` is the decoder's `State.StartedAt` observed in that tick. When the call
+   returns with an answer from the daemon (any exit code; not a client timeout or a
+   failure to run the CLI) `answered_mono` is set.
+2. **Answered** (the normal case, including a restart the daemon refused): the restart
+   is over, so the **next observation of the same process** resolves it, without
+   waiting:
+   - a **different StartedAt**: it completed (or someone started it). No start.
+   - **running with the old StartedAt**: the restart never stopped it
+     (`restart_failed` was logged). Resolved at once, so any later stop is someone
+     else's and is never undone.
+   - **not running with the old StartedAt**: the daemon stopped it and answered without
+     starting it. Log `restart_incomplete`, `decoder_start`, and issue **one**
+     `docker start <decoder>` (`start_failed` if that fails; never retried).
+   - missing, or Docker unreachable at that observation: dropped, no start.
+   An answered check loaded from `state.json` by a new process is dropped: the
+   watchdog was restarted in between, so a stop seen now could be anyone's.
+3. **Unanswered** (the client timed out, or the watchdog died during the call; this is
+   the #296 case): the daemon's `-t 20` stop phase may still be running, so a
+   **running** decoder with the old StartedAt is not yet evidence of anything. The
+   check waits until **45 s** after the restart was issued (stop phase ≤ ~20 s, then
+   the daemon's start: 0.2 s in every run of §2.1), then resolves as in 2. It is kept
+   in `state.json`, so a watchdog killed mid-restart (systemd's final SIGKILL, a crash)
+   resolves it in the next process, but only within **90 s** of issue (45 s +
+   `RestartSec=10` + margin): after a longer outage it is dropped unacted.
+4. The check is cleared in `state.json` before the start runs, so a crash mid-start
    cannot start twice. A stop request (SIGTERM) before the start keeps the check for the
    next process (`decoder_start_skipped reason=stopping`).
-4. The start does not count against the hourly budget (it completes an attempt that
+5. The start does not count against the hourly budget (it completes an attempt that
    already did). It re-arms the startup grace like any observed container start.
 
-Residual: an operator who runs `docker stop` *during* the watchdog's 20 s stop phase,
-when the daemon then fails to start the container, could see it started 45 s later.
-That needs two coincident events in a ~20 s window; it is logged (`restart_incomplete`).
+**Remaining window** (an operator's `docker stop` that could be taken for the
+restart's and undone; both are logged as `restart_incomplete`):
+
+- *answered restart*: a stop between the moment `docker restart` returns and the next
+  observation (the loop observes again at once after a long tick, so at most about
+  one `SDRWD_TICK_S`);
+- *unanswered restart*: a stop during the restart call itself and up to 45 s after it
+  was issued (or, across a watchdog restart, until the new process's first tick, at
+  most 90 s after issue).
+
+Review probes that are now tests: a stop 10 s after a refused restart, and a stop while
+the watchdog was down for 300 s after a refused restart, are never undone; an
+unanswered check is dropped after a 300 s watchdog outage.
 
 ## 3. #294 — arming gate
 
@@ -100,7 +118,9 @@ error), and the start-up log says `event=unarmed stats_url=…`. The first advan
 
 - **Durable, outside `/run`** (owner's default): `$SDRWD_DATA_DIR/armed.json`, default
   `/var/lib/flightsite-sdr-watchdog/` via systemd `StateDirectory=` (writable under
-  `ProtectSystem=strict`; mode 0755, file 0644, it holds no secrets). A watchdog that
+  `ProtectSystem=strict`; mode 0755, file 0644, it holds no secrets). Only the default
+  is writable under the unit's sandbox, so `SDRWD_DATA_DIR` is for tests and
+  development only (like `SDRWD_SYSFS_ROOT`). A watchdog that
   boots while the dongle is already dead therefore still acts, if this host was ever
   armed. `uninstall.sh` removes the directory (it is state, not configuration).
 - **Keyed by the stats URL**: `{"version":1,"stats_url":…,"armed_utc":"…Z"}`. Changing
@@ -108,9 +128,10 @@ error), and the start-up log says `event=unarmed stats_url=…`. The first advan
   unarmed, `state_discarded file=armed.json reason=…`; it is rewritten on the next
   advance.
 - Arming is an observation, so dry-run arms too; `--once` never writes it.
-- Failing to write it is **not fatal** (`armed_save_failed`): armed stays in memory for
-  this process. Making it fatal would turn a full or read-only `/var/lib` into a crash
-  loop of a watchdog that is otherwise working.
+- Failing to write it is **not fatal** (`armed_save_failed`, once per error type):
+  armed stays in memory and the write is retried every tick until it succeeds. Making
+  it fatal would turn a full or read-only `/var/lib` into a crash loop of a watchdog
+  that is otherwise working.
 - Reappearance restarts are gated too ("never restart until armed"). That costs nothing
   in practice: after a replug the decoder advances (layer 0) or is restarted only once
   armed; the pending reappearance restart is persisted and fires on the tick after the
@@ -138,9 +159,31 @@ backoff, which is the documented, intended cost (103 §3).
 ## 5. #297 — stats.json cadence
 
 The cadence is the interval between distinct documents, measured from readsb's own
-`now` field (so tick quantisation does not matter): the median of the last 5 deltas,
-counted only between documents seen without a fetch error in between (a readsb restart
-or an outage does not inflate it), judged once 2 deltas are known. Statuses:
+`now` field: the median of the last 5 deltas. It is only meaningful while the watchdog
+sees every document, i.e. while `SDRWD_TICK_S` is shorter than the cadence; otherwise
+the deltas become multiples of the tick (review probe: tick 30 s, window 25 s, a
+healthy 10 s readsb read as `too_slow`). `load_config` therefore rejects
+`SDRWD_TICK_S > SDRWD_LIVENESS_WINDOW_S / 2` (exit 2): the tick is then always shorter
+than any cadence that matters to the verdicts below.
+
+A delta is a sample only when:
+
+- both documents belong to one run of fetches without an error, and the earlier is
+  not the first of that run (a readsb restart or an outage does not inflate it, and
+  the first document after a gap may be any age);
+- it agrees with the watchdog's own monotonic clock: at most the time between the two
+  sightings + `SDRWD_TICK_S` + half the window. A wall-clock step in readsb's `now`
+  (NTP after boot on a Pi without RTC; review probe `[10, 7200]`) is not a sample.
+
+Because each sample is a cross-checked measurement, **one is enough** for a verdict.
+Waiting for more would let a too-slow cadence restart the decoder before it is known,
+and that restart begins a new run, so it could loop.
+
+The samples **age out**: when no distinct document has arrived for
+`max(SDRWD_LIVENESS_WINDOW_S, 3 × median)` (stats.json frozen, or the URL unreachable)
+they are dropped and the status is `unknown` again, so a `too_slow` verdict can never
+block the restart of a decoder that has really stopped (review probe: frozen
+stats.json after `too_slow` → 0 restarts in 3 h; now restarted). Statuses:
 
 - `slow`: median > `SDRWD_LIVENESS_WINDOW_S / 2` → `event=stats_cadence status=slow`
   (a document gap plus a tick can then read dead). Restarts still allowed.
@@ -148,7 +191,8 @@ or an outage does not inflate it), judged once 2 deltas are known. Statuses:
   refused** (`reason=stats_cadence`): every gap between documents reads dead, so each
   such restart would hit a healthy decoder (the probe: 8 restarts in 2 h with a 60 s
   cadence). Reappearance restarts do not depend on liveness and are unaffected.
-- Back to normal → `status=ok` is logged once. The default 10 s cadence logs nothing.
+- Back to normal → `status=ok`, or aged out → `status=unknown cadence_s=none`, logged
+  once when leaving `slow`/`too_slow`. The default 10 s cadence logs nothing.
 
 Why refusing is safe: a stalled readsb keeps writing documents at its cadence (the 103
 incident: `stats_error=none`), so a dead decoder does not by itself look `too_slow`.
@@ -157,14 +201,17 @@ Fix: raise `SDRWD_LIVENESS_WINDOW_S` above the cadence (the log line names both)
 
 ## 6. #295 — one `docker inspect` per tick
 
-`docker inspect --type container --format '{{.Name}} {{json .State}}' <decoder>
-<feeders…>`: one process instead of 1 + up to 4. Docker prints a line for every
-container it found and exits 1 if any name is missing, naming each on stderr (`Error
-response from daemon: No such container: <name>`, captured from 29.9.3), so the
-output is read per name: found → state, named on stderr → missing, otherwise (an
-unparsable line, a daemon error) → unknown. The decoder unknown → `docker_unreachable`,
-as before; a feeder unknown → health `unknown`. A slower feeder cadence was not needed
-once the marginal cost of a name is one more line.
+`docker inspect --type container --format '{{.Name}} {{.Id}} {{json .State}}'
+<decoder> <feeders…>`: one process instead of 1 + up to 4. Docker prints a line for
+every container it found and exits 1 if any name is missing, naming each on stderr
+(`Error response from daemon: No such container: <name>`, captured from 29.9.3), so the
+output is read per configured value: a line whose name matches it, else the one line
+whose id starts with it (Docker's own order: name, then id prefix; a container
+configured by id is matched, review finding) → state; named on stderr → missing;
+otherwise (an unparsable line, a daemon error) → unknown. The decoder unknown →
+`docker_unreachable`, as before; a feeder unknown → health `unknown`. A slower feeder
+cadence was not needed once the marginal cost of a name is one more line. (An id
+changes when compose recreates the container, so the README recommends names.)
 
 Measurement (x86-64 dev host, Docker 29.9.3, `docker:29-cli` container on the unix
 socket, 4 existing containers, 40 ticks each, `time` user+sys):
@@ -187,11 +234,15 @@ A watchdog that starts with two matching dongles (no `SDRWD_USB_SERIAL`) sees
 (`old=none`) and, with `SDRWD_RESTART_ON_REAPPEARANCE=1`, restarted the decoder although
 that dongle never moved. Now ambiguous → single with **no earlier unambiguous sighting**
 is a first sighting (`dongle_present`, no reappearance). After an unambiguous sighting
-the old rule holds: a different device is a reappearance.
+the old rule holds: a different device is a reappearance. So does a dongle that was
+**absent** before the ambiguous phase (absent → ambiguous → single): it did reappear,
+and the reappearance restart follows (review finding; the "was absent" fact is kept
+through the ambiguous state).
 
 ## 8. Files and interfaces
 
-- `state.json`: optional `restart_check` (`{mono, target, started_at}` or `null`),
+- `state.json`: optional `restart_check` (`{mono, target, started_at, answered_mono}`
+  or `null`; `answered_mono` null while unanswered),
   added like `reappearance_pending` without a version bump; absent = none; a bad value
   makes the file `invalid`. On load a future `mono` is clamped to now.
 - `status.json`: additive keys `armed` (bool), `stats_cadence_s` (float|null),
@@ -203,6 +254,8 @@ the old rule holds: a different device is a reappearance.
   target); `state_discarded` gains `file`; new skip reasons `unarmed`, `stats_cadence`,
   `budget_reserve`.
 - Unit: `StateDirectory=flightsite-sdr-watchdog`, `StateDirectoryMode=0755`.
+- Configuration: `SDRWD_TICK_S` must be ≤ `SDRWD_LIVENESS_WINDOW_S / 2` (§5);
+  `SDRWD_DECODER_CONTAINER` / `SDRWD_FEEDER_CONTAINERS` may be a name or an id prefix (§6).
 
 ## 9. Verification
 
