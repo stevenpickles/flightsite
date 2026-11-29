@@ -3168,7 +3168,7 @@ slices:
     title: "Sightings query cost: plan stability under ANALYZE and the slice-100 sort keys"
     phase: 9
     branch: "110-sightings-query-cost"
-    status: in_progress
+    status: merged
     depends_on: ["100"]
     objective: "Keep the unfiltered /api/v1/sightings first page on its index once ANALYZE statistics exist (issue #241), and measure — and bound where unusable — the slice-100 sort keys over Since T0 on the slice-050 three-year fixture (issue #272)."
     scope:
@@ -3176,8 +3176,10 @@ slices:
       - "time ended_at, lowest/highest_altitude_ft, position_count, tail, aircraft_type, operator in both directions for preset=t0; add them to tests/api/test_sightings_perf.py"
       - "a plan regression test that runs ANALYZE on a modest dataset and asserts EXPLAIN QUERY PLAN"
       - "design note with the measured tables"
+      - "fix: page_query is a deferred join (the page's ids chosen from sightings, the display join over just those rows); every filter phrased on sightings (icao as an aircraft_id subquery); aircraft LEFT JOINed. No index, no migration"
     out_of_scope:
       - "/analytics/types and /analytics/aircraft cost (bounded by airframes and types, not sightings)"
+      - "Pi 4 timing of the text sorts over Since T0 and any UI hint — issue #321"
     acceptance_criteria:
       - "the default sightings first page reads ix_sightings_started with and without ANALYZE statistics"
       - "every sort key has a measured Since T0 figure recorded in the design note and PR"
@@ -3185,10 +3187,12 @@ slices:
     expected_artifacts:
       - backend/src/flightsite/api/sightings.py
       - backend/tests/api/test_sightings_perf.py
+      - backend/tests/perf/storage/test_sightings_plans.py
+      - backend/tests/perf/storage/test_list_search.py
       - docs/design/110-sightings-query-cost.md
     preferred_agent: opus
     risk_level: medium
-    notes: "Issues #241 and #272."
+    notes: "Issues #241 and #272. Measured on a sightings-only regeneration of slice 050's three-year Scenario A history (1,642,515 sightings) on the development machine; follow-up #321 for a Pi 4."
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
