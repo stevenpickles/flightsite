@@ -62,6 +62,7 @@ import { NearestAirportSection } from "@/features/aircraft-detail/components/Nea
 import { TrackStats } from "@/features/aircraft-detail/components/TrackStats";
 import { UnknownValue } from "@/features/aircraft-detail/components/UnknownValue";
 import {
+  formatAircraftAge,
   formatAltitude,
   formatDegreesWithCardinal,
   formatDistance,
@@ -375,6 +376,29 @@ export function AircraftDetailPanel({
                 </DetailSection>
 
                 <IdentityMetadataSection aircraft={aircraft} />
+
+                <DetailSection title="Manufacture">
+                  <FieldRow
+                    label="Manufacture year"
+                    value={
+                      // `?? null`: an older server (or a replayed fixture)
+                      // omits the key rather than sending `null`.
+                      (aircraft.manufacture_year ?? null) === null
+                        ? null
+                        : String(aircraft.manufacture_year)
+                    }
+                    provenanceSource={
+                      aircraft.provenance.manufacture_year ?? "decoder"
+                    }
+                  />
+                  {/* Computed, not served: attributed to `derived` exactly as
+                   * the detail page does (SPEC §22). */}
+                  <FieldRow
+                    label="Age"
+                    value={formatAircraftAge(aircraft.manufacture_year ?? null)}
+                    provenanceSource="derived"
+                  />
+                </DetailSection>
 
                 {/* Reported route first (§2.6), with a locally inferred end
                  * standing in only where no source answered — SPEC §28 as
