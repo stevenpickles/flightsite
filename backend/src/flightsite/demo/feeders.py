@@ -237,12 +237,12 @@ def demo_result(entry: FeederEntry, now_ms: int) -> ProbeResult:
         silent = decoder_outage(now_ms)
         messages = 0 if silent else int(24_000 + 14_000 * wave)
         uplink = ReceiverUplink(
-            bytes_out_rate_per_s=round(1800 + 2400 * wave, 1),
+            bytes_out_rate_per_s=0.0 if silent else round(1800 + 2400 * wave, 1),
             messages_per_min=messages,
             positions_per_min=int(messages * 0.18),
-            aircraft=int(40 + 30 * wave),
-            aircraft_with_pos=int(32 + 26 * wave),
-            mlat_inbound=int(2 + 4 * wave),
+            aircraft=0 if silent else int(40 + 30 * wave),
+            aircraft_with_pos=0 if silent else int(32 + 26 * wave),
+            mlat_inbound=0 if silent else int(2 + 4 * wave),
             dropped_samples=0,
             max_range_nm=round(180 + 40 * wave, 1),
             gain_db=43.9,
@@ -255,7 +255,7 @@ def demo_result(entry: FeederEntry, now_ms: int) -> ProbeResult:
             state=FeederState.DEGRADED if silent else FeederState.UP,
             observability=Observability.HTTP,
             message="No messages decoded in the last minute" if silent else None,
-            last_data_sent_ms=now_ms,
+            last_data_sent_ms=None if silent else now_ms,
             detail={
                 "uptime_s": uplink.uptime_s,
                 "messages_per_min": messages,

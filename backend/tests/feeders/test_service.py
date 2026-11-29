@@ -31,7 +31,7 @@ from flightsite.feeders.model import (
 )
 from flightsite.feeders.protocol import FeederEntryLike, FeederProbe, ProbeContext
 from flightsite.feeders.repository import FeederRepository
-from flightsite.feeders.service import NOT_SENDING_HOLD_MS, availability_pct
+from flightsite.feeders.service import NOT_SENDING_HOLD_MS, READSB_FRESH_MS, availability_pct
 
 from .conftest import (
     FIXTURE_NOW_MS,
@@ -802,10 +802,13 @@ class ReceiverProbe:
                 message="The decoder stopped updating its status",
             )
         silent = self.mode == "silent"
+        # "stale": answers ``up`` with messages, but from a status document
+        # older than a veto may rest on.
+        written_ms = now_ms - READSB_FRESH_MS - 1 if self.mode == "stale" else now_ms
         return ProbeResult(
             state=FeederState.DEGRADED if silent else FeederState.UP,
             observability=Observability.HTTP,
-            receiver=ReceiverUplink(messages_per_min=0 if silent else 900, updated_ms=now_ms),
+            receiver=ReceiverUplink(messages_per_min=0 if silent else 900, updated_ms=written_ms),
         )
 
 
@@ -1067,5 +1070,84 @@ async def test_a_failing_decoder_reading_is_not_evidence(
     await service.poll_once()
     await polls(service, clock, HOLD_POLLS + 1)
 
+    assert none_marked(service)
+    await service.stop()
+
+
+async def test_a_stale_up_receiver_does_not_veto_ingest_down(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    """Only a fresh status may overrule the ingest reading."""
+    decoder = DecoderSwitch()
+    receiver = ReceiverProbe("stale")
+    service = make_station(database, clock, counters, receiver=receiver, decoder_down=decoder)
+    await service.poll_once()
+
+    decoder.down = True
+    await polls(service, clock, 1)
+    down_at = clock.now_ms
+    await polls(service, clock, HOLD_POLLS)
+
+    assert state_of(service, "receiver") is FeederState.UP
+    assert not_sending(service)["flightaware"] == ("decoder_down", down_at)
+    await service.stop()
+
+
+async def test_a_clock_jump_between_two_bad_polls_restarts_the_hold(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    """A Pi without an RTC: fake-hwclock time, then NTP steps the clock forward."""
+    decoder = DecoderSwitch()
+    decoder.down = True
+    service = make_station(database, clock, counters, decoder_down=decoder)
+    await service.poll_once()
+
+    clock.advance(6 * 3600)  # NTP sync
+    await service.poll_once()
+    jumped_at = clock.now_ms
+    assert none_marked(service)  # not "not sending since six hours ago"
+
+    clock.advance(-3600)  # and a step backwards is no run either
+    await service.poll_once()
+    assert none_marked(service)
+    backwards_at = clock.now_ms
+    await polls(service, clock, HOLD_POLLS)
+    assert not_sending(service)["flightaware"] == ("decoder_down", backwards_at)
+    assert backwards_at < jumped_at
+    await service.stop()
+
+
+async def test_a_reconfiguration_gap_restarts_the_hold(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    decoder = DecoderSwitch()
+    decoder.down = True
+    service = make_station(database, clock, counters, decoder_down=decoder)
+    await service.poll_once()
+    await polls(service, clock, HOLD_POLLS - 1)
+
+    await service.apply_settings(Settings(entries=()))  # every feeder removed
+    clock.advance(30)
+    await service.apply_settings(station(receiver=False))  # and added back
+    await polls(service, clock, 1)
+    readded_at = clock.now_ms
+
+    assert none_marked(service)  # not applied at once, backdated across the gap
+    await polls(service, clock, HOLD_POLLS)
+    assert not_sending(service)["flightaware"] == ("decoder_down", readded_at)
+    await service.stop()
+
+
+async def test_stop_forgets_the_decoder_run(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    decoder = DecoderSwitch()
+    decoder.down = True
+    service = make_station(database, clock, counters, decoder_down=decoder)
+    await service.poll_once()
+    await polls(service, clock, HOLD_POLLS - 1)
+    await service.stop()
+
+    await polls(service, clock, 1)
     assert none_marked(service)
     await service.stop()

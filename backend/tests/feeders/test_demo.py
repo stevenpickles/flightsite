@@ -172,6 +172,11 @@ def test_the_demo_receiver_decodes_nothing_during_the_scripted_decoder_outage() 
     assert during.state is FeederState.DEGRADED
     assert during.receiver is not None
     assert during.receiver.messages_per_min == 0
+    # Nothing decoded means nothing sent onward, either.
+    assert during.receiver.bytes_out_rate_per_s == 0.0
+    assert during.receiver.aircraft == 0
+    assert during.last_data_sent_ms is None
     assert outside.state is FeederState.UP
+    assert outside.last_data_sent_ms is not None
     assert outside.receiver is not None
     assert (outside.receiver.messages_per_min or 0) > 0

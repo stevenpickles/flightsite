@@ -448,6 +448,8 @@ class FeederService:
         #: The first poll of the current run of decoder-down/silent readings.
         self._decoder_bad_since_ms: int | None = None
         self._decoder_condition: NotSending | None = None
+        #: When the hold last saw a poll, to tell a run of polls from a gap.
+        self._decoder_last_poll_ms: int | None = None
 
         self._pending_samples: list[FeederSample] = []
         # The write in flight, if any: shielded from the poll task's
@@ -737,6 +739,7 @@ class FeederService:
         was_started, self._started = self._started, False
         await self._cancel_tasks()
         await self._settle_write()
+        self._reset_decoder_hold()
         now_ms = self._clock()
         for tracker in self._trackers.values():
             if tracker.state is not FeederState.DOWN:
@@ -879,6 +882,8 @@ class FeederService:
         self._trackers = trackers
         if not any(t.entry.kind == FeederKind.READSB for t in trackers.values()):
             self._receiver = None
+        if not trackers:
+            self._reset_decoder_hold()
         return stale
 
     def _probe_for(self, entry: FeederEntry) -> FeederProbe:
@@ -1026,6 +1031,12 @@ class FeederService:
         """The decoder condition currently behind every decoder-fed overlay, if any."""
         return self._decoder_condition
 
+    def _reset_decoder_hold(self) -> None:
+        """Forget the decoder run: polling stopped, so nothing is consecutive."""
+        self._decoder_bad_since_ms = None
+        self._decoder_condition = None
+        self._decoder_last_poll_ms = None
+
     def _hold_decoder(self, now_ms: int) -> NotSending | None:
         """Fold this poll's reading into the decoder condition; return it once held.
 
@@ -1034,14 +1045,28 @@ class FeederService:
         (like a ``down`` episode's ``first_down_ms``); it clears at once. A
         decoder restart, a backend start and a quiet minute therefore set
         nothing.
+
+        The hold measures *consecutive polls*, not wall-clock time: a gap
+        since the previous poll that is negative or longer than any poll
+        cadence allows — a Pi without a real-time clock stepping forward when
+        NTP syncs, polling stopped and restarted by a reconfiguration —
+        restarts the run at this poll rather than counting the gap as time
+        the decoder was seen down.
         """
         reading = self._decoder_reading(now_ms)
+        previous, self._decoder_last_poll_ms = self._decoder_last_poll_ms, now_ms
         if reading is None:
             self._decoder_bad_since_ms = None
             self._decoder_condition = None
             return None
-        if self._decoder_bad_since_ms is None:
+        max_gap_ms = 2 * int(self._poll_interval_s * MS_PER_SECOND) + NOT_SENDING_HOLD_MS
+        if (
+            self._decoder_bad_since_ms is None
+            or previous is None
+            or not 0 <= now_ms - previous <= max_gap_ms
+        ):
             self._decoder_bad_since_ms = now_ms
+            self._decoder_condition = None
         since = self._decoder_bad_since_ms
         if now_ms - since < NOT_SENDING_HOLD_MS:
             return None
