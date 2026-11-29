@@ -78,6 +78,19 @@ export interface FeederAdsbOutStatus {
   since: string | null;
 }
 
+/** Why a feeder is judged to be forwarding nothing (roadmap slice 107,
+ * issue #290): the local decoder is down, or decoded nothing in the last
+ * minute, or the feeder's own counters stood still. */
+export type FeederNotSendingReason =
+  "decoder_down" | "decoder_silent" | "no_data_sent";
+
+/** An overlay on an `up`/`degraded` feeder — never on `down`/`unknown`. */
+export interface FeederNotSending {
+  reason: FeederNotSendingReason;
+  /** ISO-8601 UTC: when this run of not sending began. */
+  since: string | null;
+}
+
 export interface FeederEntry {
   name: string;
   label: string;
@@ -103,6 +116,9 @@ export interface FeederEntry {
   /** Whether `GET /api/internal/feeders/{name}/stats-link` has a secret URL
    * configured for this feeder — never the URL itself. */
   stats_link: boolean;
+  /** Roadmap slice 107: `null` unless the feeder is judged to be forwarding
+   * nothing; absent from an older backend. */
+  not_sending?: FeederNotSending | null;
 }
 
 export interface FeederLocalPage {

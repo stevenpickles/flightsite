@@ -8,7 +8,10 @@ import {
   formatRelativeAndAbsolute,
 } from "@/features/feeders/lib/format";
 import {
+  feederPresentation,
   feederStatePresentation,
+  NOT_SENDING_PRESENTATION,
+  notSendingExplanation,
   observabilityNote,
 } from "@/features/feeders/lib/status";
 import type { FeederEntry } from "@/lib/api/feeders";
@@ -33,7 +36,11 @@ interface FeederCardProps {
  * `ReceiverUplinkTiles` follows for `StatTile`.
  */
 export function FeederCard({ feeder, timezone, nowMs }: FeederCardProps) {
-  const presentation = feederStatePresentation(feeder.state);
+  const presentation = feederPresentation(feeder);
+  // Only when the pill actually says so: the overlay is meaningless on a
+  // feeder already shown down or unknown (roadmap slice 107, issue #290).
+  const notSending =
+    presentation === NOT_SENDING_PRESENTATION ? feeder.not_sending : null;
   const mlatChip = formatMlatChip(feeder.mlat);
   const adsbOutChip = formatAdsbOutChip(feeder.adsb_out);
   const note = observabilityNote(feeder.observability);
@@ -50,9 +57,29 @@ export function FeederCard({ feeder, timezone, nowMs }: FeederCardProps) {
         title={feeder.label}
         description={feeder.kind}
         status={
-          <StatusPill tone={presentation.tone} label={presentation.label} />
+          <StatusPill
+            tone={presentation.tone}
+            label={presentation.label}
+            icon={presentation.icon}
+          />
         }
       >
+        {notSending != null && (
+          <div data-testid="feeder-not-sending" className="mb-2 text-xs">
+            <p className="font-medium text-foreground">
+              {notSendingExplanation(notSending.reason)}
+            </p>
+            <p className="mt-0.5 text-muted-foreground">
+              {`Its own status reads ${feederStatePresentation(feeder.state).label.toLowerCase()}.`}
+            </p>
+          </div>
+        )}
+        {notSending != null && (
+          <DetailRow
+            label="Not sending since"
+            value={formatRelativeAndAbsolute(notSending.since, timezone, nowMs)}
+          />
+        )}
         <DetailRow
           label="Since"
           value={formatRelativeAndAbsolute(feeder.since, timezone, nowMs)}
