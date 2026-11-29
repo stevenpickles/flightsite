@@ -39,6 +39,8 @@ def test_secret_fields_are_discovered_by_type(configured: Settings) -> None:
     assert secret_field_paths(Settings) == (
         ("enrichment", "aerodatabox_api_key"),
         ("feeders", "stats_urls"),
+        ("webhook", "url"),
+        ("webhook", "header_value"),
     )
 
 
@@ -81,10 +83,10 @@ def test_dump_for_file_omits_the_secret_key_entirely(configured: Settings) -> No
 def test_secrets_state_reports_set_and_unset_without_the_value(
     store: ConfigStore, configured: Settings
 ) -> None:
-    assert configured.secrets_state() == {"enrichment.aerodatabox_api_key": True}
+    assert configured.secrets_state()["enrichment.aerodatabox_api_key"] is True
 
     store.secrets_path.unlink()
-    assert store.load().secrets_state() == {"enrichment.aerodatabox_api_key": False}
+    assert store.load().secrets_state()["enrichment.aerodatabox_api_key"] is False
 
 
 def test_written_config_yaml_never_contains_the_secret(

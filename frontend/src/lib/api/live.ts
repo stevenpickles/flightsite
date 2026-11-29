@@ -133,6 +133,8 @@ export interface LiveAircraft {
 
   aircraft_type: string | null;
   model: string | null;
+  /** Year of manufacture from resolved metadata; `null` when unknown (slice 109). */
+  manufacture_year: number | null;
   operator: string | null;
   operator_group: string | null;
   classification: Classification | null;

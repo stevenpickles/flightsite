@@ -67,6 +67,32 @@ class FeederKind(StrEnum):
     LINK_ONLY = "link_only"
 
 
+#: Kinds that forward the local decoder's data to their network: while the
+#: decoder is down or silent they have nothing to send, whatever their own
+#: status says (issue #290, ADR-0017 amendment of 2026-11-28). ``readsb`` *is*
+#: the decoder, and ``docker_health`` / ``link_only`` say nothing about what a
+#: container forwards, so none of those three is in the set.
+DECODER_FED_KINDS: Final = frozenset(
+    {FeederKind.PIAWARE, FeederKind.FR24, FeederKind.ULTRAFEEDER, FeederKind.OPENSKY_LOGS}
+)
+
+
+class NotSendingReason(StrEnum):
+    """Why a feeder whose own status reads fine is judged to be forwarding nothing.
+
+    ``decoder_down`` and ``decoder_silent`` are judged by the service from the
+    receiver, for every :data:`DECODER_FED_KINDS` feeder; ``no_data_sent`` is a
+    probe's own evidence (OpenSky's cumulative byte count standing still).
+    """
+
+    #: The decoder connection is down, or the ``readsb`` feeder reads ``down``.
+    DECODER_DOWN = "decoder_down"
+    #: The ``readsb`` feeder answers but decoded no messages in the last minute.
+    DECODER_SILENT = "decoder_silent"
+    #: The feeder's own counters show nothing sent since its previous report.
+    NO_DATA_SENT = "no_data_sent"
+
+
 #: Kinds that can only be observed through the Docker socket. Without it they
 #: read ``unknown`` / ``none``, never ``down`` (ADR-0017).
 SOCKET_ONLY_KINDS: Final = frozenset({FeederKind.OPENSKY_LOGS, FeederKind.DOCKER_HEALTH})
@@ -142,6 +168,24 @@ class ProbeResult:
     metrics: Mapping[str, MetricValue] = field(default_factory=dict)
     receiver: ReceiverUplink | None = None
     failed: bool = False
+    #: The probe's own evidence that nothing is being sent, if it has any.
+    not_sending: NotSendingReason | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class NotSending:
+    """A feeder judged to be forwarding nothing although its state is fine.
+
+    An overlay on the committed state, not a state of its own: it opens no
+    episode, sends no activity event and leaves availability alone. The one
+    outage it reflects is the decoder's, and that already has its own
+    (``receiver_offline``, the ``decoder_down`` self-alert, the receiver
+    feeder's episodes).
+    """
+
+    reason: NotSendingReason
+    #: When this run of not sending began (any reason).
+    since_ms: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +209,8 @@ class FeederStatus:
     web_url: str | None
     #: Whether a stats link exists — never the link itself.
     stats_link: bool
+    #: Set while the feeder is judged to be forwarding nothing (issue #290).
+    not_sending: NotSending | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,6 +245,7 @@ class FeederEpisode:
 
 
 __all__ = [
+    "DECODER_FED_KINDS",
     "SOCKET_ONLY_KINDS",
     "AdsbOutStatus",
     "DetailValue",
@@ -209,6 +256,8 @@ __all__ = [
     "FeederStatus",
     "MetricValue",
     "MlatStatus",
+    "NotSending",
+    "NotSendingReason",
     "Observability",
     "ProbeResult",
     "ReceiverUplink",

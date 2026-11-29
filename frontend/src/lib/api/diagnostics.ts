@@ -14,6 +14,8 @@
  */
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** Roll-up health, for the whole install and for individual sections. */
 export type DiagnosticsStatus = "ok" | "degraded" | "down";
 
@@ -277,7 +279,46 @@ export interface DiagnosticsFeeders {
   degraded: number;
   down: number;
   unknown: number;
+  /** Roadmap slice 107 (issue #290): feeders that read up/degraded but are
+   * judged to be forwarding nothing — a subset of `up + degraded`, not a
+   * fifth state. Absent from an older backend. */
+  not_sending?: number;
   docker_socket: FeedersDockerSocketState;
+}
+
+/** How the optional host SDR watchdog's `status.json` read (roadmap slice
+ * 107, issue #291, ADR-0018). `not_installed` is every install that has not
+ * opted in — a normal state, not a fault. */
+export type SdrWatchdogStatus =
+  "not_installed" | "ok" | "stale" | "unreadable" | "unsupported_version";
+
+export interface DiagnosticsSdrWatchdogAction {
+  /** ISO-8601 UTC. */
+  at: string | null;
+  target: string | null;
+  /** `not_live` or `reappeared` today; any other token is shown verbatim. */
+  reason: string | null;
+  attempt: number | null;
+  dry_run: boolean | null;
+  ok: boolean | null;
+}
+
+/** Roadmap slice 107's diagnostics block (`docs/API.md` §3.11). */
+export interface DiagnosticsSdrWatchdog {
+  status: SdrWatchdogStatus;
+  schema_version: number | null;
+  /** ISO-8601 UTC: when the watchdog last wrote its status. */
+  updated_at: string | null;
+  age_s: number | null;
+  dry_run: boolean | null;
+  /** Slice 105's arming gate: `false` until the watchdog has seen the
+   * decoder live once. Absent or `null` from a watchdog (or backend) that
+   * does not report it. */
+  armed?: boolean | null;
+  budget_left: number | null;
+  dongle: { present: boolean | null; reappearances: number | null } | null;
+  decoder: { live: boolean | null; last_advance_age_s: number | null } | null;
+  last_action: DiagnosticsSdrWatchdogAction | null;
 }
 
 /** A receiver self-alert condition (roadmap slice 088). */
@@ -342,6 +383,8 @@ export interface Diagnostics {
   recent_errors: Record<string, DiagnosticsErrorEntry[]>;
   /** Absent from a backend older than roadmap slice 077. */
   feeders?: DiagnosticsFeeders;
+  /** Absent from a backend older than roadmap slice 107. */
+  sdr_watchdog?: DiagnosticsSdrWatchdog;
   /** Absent from a backend older than roadmap slice 088; `null` only from a
    * test harness app built without the monitor. */
   self_alerts?: DiagnosticsSelfAlerts | null;
@@ -366,7 +409,7 @@ export class DiagnosticsApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

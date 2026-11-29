@@ -186,6 +186,13 @@ npm run visual:update                  # regenerate them after an intended UI ch
 npm run report:visual                  # open the HTML report from the last run
 ```
 
+The container's `node_modules` live in two named Docker volumes
+(`flightsite-visual-frontend-node-modules`, `flightsite-visual-e2e-node-modules`).
+Each is stamped with the hash of its `package-lock.json` (`node_modules/.lockfile-sha256`)
+and `npm ci` re-runs on the next visual run whenever the stamp differs, so a
+dependency change needs no manual step. If a volume is ever corrupted beyond that,
+`docker volume rm` it and the next run reinstalls from scratch.
+
 `npm run visual:update` is *the* baseline-regeneration command. It is expected to
 be needed whenever a change intentionally alters how these views look — a restyle,
 a spacing change, a new field on a card, or another slice's accessibility or
