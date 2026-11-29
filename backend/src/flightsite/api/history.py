@@ -126,7 +126,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, or_, select, union_all
+from sqlalchemy import ColumnElement, Select, UnaryExpression, func, select, union_all
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
 
@@ -280,28 +280,31 @@ def _search_condition(term: str) -> ColumnElement[bool]:
     flown = aliased(Sighting)
 
     icao_branch = select(by_icao.id).where(prefix_match(by_icao.icao24, term, fold="lower"))
-    metadata_branch = (
-        select(by_metadata.id)
-        .select_from(metadata)
-        .join(by_metadata, by_metadata.icao24 == metadata.icao24)
-        .where(
-            or_(
-                prefix_match(metadata.registration, term, fold="nocase"),
-                prefix_match(metadata.type_code, term, fold="upper"),
-                prefix_match(metadata.operator_name, term, fold="nocase"),
-            )
+
+    # One branch per matched column rather than one `OR` per table: SQLite
+    # 3.54 stopped planning the multi-index `OR` for a prefix-range `AND LIKE`
+    # term, and fell back to scanning the whole table. A branch with a single
+    # range reads its index on every SQLite version.
+    def metadata_branch(predicate: ColumnElement[bool]) -> Select[tuple[int]]:
+        return (
+            select(by_metadata.id)
+            .select_from(metadata)
+            .join(by_metadata, by_metadata.icao24 == metadata.icao24)
+            .where(predicate)
         )
+
+    # Any callsign ever flown: first or last of any sighting, each answered
+    # from `ix_sightings_callsign` / `ix_sightings_callsign_first` — bounded
+    # by the matching sightings.
+    branches = (
+        icao_branch,
+        metadata_branch(prefix_match(metadata.registration, term, fold="nocase")),
+        metadata_branch(prefix_match(metadata.type_code, term, fold="upper")),
+        metadata_branch(prefix_match(metadata.operator_name, term, fold="nocase")),
+        select(flown.aircraft_id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
+        select(flown.aircraft_id).where(prefix_match(flown.callsign_first, term, fold="nocase")),
     )
-    # Any callsign ever flown: first or last of any sighting, answered as a
-    # multi-index `OR` over `ix_sightings_callsign` and
-    # `ix_sightings_callsign_first` — bounded by the matching sightings.
-    callsign_branch = select(flown.aircraft_id).where(
-        or_(
-            prefix_match(flown.callsign_last, term, fold="nocase"),
-            prefix_match(flown.callsign_first, term, fold="nocase"),
-        )
-    )
-    return Aircraft.id.in_(union_all(icao_branch, metadata_branch, callsign_branch))
+    return Aircraft.id.in_(union_all(*branches))
 
 
 def _filters(

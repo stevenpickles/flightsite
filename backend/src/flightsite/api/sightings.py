@@ -118,7 +118,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, or_, select
+from sqlalchemy import ColumnElement, Select, UnaryExpression, func, select, union_all
 from sqlalchemy.engine import RowMapping
 from sqlalchemy.orm import aliased
 
@@ -274,16 +274,22 @@ def _search_condition(term: str) -> ColumnElement[bool]:
     one plan: walk every sighting newest-first and test each, which is fast
     when the prefix is common and a full scan of a table retained forever
     when it matches nothing (see the module docstring's measurement).
-    ``by_icao`` is an alias so the subquery is not correlated to the outer
-    join's ``aircraft``.
+    ``by_icao`` and ``flown`` are aliases so the subqueries are not
+    correlated to the outer join's ``aircraft`` and ``sightings``.
     """
     by_icao = aliased(Aircraft)
+    flown = aliased(Sighting)
     airframes = select(by_icao.id).where(prefix_match(by_icao.icao24, term, fold="lower"))
-    return or_(
-        Sighting.aircraft_id.in_(airframes),
-        prefix_match(Sighting.callsign_last, term, fold="nocase"),
-        prefix_match(Sighting.callsign_first, term, fold="nocase"),
+    # One `SELECT` per term, unioned, rather than an `OR`: SQLite 3.54 stopped
+    # planning the multi-index `OR` for prefix-range `AND LIKE` terms and fell
+    # back to walking every sighting newest-first. A branch with a single
+    # range reads its index on every SQLite version.
+    candidates = union_all(
+        select(flown.id).where(flown.aircraft_id.in_(airframes)),
+        select(flown.id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
+        select(flown.id).where(prefix_match(flown.callsign_first, term, fold="nocase")),
     )
+    return Sighting.id.in_(candidates)
 
 
 def _filters(
