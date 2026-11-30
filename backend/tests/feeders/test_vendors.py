@@ -843,6 +843,29 @@ async def test_a_rise_over_the_previous_lossy_line_degrades_across_reads() -> No
     assert aged.message is None
 
 
+async def test_a_rise_over_a_lossy_line_outside_the_window_degrades() -> None:
+    """The previous lossy line only anchors the comparison; it need not be
+    recent. A 0.1% line days old, then a fresh 0.2% line: degraded."""
+    docker = docker_with_reads(
+        [
+            [
+                stamped(-5 * 24 * 3600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-3 * 24 * 3600, lossy_line(ADSBX, 0.1)),
+                stamped(-60, lossy_line(ADSBX, 0.2)),
+            ]
+        ]
+    )
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DEGRADED
+    assert result.message == (
+        "ADS-B output dropping data (the share lost since it connected rose from 0.1% to 0.2%)"
+    )
+    assert result.detail["adsb_out_lossy_lines_recent"] == 1
+
+
 async def test_a_falling_share_on_one_recent_line_stays_up() -> None:
     docker = docker_with_reads(
         [
@@ -996,6 +1019,55 @@ async def test_a_name_resolution_failure_downs_every_feed_on_that_host() -> None
     assert other.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
 
 
+async def test_a_dns_line_never_closes_an_open_feed_on_the_same_host() -> None:
+    """readsb resolves only for a connector that is not connected, so a DNS
+    line on a host where this feed is established is a sibling's: the open
+    feed stays up, whether its established line came earlier in the same read
+    or in an earlier one, while the sibling it belongs to reads down."""
+    reads = [
+        [
+            stamped(-900, ESTABLISHED.format(host=ADSBX)),
+            stamped(-900, ESTABLISHED.format(host=ADSBX).replace("port 30004", "port 30005")),
+            stamped(-300, DISCONNECTED.format(host=ADSBX).replace("port 30004", "port 30005")),
+            stamped(-20, DNS_FAILED.format(host=ADSBX)),
+        ],
+        [stamped(10, DNS_FAILED.format(host=ADSBX))],
+    ]
+    clock = {"now_s": FIXTURE_NOW_S}
+    open_feed = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads))
+    sibling = ultrafeeder_on(ADSBX, 30005, docker_with_reads(reads))
+
+    open_results = await probe_at(open_feed, clock, (0, 15))
+    sibling_results = await probe_at(sibling, clock, (0, 15))
+
+    for result in open_results:
+        assert result.state is FeederState.UP
+        assert result.adsb_out is not None
+        assert result.adsb_out.connected is True
+        assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
+    first, later = sibling_results
+    assert first.state is FeederState.DOWN and later.state is FeederState.DOWN
+    assert first.adsb_out is not None and first.adsb_out.since_ms == FIXTURE_NOW_MS - 20_000
+    assert later.adsb_out is not None and later.adsb_out.since_ms == FIXTURE_NOW_MS + 10_000
+
+
+async def test_an_ignored_dns_reply_closes_a_sinkholed_feed() -> None:
+    """A feed whose name resolves to 0.0.0.0 logs nothing else; readsb has
+    abandoned the attempt, so the feed reads down, not unknown for ever."""
+    ignored = (
+        f"[readsb] BeastReduce TCP output: {ADSBX} port 30004: Ignoring this DNS reply: 0.0.0.0"
+    )
+    docker = docker_with_reads([[stamped(-60, ignored), stamped(-30, ignored)]])
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DOWN
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is False
+    assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+
 async def test_a_dns_only_tail_reads_both_feeds_on_the_host_as_down() -> None:
     """Before slice 140 a feed whose name never resolved had no state line
     at all and read unknown; the DNS line is now its failure to connect."""
@@ -1028,7 +1100,7 @@ async def test_benign_lines_keep_the_verdict_without_a_warning(
 
     results = await probe_at(probe, clock, (0, 15))
 
-    assert len(benign) == 5
+    assert len(benign) == 3
     assert all(r.state is FeederState.UP for r in results)
     assert all(
         r.adsb_out is not None and r.adsb_out.since_ms == FIXTURE_NOW_MS - 60_000 for r in results

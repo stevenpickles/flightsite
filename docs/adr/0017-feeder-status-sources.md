@@ -44,24 +44,32 @@ send error or timeout, heartbeat reconnect, failed or timed-out connect; wording
 readsb `net_io.c` at commit `bc57f2dd`) are state: the newest of them decides. readsb's
 "Bad connection, dropping data (connection lost N% of data)" warning is logged on an
 open connection; it never changes the state and only overlays it as `degraded` (N, the
-share lost since that connection opened, at least 1.0%, line at most 15 min old). Any
-other matched line keeps the verdict.
+share lost since that connection opened, at least 1.0%, line at most 15 min old;
+superseded below). Any other matched line keeps the verdict.
 
 **Amendment of 2026-11-30** (slice 140, issues
 [#375](https://github.com/stevenpickles/flightsite/issues/375) and
 [#376](https://github.com/stevenpickles/flightsite/issues/376); readsb `net_io.c` at
 commit `bc57f2dd`): the lossy overlay no longer uses the 1.0% threshold on N. N is
 `100 - bytesSent/bytesFromWriter*100` since the connection opened, printed `%4.1f` by
-`dropHalfUntil` at most once per 300 s and never in the first 10 s (net_io.c:1532-1548),
-so no current rate can be derived from it and none is published. The feed reads
-`degraded` while connected when at least two lossy lines of the current connection are
-at most 15 min old, or when the newest is at most 15 min old and its N rose over the
-previous lossy line's on that connection; N stays reported as the lifetime figure, with
-a count of the connection's lossy lines in the window. readsb's host-only `Name
-resolution for <host> failed` line (net_io.c:628) is a closed line for every configured
-feed on that host. "Ignoring this DNS reply" (:670), "Attempting connection" (:684) and
-the TCP_NODELAY/keepalive notes (:277, :284) are known benign lines, ignored without a
-warning.
+`dropHalfUntil` at most once per 300 s and, without `--debug net`/`--debug flush`, never
+in the first 10 s (net_io.c:1532-1548). So no current rate can be derived from it, and
+none is published. The feed reads `degraded` while connected in either case:
+
+- at least two lossy lines of the current connection are at most 15 min old;
+- the newest is at most 15 min old and its N rose over the previous lossy line's on
+  that connection. The previous line itself may be older than the window.
+
+N stays reported as the lifetime figure, alongside a count of the connection's lossy
+lines in the window.
+
+readsb's host-only `Name resolution for <host> failed` line (net_io.c:626-633) is
+matched for every configured feed on that host. readsb resolves only for a connector
+that is not connected (:740, :755), so the line never replaces an established state.
+It closes a feed whose state is unknown or already closed. "Ignoring this DNS reply"
+(:662-672) abandons the attempt and is also a closed line. "Attempting connection"
+(:684) and the TCP_NODELAY/keepalive notes (:277, :284) are known benign lines,
+ignored without a warning.
 
 The local pages all answer on the LAN (and through the owner's reverse proxy). piaware's
 `status.json` is served at `:8081/status.json`, **outside** the `/skyaware/` path a

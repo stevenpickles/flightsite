@@ -4082,19 +4082,21 @@ slices:
     objective: "Issues #375 and #376, follow-ups of slice 127. #375: readsb's 'Bad connection, dropping data (connection lost N% of data)' reports N as a lifetime share of the connection, so the 1.0% threshold on it was coarse. #376: readsb's host-only 'Name resolution for <host> failed' line was never matched, and 'Ignoring this DNS reply' warned indefinitely as unrecognised. Fable ruling: a per-interval rate is not derivable from readsb's lines (the bytes offered are not logged; the print precision swamps it), so publish no current %; keep adsb_out_loss_pct as the lifetime figure, add a windowed lossy-line count, and degrade on the count or on a rise in N."
     scope:
       - "backend/src/flightsite/feeders/ultrafeeder.py: keep the current connection's lossy lines; degraded while connected when >= 2 of them are within LOSSY_RECENT_MS, or the newest is within it and its N rose over the previous lossy line's on the same connection; LOSSY_DEGRADED_PCT removed; detail.adsb_out_lossy_lines_recent added; message names the reason"
-      - "beast_line_matcher selects 'Name resolution for <host> failed:' by host alone (every feed on that host); classify_beast_line classes it closed"
-      - "new BENIGN kind for 'Ignoring this DNS reply', 'Attempting connection', 'Unable to set TCP_NODELAY' / 'Unable to set keepalive': ignored without a warning"
+      - "beast_line_matcher selects 'Name resolution for <host> failed:' by host alone (every feed on that host); classify_beast_line classes it closed; it never replaces an established state (held or earlier in the same read), since readsb resolves only for a connector that is not connected"
+      - "'Ignoring this DNS reply' (host and port; an abandoned connect attempt) classed closed"
+      - "new BENIGN kind for 'Attempting connection', 'Unable to set TCP_NODELAY' / 'Unable to set keepalive': ignored without a warning"
       - "fixtures/readsb_beast_lines.tsv extended from readsb net_io.c at bc57f2dd (cited by line)"
       - "docs: module docstring, docs/API.md feeder section, ADR-0017 amendment note"
     out_of_scope:
       - "any numeric current loss rate"
       - "frontend changes (detail is rendered generically)"
-      - "the 'port <n>' substring match (a port that is a prefix of another)"
+      - "the 'port <n>' / host substring matching (a port or host that is a prefix of another): #406"
     acceptance_criteria:
       - "a single lossy line, whatever its N, leaves an open output up"
       - "two lossy lines of the current connection within 15 min, or a recent line whose N rose, read degraded with the reason in the message"
       - "the read overlap neither double-counts a lossy line nor compares it with itself"
-      - "a host-only DNS failure reads every configured feed on that host as down and leaves other hosts alone"
+      - "a host-only DNS failure reads every feed on that host that is not established as down, leaves an open feed on that host up, and leaves other hosts alone"
+      - "an 'Ignoring this DNS reply' line reads a sinkholed feed as down"
       - "benign lines keep the verdict and log no warning"
     required_tests: ["pytest tests/feeders"]
     expected_artifacts:
@@ -4105,7 +4107,7 @@ slices:
       - docs/adr/0017-feeder-status-sources.md
     preferred_agent: opus
     risk_level: low
-    notes: "Follows #372 (slice 127). readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: dropHalfUntil (:1530-1551) prints N with %4.1f, when now > dropHalfAntiSpam (then +300 s; 10 s --debug net; 2 s --debug flush) and the connection is over 10 s old; Name resolution failure (:628) is printed on every failed attempt unless silent_fail, not subject to the connect-error suppression. Known limitation: a DNS line for one connector on a shared host also reads a sibling feed whose connection is open as down until that feed's next state line (the ruling applies the line to every feed on the host)."
+    notes: "Follows #372 (slice 127). readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: dropHalfUntil (:1530-1551) prints N with %4.1f, when now > dropHalfAntiSpam (then +300 s; 10 s --debug net; 2 s --debug flush) and, without those debug flags, the connection is over 10 s old (:1534); Name resolution failure (:626-633) is printed on every failed attempt unless silent_fail, not subject to the connect-error suppression. serviceConnect runs only for a connector that is not connected (:740, :755), so a DNS line never describes a feed held as established: Fable review of PR #403 ruled it must not replace an established state. 'Ignoring this DNS reply' (:662-672) abandons the attempt; Fable ruled it closed, not benign (a sinkholed feed logs nothing else). The rise rule needs a recent newest line (endorsed); the previous line may be outside the window."
 
 
 

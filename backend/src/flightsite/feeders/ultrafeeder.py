@@ -44,12 +44,19 @@ into one of four kinds (:func:`classify_beast_line`; the wording is readsb's
     ``Couldn't send any data … disconnecting``, ``send() weirdness``,
     ``No data or heartbeat received … reconnecting``, ``Socket Error``, the
     connect attempts ``Connection to <host> … port <n> failed …`` /
-    ``… timed out.``, and ``Name resolution for <host> failed: <reason>``
-    (``serviceConnect``, net_io.c:628). That one names no port: it is a
-    failure to connect, and it applies to every configured feed on that host
-    (issue #376). readsb resolves only when a connector reconnects, so a
-    sibling feed whose own connection is still open also reads closed until
-    its next state line.
+    ``… timed out.``, ``<host> port <n>: Ignoring this DNS reply: <addr>``
+    (net_io.c:662-672: a ``0.0.0.0`` or ``::`` answer, e.g. a Pi-hole
+    sinkhole, abandons the attempt; the next one tries the next address if
+    there is one, otherwise readsb resolves again), and ``Name resolution for
+    <host> failed: <reason>`` (``serviceConnect``, net_io.c:626-633). That
+    last one names no port, so it is matched for every configured feed on
+    that host (issue #376). ``serviceConnect`` runs only for a connector that
+    is not connected (net_io.c:740, :755), and a failed resolve returns before
+    any socket exists, so the line can never describe a feed whose newest
+    state line is ``established``: it belongs to a sibling on the same host.
+    It therefore never replaces an established state, whether held from an
+    earlier read or set earlier in the same one; it closes a feed whose
+    state is unknown or already closed.
 ``lossy``
     ``<host> port <n>: Bad connection, dropping data (connection lost N% of
     data) (suppress msg for 300 s)``. A warning on a connection that stays
@@ -61,15 +68,14 @@ into one of four kinds (:func:`classify_beast_line`; the wording is readsb's
     and printed ``%4.1f``. ``dropHalfUntil`` prints the line only when the
     client's anti-spam time has passed (``now > dropHalfAntiSpam``, which it
     then sets 300 s ahead; 10 s under ``--debug net``, 2 s under ``--debug
-    flush``) and never in the connection's first 10 s (net_io.c:1532-1543).
+    flush``) and, without those debug flags, never in the connection's first
+    10 s (net_io.c:1532-1543).
     So readsb writes one line about every 300 s while the trouble lasts, and
     one line for a single short episode.
 ``benign``
     readsb's known notes that say nothing about the state. They are ignored
-    without a warning (issue #376): ``Ignoring this DNS reply: <addr>``
-    (net_io.c:670; a ``0.0.0.0`` or ``::`` answer, e.g. from a Pi-hole, is
-    skipped and the next address is tried on the next attempt),
-    ``Attempting connection to …`` (net_io.c:684, ``--debug net`` only), and
+    without a warning (issue #376): ``Attempting connection to …``
+    (net_io.c:684, ``--debug net`` only), and
     ``Unable to set TCP_NODELAY`` / ``Unable to set keepalive`` on a fresh
     socket (``setSockopts``, net_io.c:277-284).
 
@@ -99,7 +105,8 @@ connection and, while that connection is up, reads ``degraded`` when either
   :data:`LOSSY_RECENT_MS` old: readsb wrote a second warning at least 300 s
   after the first, so the trouble persisted or came back; or
 - the newest is at most :data:`LOSSY_RECENT_MS` old and its ``N`` is higher
-  than the previous lossy line's on the same connection: the share lost grew
+  than the previous lossy line's on the same connection, however old that one
+  is: the share lost grew
   between them, so the output lost more than its lifetime average in that
   interval.
 
@@ -230,8 +237,8 @@ def beast_line_matcher(host: str, beast_port: int) -> Callable[[str], bool]:
 
     A line names the host and the port, except readsb's name-resolution
     failure, which names the host only (net_io.c:628). That line is selected
-    for every feed on the host: each feed's connector resolves the name on
-    its own, and none of them can connect while resolution fails (issue #376).
+    for every feed on the host (issue #376); the probe then applies it only to
+    a feed that is not held as established (see :func:`is_dns_failure`).
     """
     port_marker = f"port {beast_port}"
     dns_marker = f"Name resolution for {host} failed:"
@@ -267,16 +274,17 @@ _CLOSED_MARKERS: Final = (
     "(Insufficient bandwidth?): disconnecting:",
     "reconnecting:",  # "No data or heartbeat received for N seconds, reconnecting:"
     "Socket Error:",  # --debug net only
+    # serviceConnect on a connector that is not connected (net_io.c:662-672):
+    # a 0.0.0.0 / :: answer abandons the attempt. Names host and port.
+    ": Ignoring this DNS reply:",
 )
-#: serviceConnect (net_io.c:628): "Name resolution for <host> failed: <gai
-#: error>". No port; a failure to connect.
+#: serviceConnect (net_io.c:626-633): "Name resolution for <host> failed:
+#: <gai error>". No port; a failure to connect of a connector on that host.
 _DNS_FAILED: Final = re.compile(r"Name resolution for \S+ failed:")
 #: Known notes that say nothing about the connection's state (issue #376):
-#: serviceConnect's skipped 0.0.0.0 / :: answer (net_io.c:670) and its
-#: --debug net "Attempting connection" (net_io.c:684), and setSockopts on a
-#: fresh socket (net_io.c:277-284).
+#: serviceConnect's --debug net "Attempting connection" (net_io.c:684), and
+#: setSockopts on a fresh socket (net_io.c:277-284).
 _BENIGN_MARKERS: Final = (
-    ": Ignoring this DNS reply:",
     ": Attempting connection to ",
     ": Unable to set TCP_NODELAY:",
     ": Unable to set keepalive:",
@@ -311,6 +319,16 @@ def classify_beast_line(line: str) -> tuple[BeastLineKind, float | None]:
     ):
         return BeastLineKind.CLOSED, None
     return BeastLineKind.UNRECOGNISED, None
+
+
+def is_dns_failure(line: str) -> bool:
+    """Whether a matched line is readsb's host-only name-resolution failure.
+
+    It is ``closed``, but it may be a sibling connector's on the same host, and
+    it can never be about a connector that is connected (net_io.c:740, :755,
+    :626-633), so it never replaces an ``established`` state.
+    """
+    return _DNS_FAILED.search(line) is not None
 
 
 @dataclass(frozen=True, slots=True)
@@ -450,6 +468,9 @@ class UltrafeederProbe:
                     )
                 seen.add(key)
             else:
+                if is_dns_failure(line.text) and self._established(state_line):
+                    # A sibling connector's failure on the same host (issue #376).
+                    continue
                 state_line = line
                 # A lossy line before a state line belongs to an earlier connection.
                 lossy_lines = []
@@ -461,6 +482,13 @@ class UltrafeederProbe:
         for lossy, pct in lossy_lines:
             self._apply_lossy_line(lossy, pct, first=first, matched=len(lines))
         return True, False
+
+    def _established(self, state_line: LogLine | None) -> bool:
+        """Whether the state so far is ``established``: this read's newest state
+        line if it has one, otherwise the state held from earlier reads."""
+        if state_line is not None:
+            return classify_beast_line(state_line.text)[0] is BeastLineKind.ESTABLISHED
+        return self._adsb_out is not None and self._adsb_out.connected is True
 
     def _apply_state_line(self, line: LogLine, *, first: bool, matched: int) -> None:
         """Take an established/closed line as the state unless an applied one is newer."""
@@ -667,6 +695,7 @@ __all__ = [
     "UltrafeederProbe",
     "beast_line_matcher",
     "classify_beast_line",
+    "is_dns_failure",
     "mlat_stats_path",
     "parse_mlat_stats",
 ]

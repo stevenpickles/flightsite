@@ -1479,12 +1479,16 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
   Only readsb's "Connection established" and its real close/failure lines (remote
-  disconnect, send error or timeout, failed or timed-out connect, and "Name resolution
-  for <host> failed") set `connected` and `since`; any other matched line leaves them
-  as they were. The name-resolution line names no port, so it applies to every
-  configured feed on that host (slice 140, issue #376). readsb's known notes that say
-  nothing about the state ("Ignoring this DNS reply", "Attempting connection", "Unable
-  to set TCP_NODELAY" / "Unable to set keepalive") are ignored without a warning.
+  disconnect, send error or timeout, failed or timed-out connect, an abandoned attempt
+  on an "Ignoring this DNS reply" answer such as a 0.0.0.0 sinkhole, and "Name
+  resolution for <host> failed") set `connected` and `since`; any other matched line
+  leaves them as they were. The name-resolution line names no port, so it is matched
+  for every configured feed on that host (slice 140, issue #376). readsb resolves only
+  for a connector that is not connected, so the line never replaces an established
+  state, which means it belongs to a sibling feed on the same host. It closes a feed
+  whose state is unknown or already closed. readsb's known notes that say nothing
+  about the state ("Attempting connection", "Unable to set TCP_NODELAY" / "Unable to
+  set keepalive") are ignored without a warning.
   readsb's "Bad connection, dropping data (connection lost N% of data)" warning is on
   an open connection and never makes the feed `down` (slice 127, issue #369). `N` is a
   lifetime share of the connection, cumulative since it opened, and is reported as
