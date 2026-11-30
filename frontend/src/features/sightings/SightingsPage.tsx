@@ -62,6 +62,7 @@ import {
   type SeenAircraftSortKey,
   type SeenTypeSortKey,
 } from "@/lib/api/analytics";
+import { isQueryBudgetExceeded } from "@/lib/api/queryBudget";
 import { useReceiverQuery } from "@/lib/api/receiver";
 import {
   useSightingListQuery,
@@ -69,6 +70,18 @@ import {
 } from "@/lib/api/sightings";
 
 const item = requireNavItem("/sightings");
+
+/** What to say when the server stopped a list at its read-statement budget
+ * (`503 query_budget_exceeded`, slice 122), by grouping. Chosen from the
+ * error's `code`, never its message. */
+const OVER_BUDGET_MESSAGE: Record<SightingsGroup, string> = {
+  sightings:
+    "This sort is too slow over this window, so the server stopped it. Narrow the window, or sort by time.",
+  aircraft:
+    "This list is too slow to build over this window, so the server stopped it. Narrow the window, or change the sort.",
+  types:
+    "This list is too slow to build over this window, so the server stopped it. Narrow the window, or change the sort.",
+};
 
 /** What a list query exposes to the shared loading/error/empty frame. */
 interface ListQueryLike {
@@ -88,6 +101,9 @@ interface ListFrameProps {
   what: string;
   loadingLabel: string;
   emptyMessage: string;
+  /** Shown instead of the generic failure when the server stopped the
+   * request at its budget. */
+  overBudgetMessage: string;
   page: number;
   onBackToFirstPage: () => void;
   children: ReactNode;
@@ -103,10 +119,12 @@ function ListFrame({
   what,
   loadingLabel,
   emptyMessage,
+  overBudgetMessage,
   page,
   onBackToFirstPage,
   children,
 }: ListFrameProps) {
+  const overBudget = isQueryBudgetExceeded(query.error);
   if (query.isPending) {
     return (
       <p role="status" className="text-sm text-muted-foreground">
@@ -117,7 +135,11 @@ function ListFrame({
   if (rowCount === undefined) {
     return (
       <QueryErrorState
-        message={`Could not load ${what}: ${query.error?.message ?? "the request failed"}`}
+        message={
+          overBudget
+            ? overBudgetMessage
+            : `Could not load ${what}: ${query.error?.message ?? "the request failed"}`
+        }
         onRetry={() => void query.refetch()}
         isRetrying={query.isFetching}
       />
@@ -127,7 +149,11 @@ function ListFrame({
     <>
       {query.isError && (
         <QueryErrorBanner
-          message={`Could not refresh ${what}: ${query.error?.message ?? "the request failed"}.`}
+          message={
+            overBudget
+              ? overBudgetMessage
+              : `Could not refresh ${what}: ${query.error?.message ?? "the request failed"}.`
+          }
           onRetry={() => void query.refetch()}
           isRetrying={query.isFetching}
         />
@@ -226,7 +252,10 @@ export function SightingsPage() {
       : group === "aircraft"
         ? aircraftQuery
         : typesQuery;
-  useResponseTimer(activeQuery.isFetching, requestKey, slowResponse.record);
+  // A budget abort counts as slow however fast the 503 came back (slice 122).
+  useResponseTimer(activeQuery.isFetching, requestKey, slowResponse.record, {
+    overBudget: isQueryBudgetExceeded(activeQuery.error),
+  });
   const autoRefreshPaused = state.page === 1 && slowResponse.slow;
 
   const units = receiverQuery.data?.units ?? "aviation";
@@ -331,6 +360,7 @@ export function SightingsPage() {
             what="the sightings log"
             loadingLabel="Loading sightings…"
             emptyMessage="No sightings match this window and these filters."
+            overBudgetMessage={OVER_BUDGET_MESSAGE.sightings}
             page={state.page}
             onBackToFirstPage={() => setState({ page: 1 })}
           >
@@ -379,6 +409,7 @@ export function SightingsPage() {
             rowCount={aircraftQuery.data?.items.length}
             what="the aircraft list"
             loadingLabel="Loading aircraft…"
+            overBudgetMessage={OVER_BUDGET_MESSAGE.aircraft}
             emptyMessage={
               state.type === undefined
                 ? "No aircraft were heard in this window."
@@ -416,6 +447,7 @@ export function SightingsPage() {
           rowCount={typesQuery.data?.items.length}
           what="the type list"
           loadingLabel="Loading types…"
+          overBudgetMessage={OVER_BUDGET_MESSAGE.types}
           emptyMessage="No aircraft with a known type were heard in this window."
           page={state.page}
           onBackToFirstPage={() => setState({ page: 1 })}

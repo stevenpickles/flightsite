@@ -13,6 +13,7 @@ import { renderApp } from "@/test/test-utils";
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function lastFetchedUrl(fetchMock: ReturnType<typeof vi.fn>): URL {
@@ -222,6 +223,114 @@ describe("AircraftPage", () => {
     expect(lastSeen.tagName).toBe("TIME");
     expect(lastSeen).toHaveAttribute("datetime", "2026-08-30T22:41:55.000Z");
     expect(lastSeen.getAttribute("title")).toContain("2026-08-30T22:41:55");
+  });
+
+  it("pauses auto-refresh while the list answers slowly, and resumes on a fast sort (slice 122)", async () => {
+    const { fetchMock } = installAircraftApiMock({
+      list: {
+        items: [aircraftListRow()],
+        total: 1,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    // Every `sort=registration` response "takes" three seconds.
+    let offsetMs = 0;
+    const realNow = Date.now.bind(Date);
+    vi.spyOn(Date, "now").mockImplementation(() => realNow() + offsetMs);
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const response = await fetchMock(input, init);
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/aircraft" &&
+          url.searchParams.get("sort") === "registration"
+        ) {
+          offsetMs += 3_000;
+        }
+        return response;
+      },
+    );
+    const user = userEvent.setup();
+    renderApp("/aircraft");
+    await screen.findByText("N302DN");
+    expect(screen.queryByTestId("auto-refresh-paused")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Tail" }));
+
+    const note = await screen.findByTestId("auto-refresh-paused");
+    expect(note).toHaveAttribute("role", "status");
+    expect(screen.getByRole("button", { name: /^refresh$/i })).toHaveAttribute(
+      "title",
+      "Fetch the latest data now",
+    );
+
+    await user.click(screen.getByRole("button", { name: "ICAO" }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByTestId("auto-refresh-paused"),
+      ).not.toBeInTheDocument();
+    });
+    expect(screen.getByRole("button", { name: /^refresh$/i })).toHaveAttribute(
+      "title",
+      "Refreshes automatically every 30s",
+    );
+  });
+
+  it("says what to change and stops polling when the server stops the list at its budget (slice 122)", async () => {
+    const { fetchMock } = installAircraftApiMock({
+      list: {
+        items: [aircraftListRow()],
+        total: 1,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    const overBudget = vi.fn(
+      () =>
+        new Response(
+          JSON.stringify({
+            error: {
+              code: "query_budget_exceeded",
+              message: "Server-side wording the page must not depend on.",
+              detail: null,
+            },
+          }),
+          { status: 503, headers: { "Content-Type": "application/json" } },
+        ),
+    );
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/aircraft" &&
+          url.searchParams.get("sort") === "registration"
+        ) {
+          // Answered at once: a budget abort pauses however fast it is.
+          return overBudget();
+        }
+        return fetchMock(input, init);
+      },
+    );
+    const user = userEvent.setup();
+    renderApp("/aircraft");
+    await screen.findByText("N302DN");
+
+    await user.click(screen.getByRole("button", { name: "Tail" }));
+
+    // A new sort has no rows of its own yet, so the failure is the list.
+    const banner = await screen.findByTestId(/^query-error-(banner|state)$/);
+    expect(banner).toHaveTextContent(/change the sort or narrow the search/i);
+    expect(banner).not.toHaveTextContent(/server-side wording/i);
+    expect(await screen.findByTestId("auto-refresh-paused")).toBeVisible();
+    expect(screen.getByRole("button", { name: /^refresh$/i })).toHaveAttribute(
+      "title",
+      "Fetch the latest data now",
+    );
+    expect(overBudget).toHaveBeenCalledTimes(1);
   });
 
   it("says how old the table is and fetches again on demand (R2-03)", async () => {

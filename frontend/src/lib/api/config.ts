@@ -228,6 +228,16 @@ export interface FlightSiteConfig {
   self_alerts?: SelfAlertsConfig;
   /** Absent from a backend older than roadmap slice 111. */
   webhook?: WebhookConfig;
+  /** Absent from a backend older than roadmap slice 122. No Settings-page
+   * control edits it; it is listed so the document type stays complete. */
+  history?: HistoryConfig;
+}
+
+/** The `history` section (slice 122, ADR-0020): seconds one request to a
+ * slow list endpoint may spend in SQLite before the server stops it with
+ * `503 query_budget_exceeded`. */
+export interface HistoryConfig {
+  query_budget_s: number;
 }
 
 /** `GET`/`PUT /api/internal/config` response envelope. `secrets_set` reports

@@ -14,6 +14,15 @@ afterEach(() => {
   focusManager.setFocused(undefined);
 });
 
+/** `503 query_budget_exceeded`, as the backend sends it (slice 122). */
+const BUDGET_BODY = {
+  error: {
+    code: "query_budget_exceeded",
+    message: "Server-side wording the page must not depend on.",
+    detail: null,
+  },
+};
+
 function lastFetchedSightingsUrl(fetchMock: ReturnType<typeof vi.fn>): URL {
   const calls = fetchMock.mock.calls as [string][];
   const match = [...calls]
@@ -457,6 +466,77 @@ describe("SightingsPage", () => {
     );
     // A short (< limit) page means there is no next page.
     expect(screen.getByRole("button", { name: /next/i })).toBeDisabled();
+  });
+
+  it("says what to change and stops polling when the server stops the log at its budget (slice 122)", async () => {
+    const { fetchMock } = installSightingsApiMock({
+      list: {
+        items: [sightingRow()],
+        total: null,
+        limit: PAGE_SIZE,
+        offset: 0,
+      },
+    });
+    const overBudget = vi.fn(
+      () =>
+        new Response(JSON.stringify(BUDGET_BODY), {
+          status: 503,
+          headers: { "Content-Type": "application/json" },
+        }),
+    );
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input.toString(), "http://localhost");
+        if (
+          url.pathname === "/api/v1/sightings" &&
+          url.searchParams.get("sort") === "tail"
+        ) {
+          // Answered at once: a budget abort pauses however fast it is.
+          return overBudget();
+        }
+        return fetchMock(input, init);
+      },
+    );
+    const user = userEvent.setup();
+    renderApp("/sightings");
+    await screen.findByText("N302DN");
+
+    await user.click(screen.getByRole("button", { name: "Tail / callsign" }));
+
+    // A new sort has no rows of its own yet, so the failure is the list.
+    const banner = await screen.findByTestId(/^query-error-(banner|state)$/);
+    expect(banner).toHaveTextContent(/narrow the window, or sort by time/i);
+    // Chosen from the code, never the server's message.
+    expect(banner).not.toHaveTextContent(BUDGET_BODY.error.message);
+    expect(await screen.findByTestId("auto-refresh-paused")).toBeVisible();
+    expect(screen.getByRole("button", { name: /^refresh$/i })).toHaveAttribute(
+      "title",
+      "Fetch the latest data now",
+    );
+    expect(overBudget).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the window and the sort when a grouped list is stopped at its budget (slice 122)", async () => {
+    const { fetchMock } = installSightingsApiMock({});
+    vi.stubGlobal(
+      "fetch",
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(input.toString(), "http://localhost");
+        if (url.pathname === "/api/v1/analytics/aircraft") {
+          return new Response(JSON.stringify(BUDGET_BODY), {
+            status: 503,
+            headers: { "Content-Type": "application/json" },
+          });
+        }
+        return fetchMock(input, init);
+      },
+    );
+    renderApp("/sightings?group=aircraft&preset=t0&sort=type&order=asc");
+
+    const state = await screen.findByTestId("query-error-state");
+    expect(state).toHaveTextContent(/narrow the window, or change the sort/i);
+    expect(await screen.findByTestId("auto-refresh-paused")).toBeVisible();
   });
 
   it("keeps the log on screen and offers a retry when a refresh fails (R2-04)", async () => {
