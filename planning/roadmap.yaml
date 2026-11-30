@@ -3652,7 +3652,8 @@ slices:
       - "alerts/engine.py: sightings_here is None while the cache has not resolved the airframe; once resolved it is the cache's count plus one, or the count itself when the cache read it after the worker opened this sighting"
       - "alerts/evaluator.py and model.py: a rare_aircraft condition fails on an unknown count"
       - "metadata repository/cache/service: carry the airframe's latest sighting id beside sighting_count so the engine can tell whether the count already includes the open sighting"
-      - "regression tests for the appear-before-resolution ordering, exactly-once firing, locally_rare thresholds and a cache resolved after the sighting opened"
+      - "alerts/engine.py: an aircraft whose sighting has no ids yet stays in the re-evaluation set, so a count read between the worker's commit and its id assignment is re-answered"
+      - "regression tests for the appear-before-resolution ordering, exactly-once firing, locally_rare thresholds, a cache resolved after the sighting opened, a return inside the closure gap, a restart-recovered sighting and the commit-to-id window"
     out_of_scope:
       - "rewriting or deleting historical alert_matches (a clean-up is proposed in the PR only)"
       - "re-validating pending proposals of non-rarity rules"

@@ -36,12 +36,13 @@ in size, and that is fine — the property that matters is that a burst of ten
 updates for one aircraft costs one evaluation, and that evaluating one aircraft
 never costs a pass over the other 499. Cost is ``O(changed * rules)``.
 
-The re-evaluation set is the aircraft whose metadata the cache had not resolved
-when they were last looked at. Every condition is a requirement and an unknown
-input fails it (:mod:`flightsite.alerts.evaluator`), so a military aircraft
-must not be decided against on the half-second before its classification
-arrives. Keeping the set explicit rather than re-scanning the live set is what
-keeps "no full rescan per update" true even for that repair.
+The re-evaluation set is the aircraft whose metadata the cache had not resolved,
+or whose sighting the persistence worker had not given ids yet, when they were
+last looked at. Every condition is a requirement and an unknown input fails
+it (:mod:`flightsite.alerts.evaluator`), so a military aircraft must not be
+decided against on the half-second before its classification arrives. Keeping
+the set explicit rather than re-scanning the live set is what keeps "no full
+rescan per update" true even for that repair.
 
 The match lifecycle
 -------------------
@@ -195,6 +196,14 @@ class AircraftAlertState:
     #: True while the metadata cache had not resolved this airframe at the last
     #: evaluation, which is what puts it in the re-evaluation set.
     awaiting_metadata: bool = True
+    #: True while the persistence worker had not assigned this sighting its
+    #: ids at the last evaluation. Also a re-evaluation reason: until the id
+    #: is known the engine cannot tell whether the cache's sighting count
+    #: already includes this sighting (:func:`_sightings_here`), so a count
+    #: read in the instant between the worker's commit and its id assignment
+    #: comes out one high — and an aircraft that then never updates again must
+    #: still get its rarity answered with the right figure (issue #360).
+    awaiting_sighting: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -644,10 +653,11 @@ class AlertEngine:
                 continue
             else:
                 wanted[event.icao] = None
-        # The repair pass: aircraft whose metadata was still unresolved when
-        # they were last looked at. See the module docstring.
+        # The repair pass: aircraft whose metadata was still unresolved, or
+        # whose sighting had no ids yet, when they were last looked at. See
+        # the module docstring.
         for icao, state in self._states.items():
-            if state.awaiting_metadata or state.pending:
+            if state.awaiting_metadata or state.awaiting_sighting or state.pending:
                 wanted.setdefault(icao, None)
         return list(wanted)
 
@@ -725,6 +735,7 @@ class AlertEngine:
             )
             state.sighting_id = sighting_id
         state.awaiting_metadata = not subject.metadata_resolved
+        state.awaiting_sighting = sighting_id is None
         return state
 
     # --------------------------------------------------------- the write leg
