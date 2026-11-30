@@ -120,8 +120,32 @@ Non-2xx responses use a single shape:
 ```
 
 `code` is a stable machine-readable slug (`bad_request`, `not_found`,
-`validation_error`, `conflict`, `unavailable`, `internal_error`). Validation errors
-put field details in `detail`. Secrets never appear in error output.
+`validation_error`, `conflict`, `unavailable`, `internal_error`,
+`query_budget_exceeded`). Validation errors put field details in `detail`. Secrets
+never appear in error output.
+
+**`503 query_budget_exceeded`** (slice 122, [ADR-0020](adr/0020-read-statement-budget.md)).
+The list endpoints that can sort all of history — `GET /api/v1/sightings` (§3.7),
+`GET /api/v1/aircraft` (§3.5), `GET /api/v1/analytics/aircraft` and
+`GET /api/v1/analytics/types` (§3.8) — run their queries under a read-statement budget
+(`history.query_budget_s`, default 10 s). The budget covers every query of the request
+together. A request that runs past it is stopped and answered with:
+
+```json
+{
+  "error": {
+    "code": "query_budget_exceeded",
+    "message": "This list took too long to build and was stopped. Narrow the time window, change the sort, or narrow the search.",
+    "detail": null
+  }
+}
+```
+
+It is not transient, so there is no `Retry-After`: the same request over the same
+history fails the same way. Change the request instead (a shorter window, an indexed
+sort such as `started_at`, a narrower `q`). Read `code`; the `message` is fixed human
+text and may be reworded. Each abort is counted in `counters.query_budget_aborts` (§3.1,
+§3.11). No other endpoint is budgeted.
 
 ### 2.6 Provenance representation
 
@@ -443,6 +467,12 @@ matching rows rather than the size of history.
 alerts or places — that is a deferred non-goal (SPEC §79); SPEC §37 scopes search to
 the list page it is typed on. `GET /api/v1/sightings` has its own `q` (§3.7).
 
+**Budget.** `GET /api/v1/aircraft` runs under the read-statement budget (§2.5, slice
+122): the page query and the count share one deadline. Past it the answer is `503
+query_budget_exceeded`. There is no window on this list, so the remedy is a different
+sort or a narrower `q`. `GET /api/v1/aircraft/{icao}` and
+`GET /api/v1/aircraft/{icao}/sightings` are not budgeted.
+
 Lifetime record block (SPEC §53):
 
 ```json
@@ -496,6 +526,11 @@ size class to include.
 
 `from` and `to` accept full ISO-8601 datetimes (not only calendar days) and bound
 `started_at`. A value without a timezone is interpreted as UTC rather than rejected.
+
+**Budget.** `GET /api/v1/sightings` runs under the read-statement budget (§2.5, slice
+122). The text sorts (`tail`, `aircraft_type`, `operator`) over a long window are the
+requests that can reach it; past it the answer is `503 query_budget_exceeded`, and the
+remedy is a shorter window or a time sort. `GET /api/v1/sightings/{id}` is not budgeted.
 
 **`icao` and `q`.** `icao` is an **exact** match on a lowercase six-hex-digit address
 (`^[0-9a-f]{6}$`; anything else is a `422`), unchanged since slice 030. `q` (slice 083)
@@ -869,6 +904,8 @@ standard `preset` / `from` / `to`.
   airframe — rather than every sighting.
 - An airframe no registry gives a type counts in `unique_aircraft` and appears
   in `aircraft`, and belongs to no row of `types`.
+- **Budget.** `aircraft` and `types` run under the read-statement budget (§2.5, slice
+  122); past it the answer is `503 query_budget_exceeded`. `counts` is not budgeted.
 
 A `rarity` response's `rare_types` rows carry `description` (slice 097), the same
 long-form type name a `top-types` row does, `null` when no imported airframe of
@@ -1136,6 +1173,10 @@ Two contract details worth knowing:
   `unreachable`; the path is never published. `recent_errors` gains a `feeders`
   category (loggers under `flightsite.feeders`) and `counters` a
   `feeder_poll_failures` counter.
+- `counters.query_budget_aborts` (slice 122) counts the list requests answered
+  `503 query_budget_exceeded` (§2.5). It is a count only: which list and sort was slow
+  is in the warning log line (endpoint, sort key, elapsed time), and the statement and
+  its parameters are recorded nowhere.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 

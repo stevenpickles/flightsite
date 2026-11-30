@@ -113,6 +113,10 @@ saving, with nothing to restart.
 So does `webhook.*` (slice 111). The delivery service reads the section on every
 message, so a new URL, scope or header is used by the next alert after you save.
 
+So does `history.query_budget_s` (slice 122). The list endpoints read it on every
+request, so the next request after you save runs under the new budget, with nothing to
+restart.
+
 ### Needs a restart
 
 | Setting | Why |
@@ -250,6 +254,25 @@ kept indefinitely, so the database grows for as long as you run it — measured 
 envelope. Neither figure is tunable from here: this setting only moves the
 high-resolution telemetry window, which is a fixed-size fraction of the total. Plan
 storage from [DATA_MODEL.md §9](DATA_MODEL.md) instead.
+
+### `history` — list query budget (slice 122)
+
+| Key | Type | Default | Notes |
+|---|---|---|---|
+| `query_budget_s` | float, **1–120** | `10.0` | Seconds one request to a slow history list may spend in the database before it is stopped |
+
+Applies to `/api/v1/sightings`, `/api/v1/aircraft` and the two "seen" lists
+(`/api/v1/analytics/aircraft`, `/api/v1/analytics/types`), the lists that can sort all of
+history ([ADR-0020](adr/0020-read-statement-budget.md)). A request that runs past the
+budget is stopped and answered with `503 query_budget_exceeded`. The Sightings and
+Aircraft pages then say to narrow the window or change the sort, and pause their
+auto-refresh. The deadline covers every query of one request, not each query on its own.
+Nothing else is limited, including the detail pages and background work.
+
+Read on every request: a change applies to the next request, with no restart. There is
+no Settings-page control. The default leaves fermi's slowest list (2.6 s on a Pi 5 with
+~380k sightings) a wide margin. Raise it only if slow storage makes ordinary sorts hit
+it; `query_budget_aborts` in the diagnostics counters says how often that happens.
 
 ### `map`
 
