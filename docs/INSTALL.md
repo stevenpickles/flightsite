@@ -482,6 +482,68 @@ Database migrations run automatically at startup. Take a backup first if you are
 upgrading across more than a patch release —
 see [BACKUP.md](BACKUP.md#before-upgrading).
 
+### 8.1 The upgrade that removes the false rarity alerts (rev 0021)
+
+Builds before the fix for issue #360 recorded a "First-ever aircraft" and a "Locally
+rare aircraft" match for almost every sighting. The first start of a build that
+contains migration 0021 deletes those matches permanently, along with their
+activity-feed entries and sighting-timeline events, and recomputes each sighting's
+alert severity. [DATA_MODEL.md §4.3.1](DATA_MODEL.md#431-purge-of-the-false-rarity-matches-rev-0021-slice-126)
+says exactly what is deleted.
+
+**Before you start:**
+
+- **Take a backup on the old version.** The migration cannot be undone except from a
+  backup. Run `docker compose exec -T flightsite-backend flightsite-backup create`
+  *before* you pull the new images.
+- **Check the free disk space.** The migration is one transaction, so SQLite keeps
+  every page it changes in the `-wal` file until the commit. It also writes a
+  temporary table of the matches it is working on. Have free space of about the
+  database's own size in `/opt/flightsite/data`. As an estimate, a 1.3 GB database
+  needs 0.6 to 0.8 GB of WAL plus about 100 MB of temporary table.
+- **Expect a slow first start.** The migration takes about a minute on a desktop. On
+  a Pi with a few months of history, estimate 3 to 5 minutes. Then, on the same
+  start, every day of the analytics rollups is rebuilt so that the "interesting"
+  counts match. Estimate another 30 to 60 s on a Pi. The backend does not answer its
+  health check until both have finished.
+
+**Start the backend on its own first:**
+
+```bash
+cd /opt/flightsite
+docker compose pull
+docker compose up -d flightsite-backend      # does not wait for the health check
+docker compose logs -f flightsite-backend    # optional: watch the migration
+until docker compose exec -T flightsite-backend python -c \
+  "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)" \
+  2>/dev/null; do sleep 10; done
+docker compose up -d                         # now starts the frontend too
+```
+
+In the logs, `Found N false rarity alert matches` marks the start of the purge.
+`Purged N false rarity alert matches on M sightings` means the purge has finished.
+The commit, the integrity check and the analytics rebuild follow. The loop ends when
+the backend answers. Then the upgrade is complete.
+
+**Why not a plain `docker compose up -d`:** the backend's health check
+(`start_period` 15 s, `interval` 30 s, `retries` 3) marks the container unhealthy
+roughly 75 to 105 s into a start that is still migrating. The frontend has
+`depends_on: condition: service_healthy`, so `docker compose up -d` stops with an
+error and leaves the frontend down. Nothing restarts the backend because of this:
+`restart: unless-stopped` does not restart a container for being unhealthy, so the
+migration carries on. Even if the container is killed, nothing is half-done. The
+migration is one transaction, so a kill rolls all of it back, and the next start
+runs it again from the beginning.
+
+**Afterwards (optional):**
+
+- **Get the space back.** Deleted rows leave free pages in the database file. To
+  return them to the filesystem, stop the stack and run `VACUUM` on the database.
+  This is optional, because SQLite reuses the free pages either way.
+- **The WAL file stays large.** The `-wal` file keeps its high-water size until a
+  truncating checkpoint. The hourly database maintenance does one once the file is
+  over its size threshold. So does a clean shutdown, when the last connection closes.
+
 ---
 
 ## 9. Troubleshooting
