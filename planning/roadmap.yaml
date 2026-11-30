@@ -4073,6 +4073,38 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "135"
+    title: "Alert rule and watchlist ids are never reused"
+    phase: 9
+    branch: "135-monotonic-rule-ids"
+    status: in_progress
+    depends_on: ["134"]
+    objective: "Issue #390: a rule created after the newest rule was deleted took the deleted rule's id (plain INTEGER PRIMARY KEY hands out max(id)+1) and inherited its per-sighting dedupe key rule:{id}, so it stayed silent for every aircraft the deleted rule had matched in its open sighting. Fix both layers: the engine forgets a deleted rule's keys, and rule and watchlist ids become monotonic."
+    scope:
+      - "alerts/engine.py: set_rules drops rule:{id} keys absent from the new set from every fired set, pending set and the adopted boot-time keys (delete only; an edited rule keeps its id and dedupe); docstring corrected"
+      - "alerts/model.py: rule_key()/RULE_KEY_PREFIX shared by the evaluator, the repository and the engine"
+      - "db/models.py: sqlite_autoincrement=True on AlertRule and Watchlist"
+      - "Alembic revision 0022: rebuild alert_rules and watchlists with AUTOINCREMENT inside rebuild.rebuilding() (foreign keys off outside a transaction, foreign_key_check, restored in a finally); resumable from sqlite_master (already AUTOINCREMENT: no-op; staging plus original: drop staging and restart; staging without original: rename only); sqlite_sequence raised over ids still referenced (alert_triggered dedupe keys, rule watchlist_id conditions); downgrade rebuilds back"
+      - "docs/DATA_MODEL.md §4.2 and the migration table; docs/DEVELOPMENT.md cascade note"
+    out_of_scope:
+      - "alert_matches.id reuse (a held notification can mark a reused match id up to 600 s later): filed separately"
+      - "e2e helper changes: each probe arms a fresh rule, which now always gets a new id"
+    acceptance_criteria:
+      - "deleting the newest rule and creating another gives a new id, and the new rule fires for an aircraft whose open sighting the deleted rule had matched"
+      - "an edited rule keeps its dedupe; a deleted rule's held proposal is dropped rather than failing its foreign key"
+      - "revision 0022 from the 0021 shape keeps every rule, watchlist, entry and match with its id, leaves no dangling reference, runs with foreign keys off and restores them"
+      - "a rerun after an interruption at each step lands on the clean upgrade's schema, rows and sequence marks"
+    required_tests: ["pytest (tests/db/test_migration_0022_monotonic_ids.py, tests/alerts/test_engine.py, tests/alerts/test_service.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/db/migrations/versions/rev_0022_monotonic_rule_and_watchlist_ids.py
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/db/models.py
+      - backend/tests/db/test_migration_0022_monotonic_ids.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Migration-bearing (rev 0022): fermi has alert_matches rows and runs foreign_keys=ON; backup first. Measured 0.22 s for 400,000 matches and 400,000 alert events on a desktop SSD; cost does not scale with the 1.3 GB file."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

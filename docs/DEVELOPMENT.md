@@ -469,7 +469,9 @@ Every FlightSite connection — the app writer, the readers, and the engine
 `DROP TABLE` is an implicit `DELETE` of every row, each checked against every child
 table that references it. On a table with unindexed children that is a full scan per
 parent row, and it fails anyway with `FOREIGN KEY constraint failed`. This took down a
-v0.6.0 upgrade (issue #178).
+v0.6.0 upgrade (issue #178). A child declared `ON DELETE CASCADE` is worse: the drop
+succeeds and silently deletes every child row (`watchlist_entries` under `watchlists`,
+revision 0022).
 
 A rebuild therefore goes through `flightsite.db.migrations.rebuild.rebuilding()`, which:
 
