@@ -110,8 +110,8 @@ export function NotificationsSection({ config }: NotificationsSectionProps) {
             <span className="text-xs text-muted-foreground">
               Once per sighting per matched alert rule (SPEC §48). An alert for
               an aircraft with no position yet waits for its first one, so
-              clicking the notification shows the aircraft; critical alerts are
-              shown at once.
+              clicking the notification shows the aircraft, whatever the alert's
+              severity.
             </span>
           </span>
         </label>

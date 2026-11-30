@@ -1141,8 +1141,8 @@ asserted by that client, once, immediately after the notification was constructe
 (`POST /api/internal/alerts/matches/{id}/notified`, §5) — never by the server when it
 broadcasts the event. A frame accepted by a socket is not a notification a person
 saw: permission may be denied, the severity may be muted, the tab may already have
-shown that event, or — since slice 133 (SPEC §48 owner amendment, 2026-11-30) — the
-client may be holding a non-critical notification until the aircraft has a position,
+shown that event, or — since slices 133–134 (SPEC §48 owner amendment, 2026-11-30) — the
+client may be holding a notification (of any severity) until the aircraft has a position,
 and drops it if the sighting ends without one. A match that was recorded but never
 notified therefore stays `false`, which is the honest answer rather than a missing one.
 

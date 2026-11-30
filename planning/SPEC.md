@@ -475,9 +475,10 @@ reason); clicking should open/select the aircraft in FlightSite where practical.
 > no aircraft and are never held. A held notification lives in the open tab only;
 > reloading the page forgets it. Implemented in slice 133.
 >
-> **Fable ruling, pending owner confirmation (2026-11-30).** Critical-severity alerts
-> (such as emergency squawks, §47) are not held: they are shown at once, position or
-> not, because being told promptly matters more than where the click lands.
+> **Owner amendment, 2026-11-30.** "No, the notification alert should be able to
+> pinpoint a plane on the live view map regardless of level." The hold above applies to
+> every severity, critical (such as emergency squawks, §47) included; no severity is
+> shown without a position. Implemented in slice 134.
 
 # 49. Interesting Aircraft Panel
 

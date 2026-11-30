@@ -511,9 +511,9 @@ describe("waiting for a position (slice 133)", () => {
   /** The default `sighting.close_s`, in milliseconds. */
   const CLOSE_MS = DEFAULT_SIGHTING_CLOSE_S * 1000;
 
-  function positionArrives(): void {
+  function positionArrives(icao = "ae1463"): void {
     useLiveAircraftStore.getState().applyDelta({
-      updated: [makeAircraft({ icao: "ae1463" })],
+      updated: [makeAircraft({ icao })],
       stale: [],
       removed: [],
     });
@@ -643,8 +643,8 @@ describe("waiting for a position (slice 133)", () => {
     expect(heldNotificationCount()).toBe(0);
   });
 
-  it("shows a critical alert at once, position or not", () => {
-    // An emergency squawk: being told promptly beats where the click lands.
+  it("holds a critical alert until a position, like any other severity", () => {
+    // Owner decision (SPEC §48): the click must pinpoint the plane at any level.
     installNotificationMock({ permission: "granted" });
     enableAll();
     useLiveAircraftStore.getState().applySnapshot({
@@ -658,10 +658,13 @@ describe("waiting for a position (slice 133)", () => {
       receiver: null,
     });
 
-    expect(dispatchAlertNotification(emergencySquawkEvent())).toBe("delivered");
+    expect(dispatchAlertNotification(emergencySquawkEvent())).toBe("held");
+    expect(heldNotificationCount()).toBe(1);
+    expect(lastNotification()).toBeUndefined();
+
+    positionArrives("4ca7b3");
     expect(heldNotificationCount()).toBe(0);
-    // Shown at once, so nothing about it is late.
-    expect(lastNotification()?.options.body).not.toContain("Alert raised");
+    expect(lastNotification()?.options.body).toContain("Alert raised");
   });
 
   it("counts a last known position the client already holds as somewhere to go", () => {
