@@ -3645,7 +3645,7 @@ slices:
     title: "Rarity alerts: an unresolved airframe is not first-ever"
     phase: 9
     branch: "125-rarity-alert-false-matches"
-    status: planned
+    status: merged
     depends_on: ["121"]
     objective: "Stop the First-ever and Locally rare rules matching airframes already recorded here: a rarity count the metadata cache has not resolved yet is unknown and fails the condition, and the deferred evaluation then uses the real count, firing once per sighting."
     scope:
