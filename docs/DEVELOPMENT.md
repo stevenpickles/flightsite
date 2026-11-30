@@ -440,6 +440,26 @@ if absent, add a column only if missing, drop an index only if present, clear a 
 staging table before recreating it. `flightsite.db.migrations.rebuild` provides the
 `has_table` / `has_index` / `has_column` predicates for exactly this.
 
+### Data-only revisions are atomic; DDL before the first DML may not be
+
+The rule above is about schema revisions. A **data-only revision** (one that only
+inserts, updates or deletes rows) run through `Database.upgrade_to` is atomic: it runs
+inside the `engine.begin()` transaction, so a failure rolls all of it back and
+`alembic_version` still names the older revision. A restart then re-runs it from the
+top over an untouched database. `test_a_failed_run_rolls_back_whole` in
+`tests/db/test_migration_0021_purge_false_rarity_matches.py` proves this for 0021.
+
+The guarantee covers the DML. Any DDL the revision issues before its first DML
+statement may fall outside that transaction: the sqlite3 driver opens its implicit
+transaction only at the first DML statement. In 0021 that DDL is only the temp-table
+drop and create, which is harmless: the revision drops any stray table before it
+creates one, so it can be re-run. A data revision that issues other DDL must make that
+DDL resumable as described above.
+
+A data revision should carry a rollback test like 0021's: make the run fail partway and
+assert that the database is unchanged and `alembic_version` still names the older
+revision.
+
 ### Rebuilding a table: disable foreign keys, then check them
 
 SQLite cannot alter a `CHECK` (or most constraints) in place, so widening one means

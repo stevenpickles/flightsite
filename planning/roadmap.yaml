@@ -3843,6 +3843,31 @@ slices:
     risk_level: low
     notes: "Closes #362. Follow-up to slice 124 (#358)."
 
+  - id: "130"
+    title: "Docs: data-revision atomicity; the upgrade waits on /ready"
+    phase: 9
+    branch: "130-migration-atomicity-ready-check"
+    status: merged
+    depends_on: ["126"]
+    objective: "Document that data-only Alembic revisions are atomic while DDL before the first DML may not be, and make the INSTALL.md backend-first upgrade check /api/v1/ready once after the health loop."
+    scope:
+      - "docs/DEVELOPMENT.md: data-only revisions are atomic inside engine.begin(); DDL before the first DML may fall outside; a data revision carries a rollback test like 0021's"
+      - "docs/INSTALL.md section 8.1: keep polling /health (connection refused while migrating), then check /ready once: 200 = done, 503 = migration or integrity check failed, read the log and restore the backup"
+    out_of_scope:
+      - "code changes"
+      - "CHANGELOG.md"
+    acceptance_criteria:
+      - "the INSTALL.md section 8.1 block does not start the frontend when /ready answers 503"
+      - "DEVELOPMENT.md names the 0021 rollback test as the expectation for data revisions"
+    required_tests: []
+    expected_artifacts:
+      - docs/DEVELOPMENT.md
+      - docs/INSTALL.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #366."
+
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
