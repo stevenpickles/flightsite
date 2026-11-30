@@ -1443,6 +1443,14 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   (slice 101 — a months-old "disconnected" or "established" line is not the state when
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
+  Only readsb's "Connection established" and its real close/failure lines (remote
+  disconnect, send error or timeout, failed or timed-out connect) set `connected` and
+  `since`; any other matched line leaves them as they were. readsb's periodic
+  "Bad connection, dropping data (connection lost N% of data)" warning is on an open
+  connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
+  since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
+  feeder reads `degraded` ("ADS-B output dropping data (N% lost)") while such a line
+  is at most 15 minutes old and `N` is at least 1.0.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.

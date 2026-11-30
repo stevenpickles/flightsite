@@ -2,5 +2,5 @@
 2026-09-20T09:00:01.500000000Z [readsb] BeastReduce TCP output: Connection established: feed.aerodatabox.com (5.6.7.8) port 30004
 2026-09-20T09:00:02.000000000Z [mlat-client][feed.adsbexchange.com] peer_count: 14
 2026-09-21T12:10:00.000000000Z [readsb] BeastReduce TCP output: Remote server disconnected: feed.aerodatabox.com (5.6.7.8) port 30004
-2026-09-21T12:10:30.000000000Z [readsb] BeastReduce TCP output: Connection refused: feed.aerodatabox.com (5.6.7.8) port 30004
+2026-09-21T12:10:30.000000000Z [readsb] BeastReduce TCP output: Connection to feed.aerodatabox.com (5.6.7.8) port 30004 failed (1): 111 (Connection refused)
 2026-09-21T13:40:00.000000000Z [readsb] stats: 31234 messages in the last minute

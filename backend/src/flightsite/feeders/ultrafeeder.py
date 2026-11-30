@@ -30,15 +30,43 @@ between 0 and 1 peers routinely. Zero peers becomes ``degraded`` only after
 ADS-B out — from ultrafeeder's logs, when the Docker socket is set
 -------------------------------------------------------------------
 
-The Beast output's state is logged only on a transition —
-``BeastReduce TCP output: Connection established: <host> … port <n>`` or a
-disconnect line for the same host and port — so "connected" means "the latest
-line for this host and port says established". The first read goes a long way
-back (:data:`FIRST_READ_TAIL` lines, filtered as they stream) to find the last
-transition; later reads only ask for what is new since the previous one. With
-no socket, ``adsb_out`` is ``null`` and the feeder is judged on MLAT alone.
-The ``/run/adsbexchange-stats`` documents are never read: they carry the
-feeder's UUID.
+readsb logs a Beast output (``BeastReduce TCP output: …``) only when
+something happens to it, and the probe sorts every line naming this host and
+port into one of three kinds (:func:`classify_beast_line`; the wording is
+readsb's ``net_io.c``, wiedehopf/readsb commit
+``bc57f2ddd83016e5628f63012eea1a51155623a5``):
+
+``established``
+    ``Connection established: <host> … port <n>``: the connection opened.
+``closed``
+    a real close or failure: ``Remote server disconnected``, ``Send Error``,
+    ``Couldn't send any data … disconnecting``, ``send() weirdness``,
+    ``No data or heartbeat received … reconnecting``, ``Socket Error``, and
+    the connect attempts ``Connection to <host> … port <n> failed …`` /
+    ``… timed out.``
+``lossy``
+    ``<host> port <n>: Bad connection, dropping data (connection lost N% of
+    data) (suppress msg for 300 s)``. A warning on a connection that stays
+    open: readsb could not write everything and discards half the output for
+    two seconds. ``N`` is cumulative since the connection opened (bytes
+    queued over bytes offered, both zeroed when the client is created), and
+    the line is printed when dropping starts, at most once per 300 s and
+    never in the connection's first 10 s.
+
+Only ``established`` and ``closed`` lines are state: "connected" means "the
+newest of them says established", and ``since`` is that line's time. A
+``lossy`` line never moves the state; it overlays it. While the connection is
+up and the newest lossy line of *this* connection is at most
+:data:`LOSSY_RECENT_MS` old with ``N`` at least :data:`LOSSY_DEGRADED_PCT`,
+the feeder reads ``degraded`` ("ADS-B output dropping data (N% lost)");
+otherwise it stays ``up``. Either way ``detail.adsb_out_loss_pct`` carries
+``N``. A matched line of none of these kinds moves nothing and is logged as a
+warning, once. The first read goes a long way back (:data:`FIRST_READ_TAIL`
+lines, filtered as they stream) to find the newest state line; with none in
+the tail, ``connected`` is unknown. Later reads only ask for what is new
+since the previous one. With no socket, ``adsb_out`` is ``null`` and the
+feeder is judged on MLAT alone. The ``/run/adsbexchange-stats`` documents
+are never read: they carry the feeder's UUID.
 
 A silent log is not evidence (slice 101, issue #276)
 -----------------------------------------------------
@@ -61,7 +89,11 @@ so the next false outage can be explained from the backend log alone.
 
 from __future__ import annotations
 
+import math
+import re
 from collections.abc import Callable
+from dataclasses import dataclass
+from enum import StrEnum
 from typing import Any, Final
 
 import httpx
@@ -102,10 +134,19 @@ LOG_OVERLAP_S: Final = 5
 #: would otherwise last until the next restart.
 LOG_SILENT_AFTER_MS: Final = 60 * 60 * 1000
 
+#: A lossy line older than this no longer degrades the feeder. readsb repeats
+#: the warning every 300 s while the trouble lasts, so a persisting problem
+#: always has a line this recent.
+LOSSY_RECENT_MS: Final = 15 * 60 * 1000
+
+#: The cumulative loss (percent of the connection's output) from which a
+#: recent lossy line degrades the feeder. Below it, readsb's routine ``0.0%``
+#: warnings among them, the feeder stays up.
+LOSSY_DEGRADED_PCT: Final = 1.0
+
 logger = structlog.get_logger(__name__)
 
 _BEAST_MARKER: Final = "BeastReduce TCP output"
-_ESTABLISHED: Final = "Connection established"
 
 #: Values mlat-client uses for "never" and plausibility floors for epoch values.
 _EPOCH_FLOOR_S: Final = 1_000_000_000
@@ -150,9 +191,59 @@ def beast_line_matcher(host: str, beast_port: int) -> Callable[[str], bool]:
     return match
 
 
-def beast_connected(line: str) -> bool:
-    """Whether a matched transition line is the connection opening."""
-    return _ESTABLISHED in line
+class BeastLineKind(StrEnum):
+    """What one matched Beast-output line says about the connection."""
+
+    ESTABLISHED = "established"
+    CLOSED = "closed"
+    LOSSY = "lossy"
+    UNRECOGNISED = "unrecognised"
+
+
+# readsb's own wording, from net_io.c at wiedehopf/readsb commit
+# bc57f2ddd83016e5628f63012eea1a51155623a5 (2026-11-27): checkServiceConnected,
+# serviceConnect, serviceReconnectCallback, flushClient, dropHalfUntil and
+# readClient. Each line starts "<service descr>: ".
+_ESTABLISHED: Final = "Connection established:"
+#: Lines printed as an open connection is closed (modesCloseClient follows).
+_CLOSED_MARKERS: Final = (
+    "Remote server disconnected:",
+    "Send Error:",
+    "send() weirdness:",
+    "(Insufficient bandwidth?): disconnecting:",
+    "reconnecting:",  # "No data or heartbeat received for N seconds, reconnecting:"
+    "Socket Error:",  # --debug net only
+)
+#: A connect attempt that did not open: "failed: …", "failed (n): …",
+#: "failed n times, suppressing …" and "timed out.".
+_CONNECT_FAILED: Final = re.compile(r"Connection to .* port \d+ (?:failed|timed out)")
+#: dropHalfUntil: "<host> port <n>: Bad connection, dropping data
+#: (connection lost %4.1f%% of data) (suppress msg for %d s)".
+_LOSSY: Final = re.compile(r"Bad connection, dropping data \(connection lost\s*([^%)]*)%")
+
+
+def classify_beast_line(line: str) -> tuple[BeastLineKind, float | None]:
+    """The kind of one matched Beast-output line, and its loss % when lossy."""
+    if _ESTABLISHED in line:
+        return BeastLineKind.ESTABLISHED, None
+    lossy = _LOSSY.search(line)
+    if lossy is not None:
+        try:
+            pct = float(lossy.group(1))
+        except ValueError:
+            return BeastLineKind.LOSSY, None
+        return BeastLineKind.LOSSY, pct if math.isfinite(pct) else None
+    if any(marker in line for marker in _CLOSED_MARKERS) or _CONNECT_FAILED.search(line):
+        return BeastLineKind.CLOSED, None
+    return BeastLineKind.UNRECOGNISED, None
+
+
+@dataclass(frozen=True, slots=True)
+class _Loss:
+    """The newest lossy line seen for the current connection."""
+
+    ts_ms: int | None
+    pct: float | None
 
 
 class UltrafeederProbe:
@@ -167,8 +258,10 @@ class UltrafeederProbe:
         "_host",
         "_log_cursor_s",
         "_log_newest_ms",
+        "_loss",
         "_mlat_port",
         "_name",
+        "_unrecognised_seen",
         "_url",
         "_zero_peer_polls",
     )
@@ -200,6 +293,10 @@ class UltrafeederProbe:
         self._log_cursor_s: int | None = None
         #: When the container last logged anything, matched or not.
         self._log_newest_ms: int | None = None
+        self._loss: _Loss | None = None
+        #: Unrecognised lines already warned about, by (text, time): the read
+        #: overlap re-reads the previous read's last seconds.
+        self._unrecognised_seen: set[tuple[str, int | None]] = set()
 
     @property
     def name(self) -> str:
@@ -255,35 +352,103 @@ class UltrafeederProbe:
         if lines is None:
             return False, True
         self._log_cursor_s = now_s
-        if lines:
-            latest = lines[-1]
-            since = latest.ts_ms
-            current = self._adsb_out
-            applied = (
-                current is None
-                or since is None
-                or current.since_ms is None
-                or (since >= current.since_ms)
-            )
-            if applied:
-                self._adsb_out = AdsbOutStatus(
-                    connected=beast_connected(latest.text), since_ms=since
-                )
-            # The evidence behind every verdict, on the record (issue #276).
-            logger.info(
-                "feeder_adsb_out_transition",
-                feeder=self._name,
-                container=self._container,
-                read="first" if first else "incremental",
-                matched=len(lines),
-                line_ts_ms=since,
-                line=latest.text,
-                connected=beast_connected(latest.text),
-                applied=applied,
-            )
+        state_line: LogLine | None = None
+        lossy_line: tuple[LogLine, float | None] | None = None
+        seen: set[tuple[str, int | None]] = set()
+        for line in lines:
+            kind, pct = classify_beast_line(line.text)
+            if kind is BeastLineKind.LOSSY:
+                lossy_line = (line, pct)
+            elif kind is BeastLineKind.UNRECOGNISED:
+                key = (line.text, line.ts_ms)
+                if key not in self._unrecognised_seen:
+                    logger.warning(
+                        "feeder_adsb_out_unrecognised_line",
+                        feeder=self._name,
+                        container=self._container,
+                        line_ts_ms=line.ts_ms,
+                        line=line.text,
+                    )
+                seen.add(key)
+            else:
+                state_line = line
+                # A lossy line before a state line belongs to an earlier connection.
+                lossy_line = None
+        self._unrecognised_seen = seen
+        if state_line is not None:
+            self._apply_state_line(state_line, first=first, matched=len(lines))
         elif self._adsb_out is None:
             self._adsb_out = AdsbOutStatus(connected=None, since_ms=None)
+        if lossy_line is not None:
+            self._apply_lossy_line(*lossy_line, first=first, matched=len(lines))
         return True, False
+
+    def _apply_state_line(self, line: LogLine, *, first: bool, matched: int) -> None:
+        """Take an established/closed line as the state unless an applied one is newer."""
+        since = line.ts_ms
+        connected = classify_beast_line(line.text)[0] is BeastLineKind.ESTABLISHED
+        current = self._adsb_out
+        applied = (
+            current is None
+            or since is None
+            or current.since_ms is None
+            or (since >= current.since_ms)
+        )
+        if applied:
+            self._adsb_out = AdsbOutStatus(connected=connected, since_ms=since)
+            loss = self._loss
+            if loss is not None and (since is None or loss.ts_ms is None or loss.ts_ms < since):
+                # That loss figure was the previous connection's.
+                self._loss = None
+        # The evidence behind every verdict, on the record (issue #276).
+        logger.info(
+            "feeder_adsb_out_transition",
+            feeder=self._name,
+            container=self._container,
+            read="first" if first else "incremental",
+            matched=matched,
+            kind=str(BeastLineKind.ESTABLISHED if connected else BeastLineKind.CLOSED),
+            line_ts_ms=since,
+            line=line.text,
+            connected=connected,
+            applied=applied,
+        )
+
+    def _apply_lossy_line(
+        self, line: LogLine, pct: float | None, *, first: bool, matched: int
+    ) -> None:
+        """Note a lossy line of the current connection; it never moves the state."""
+        ts = line.ts_ms
+        current = self._adsb_out
+        since = current.since_ms if current is not None else None
+        held = self._loss
+        applied = (since is None or ts is None or ts >= since) and (
+            held is None or held.ts_ms is None or ts is None or ts >= held.ts_ms
+        )
+        if applied:
+            self._loss = _Loss(ts_ms=ts, pct=pct)
+        logger.info(
+            "feeder_adsb_out_transition",
+            feeder=self._name,
+            container=self._container,
+            read="first" if first else "incremental",
+            matched=matched,
+            kind=str(BeastLineKind.LOSSY),
+            line_ts_ms=ts,
+            line=line.text,
+            loss_pct=pct,
+            applied=applied,
+        )
+
+    def _loss_overlay(self, now_ms: int, connected: bool | None) -> tuple[float | None, str | None]:
+        """The current connection's loss %, and the degraded note when it counts."""
+        loss = self._loss
+        if connected is not True or loss is None:
+            return None, None
+        recent = loss.ts_ms is not None and now_ms - loss.ts_ms <= LOSSY_RECENT_MS
+        if recent and loss.pct is not None and loss.pct >= LOSSY_DEGRADED_PCT:
+            return loss.pct, f"ADS-B output dropping data ({loss.pct:.1f}% lost)"
+        return loss.pct, None
 
     def _reported_adsb_out(self, now_ms: int) -> tuple[AdsbOutStatus | None, str | None]:
         """The ADS-B out state to offer, and a note when it cannot be one.
@@ -308,11 +473,14 @@ class UltrafeederProbe:
         via_docker, docker_failed = await self._read_adsb_out(now_ms)
         adsb_out, silent_note = self._reported_adsb_out(now_ms) if via_docker else (None, None)
         connected = adsb_out.connected if adsb_out is not None else None
+        loss_pct, lossy_note = self._loss_overlay(now_ms, connected)
 
         detail: dict[str, DetailValue] = {
             "host": self._host,
             "outlier_pct": outliers,
         }
+        if loss_pct is not None:
+            detail["adsb_out_loss_pct"] = loss_pct
         metrics: dict[str, MetricValue] = {
             "mlat_peers": mlat.peers if mlat is not None else None,
             "good_sync_pct": mlat.good_sync_pct if mlat is not None else None,
@@ -332,6 +500,11 @@ class UltrafeederProbe:
             state, message = FeederState.DEGRADED, mlat_message
         else:
             state, message = mlat_state, mlat_message
+        if lossy_note is not None:
+            # Lossy degrades, never downs: the connection is open (issue #369).
+            if state is FeederState.UP:
+                state = FeederState.DEGRADED
+            message = lossy_note if message is None else f"{message}; {lossy_note}"
         if docker_failed and message is None:
             message = "Docker socket unreachable; ADS-B output not observed"
         if silent_note is not None:
@@ -359,12 +532,15 @@ class UltrafeederProbe:
 __all__ = [
     "FIRST_READ_TAIL",
     "LOG_SILENT_AFTER_MS",
+    "LOSSY_DEGRADED_PCT",
+    "LOSSY_RECENT_MS",
     "MLAT_STALE_AFTER_MS",
     "NEXT_READ_TAIL",
     "ZERO_PEER_TOLERANCE",
+    "BeastLineKind",
     "UltrafeederProbe",
-    "beast_connected",
     "beast_line_matcher",
+    "classify_beast_line",
     "mlat_stats_path",
     "parse_mlat_stats",
 ]

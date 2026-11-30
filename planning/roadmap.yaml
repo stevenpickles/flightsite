@@ -3810,6 +3810,36 @@ slices:
     preferred_agent: opus
     risk_level: high
     notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
+  - id: "127"
+    title: "Feeders: Beast-output verdict from readsb log lines"
+    phase: 9
+    branch: "127-beast-output-lossy-lines"
+    status: in_progress
+    depends_on: []
+    objective: "Stop readsb's periodic 'Bad connection, dropping data (connection lost N% of data)' warning, logged on an open Beast output, from marking an ultrafeeder feed down (#369): only established and real close/failure lines set the state; a recent lossy line with N >= 1.0% degrades the feed, never downs it."
+    scope:
+      - "feeders/ultrafeeder.py: classify_beast_line sorts matched lines into established / closed / lossy / unrecognised, using readsb's own wording (net_io.c at wiedehopf/readsb bc57f2dd, cited in the code and the fixture)"
+      - "only established and closed lines set adsb_out.connected and since; a first read with no such line in the tail leaves connected unknown"
+      - "lossy overlay: N (cumulative since the connection opened) in detail.adsb_out_loss_pct while connected; degraded with 'ADS-B output dropping data (N% lost)' when the newest lossy line of the current connection is at most 15 min old and N >= 1.0%; a loss figure is dropped when its connection closes"
+      - "an unrecognised matched line keeps the verdict and is logged once at warning (deduplicated on text and time across the read overlap); the feeder_adsb_out_transition evidence log carries the kind"
+      - "docs: the module docstring and docs/API.md feeder states"
+    out_of_scope:
+      - "the silent-log rule of slice 101 (#276), unchanged"
+      - "any change to the AdsbOutStatus API shape or the stored metrics"
+    acceptance_criteria:
+      - "the reference install's log at the v0.17.0 upgrade (established, then a 0.0% lossy warning) reads up on a first read, before and after a restart, and raises no Feed offline"
+      - "a recent lossy line at or above 1.0% reads degraded with the loss in the message and detail, and up again once it is older than 15 minutes"
+      - "every readsb close/failure wording reads disconnected; an unrecognised line never flips the state"
+    required_tests: [tests/feeders/test_vendors.py, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - backend/tests/feeders/fixtures/ultrafeeder.log
+      - docs/API.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issue #369. Fable plan review rulings 1-4 (v0.18.0 plan) applied."
 
 
 
