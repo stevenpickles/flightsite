@@ -44,6 +44,7 @@ import { orderInterestingAircraft } from "@/features/interesting/lib/ordering";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { useMeasureStore } from "@/features/map/measure/useMeasureStore";
 import { useMapCenterRequestStore } from "@/features/map/store/useMapCenterRequestStore";
+import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 import { useMapConfigStore } from "@/features/map/store/useMapConfigStore";
 import { useOverlayVisibilityStore } from "@/features/map/store/useOverlayVisibilityStore";
 import { useOverheadStore } from "@/features/overhead/useOverheadStore";
@@ -92,7 +93,7 @@ function stepInterestingSelection(direction: 1 | -1): void {
       : (currentIndex + direction + rows.length) % rows.length;
   const next = rows[nextIndex];
   if (next) {
-    liveState.selectAircraft(next.aircraft.icao);
+    focusAircraftOnMap(next.aircraft.icao, { onlyIfOffscreen: true });
   }
 }
 

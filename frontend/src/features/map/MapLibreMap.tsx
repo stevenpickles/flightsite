@@ -103,6 +103,10 @@ const NOTICE_SLOT_CLASSES =
  * only the basemap imagery/vector tiles are affected, and a small
  * non-blocking indicator surfaces that state.
  */
+/** Degrees of drift from the construction centre that count as "the camera
+ * has been moved" (float round-trip tolerance, far below any real move). */
+const CAMERA_MOVED_EPSILON = 1e-6;
+
 export function MapLibreMap({
   config,
   basemap,
@@ -387,6 +391,18 @@ export function MapLibreMap({
       return;
     }
     hasRecenteredOnceRef.current = true;
+    // Yield when the camera already left where it was constructed, or is
+    // mid-move (issue #362): a deep link's focus request can be consumed
+    // before the real config arrives, and snapping back to the receiver
+    // would undo it. The recentre is spent either way.
+    const camera = map.getCenter();
+    if (
+      map.isMoving() ||
+      Math.abs(camera.lat - constructionCenter.lat) > CAMERA_MOVED_EPSILON ||
+      Math.abs(camera.lng - constructionCenter.lon) > CAMERA_MOVED_EPSILON
+    ) {
+      return;
+    }
     map.jumpTo({ center: [config.receiver.lon, config.receiver.lat] });
   }, [config]);
 
