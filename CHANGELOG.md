@@ -23,7 +23,7 @@ tying up the database. One data migration (revision 0021).
   `query_budget_exceeded`. The Sightings and Aircraft pages say which change will help,
   do not retry, and pause auto-refresh; the Aircraft page gains the slow-response pause
   the Sightings page already had. Aborts are counted as `query_budget_aborts` in
-  `/api/v1/health` and diagnostics. Measured on the reference Pi 5 (378k sightings), the
+  `/api/v1/health` and diagnostics. Measured on the reference Pi 5 (379k sightings), the
   slowest of these sorts take about 2.6 s; a Pi 4 has not been measured.
 - **Last known position on the Live Map** (#358): a selected aircraft whose live record
   has no position yet shows a dimmed marker at the last point of its current sighting,
@@ -34,9 +34,10 @@ tying up the database. One data migration (revision 0021).
 - **Rarity alerts fired for aircraft seen many times before** (#360): an airframe whose
   sighting count the rarity cache had not loaded yet was treated as never seen, so
   "First-ever aircraft" and "Locally rare aircraft" matched almost every sighting (about
-  4,000 false matches a day on the reference install), flooding the Interesting list,
+  4,000 false matches a day for each of the two rules on the reference install), flooding the Interesting list,
   browser notifications, the webhook and the "interesting" counts. Rarity conditions now
-  wait for the real count and fire exactly once for a genuinely new airframe.
+  wait for the real count and fire exactly once for a genuinely new airframe. A count
+  that loads after the sighting opened no longer counts that sighting twice.
 - **Clicking an alert notification did not show the aircraft** (#358): the click now
   moves the map to the aircraft (its current position, else its last known one, else as
   soon as its first position arrives; panning or zooming cancels the wait). The
@@ -46,13 +47,16 @@ tying up the database. One data migration (revision 0021).
 
 ### Changed
 - **Removal of false rarity matches already recorded** (#360; migration 0021): deletes
-  "First-ever" and "Locally rare" matches for airframes that already had enough earlier
-  sightings, with their Activity entries and sighting alert events, recomputes each
+  the matches of every rule with a rare-aircraft condition (the shipped "First-ever
+  aircraft" and "Locally rare aircraft", and any rule of your own) for airframes that
+  already had enough earlier sightings, with their Activity entries and sighting alert events, recomputes each
   sighting's alert level, and rebuilds the daily analytics. Genuine matches and every
   other rule's matches are kept. On the reference install this removes about 678,000
-  matches; "interesting" sightings go from about 373,000 to about 48,000. A rule whose
+  matches; sightings at the "interesting" level go from about 373,000 to about 48,000, and
+  the "interesting" count in analytics (any alert level) from about 377,000 to about
+  52,000. A rule whose
   threshold was edited is judged at its current threshold. This cannot be undone except
-  by restoring a backup.
+  by restoring a backup. Notifications and webhooks already delivered cannot be recalled.
 
 ### Development
 - Backend tests use Starlette's test client on `httpx2` (a dev-only dependency), and any
@@ -61,27 +65,36 @@ tying up the database. One data migration (revision 0021).
 - The accessibility suite scans the Alerts Templates tab and an open rule editor.
 
 ### Upgrade notes
-- **Take a backup first** (`flightsite-backup create`) and have free disk space of about
-  the database's size: migration 0021 runs as one transaction, and SQLite's WAL holds
-  every changed page until it commits.
-- **Start the backend on its own first.** The migration takes several minutes on a
-  Raspberry Pi (about 3–5 minutes plus 30–60 s of analytics rebuild for a 1.3 GB
-  database), longer than the backend's health check waits, so a plain
-  `docker compose up -d` gives up and leaves the frontend stopped. Follow
-  `docs/INSTALL.md` §8.1: `docker compose pull`, `docker compose up -d
-  flightsite-backend`, wait for `/api/v1/health` (the log shows a `Purged …` line), then
-  `docker compose up -d`. An interrupted migration rolls back completely and runs again
-  on the next start.
+- **Take a backup on the old version, before you pull the new images**
+  (`docker compose exec -T flightsite-backend flightsite-backup create`), and have free
+  disk space of about the database's size in `/opt/flightsite/data`: migration 0021 runs
+  as one transaction, and SQLite's WAL holds every changed page until it commits
+  (estimate 0.6–0.8 GB of WAL plus about 100 MB of temporary table for a 1.3 GB
+  database).
+- **Start the backend on its own first.** The migration took about a minute on a
+  desktop for a 1.3 GB database; on a Raspberry Pi estimate 3–5 minutes, plus 30–60 s of
+  analytics rebuild on the same start. That is longer than the backend's health check
+  waits, so a plain `docker compose up -d` gives up and leaves the frontend stopped.
+  Follow `docs/INSTALL.md` §8.1: `docker compose pull`, `docker compose up -d
+  flightsite-backend`, wait until `/api/v1/health` answers, then `docker compose up -d`.
+  Before you call the upgrade done, check that the log shows the `Purged …` line or that
+  `/api/v1/ready` answers 200: the health endpoint also answers after a failed
+  migration, with `/api/v1/ready` at 503 (#366). An interrupted migration rolls back
+  completely and runs again on the next start.
 - `history.query_budget_s` is a new optional key; the default suits most installs.
 - The host SDR watchdog's version moves to 0.17.0 with FlightSite but its code is
   unchanged; re-running its installer is optional.
-- Optional afterwards: `VACUUM` to return the freed space to the file system.
+- Optional afterwards: with the stack stopped, `VACUUM` the database to return the freed
+  space to the file system.
 
 ### Known issues
 - #309: TypeScript 7 waits for typescript-eslint support.
 - #362: selecting an aircraft from the Interesting list, by keyboard or through a
   `?selected=` link does not yet move the map to it.
-- #364: "Locally rare type" counts go stale between metadata imports.
+- #364: "Locally rare type" counts go stale between metadata imports, so a rare-type rule
+  can match every airframe of a type first heard since the last import or restart.
+- #366: the upgrade loop in `docs/INSTALL.md` §8.1 waits on `/api/v1/health`, which also
+  answers after a failed migration; check `/api/v1/ready` afterwards (see Upgrade notes).
 - Roadmap 123: when every read connection is busy, a request waits 30 s and then fails
   with an unmapped 500.
 
