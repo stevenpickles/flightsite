@@ -286,8 +286,14 @@ series is never an empty plot.
 - **Browser notifications** (the only v1 channel): once per sighting per rule, with a
   higher-priority re-notification allowed; include callsign/tail, type,
   classification, altitude, distance, match reason; clicking focuses the tab,
-  selects the aircraft and centres the map on it (or on its last known position,
-  or — for an aircraft not yet positioned — on its first position when it decodes);
+  selects the aircraft and centres the map on it (or on its last known position);
+  an alert for an aircraft with no position yet (Mode S only) **waits for its first
+  position** before the notification is shown, so the click always has an aircraft
+  to land on, and is never shown if the aircraft leaves without one — the alert is
+  still recorded and listed as usual. **Critical** alerts (emergency squawks) are
+  the exception and are shown at once, position or not (§48 owner amendment,
+  2026-11-30; roadmap slice 133). A held notification lives in the open tab only,
+  so a reload forgets it;
   works while FlightSite is open, including background and
   minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
   connection that carries alerts is owned by the app shell rather than by the Live

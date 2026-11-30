@@ -48,10 +48,12 @@ function connectAndDeliver(...events: unknown[]): void {
 function connectAndDeliverBatches(...batches: unknown[][]): void {
   const ws = getLastWebSocket();
   act(() => {
+    // The alerting aircraft is in the picture with a position, so its
+    // notification is shown at once rather than held for one (slice 133).
     ws.emitFrame({
       type: "snapshot",
       seq: 1,
-      data: { aircraft: [], receiver: null },
+      data: { aircraft: [makeAircraft({ icao: "ae1463" })], receiver: null },
     });
     batches.forEach((data, index) => {
       ws.emitFrame({ type: "activity_batch", seq: index + 2, data });

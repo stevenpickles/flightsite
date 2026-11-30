@@ -9,6 +9,14 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { resetNotificationDedupe } from "@/features/notifications/lib/dedupe";
 import { dispatchAlertNotification } from "@/features/notifications/lib/dispatch";
+import {
+  heldNotificationCount,
+  NEVER_SEEN_GRACE_MS,
+  recheckHeldNotifications,
+  resetHeldNotifications,
+} from "@/features/notifications/lib/pending";
+import type { ReceiverInfo } from "@/lib/api/live";
+import { makeAircraft } from "@/test/liveAircraftFixtures";
 import { registerNavigator } from "@/lib/navigation";
 import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
@@ -47,10 +55,24 @@ function notifiedPosts(): string[] {
     .map(([path]) => String(path));
 }
 
+/** The two aircraft the fixture events name, positioned — so an alert for
+ * either is shown at once rather than held for a position (slice 133). */
+function seedPositioned(receiver: ReceiverInfo | null = null): void {
+  useLiveAircraftStore.getState().applySnapshot({
+    aircraft: [
+      makeAircraft({ icao: "ae1463" }),
+      makeAircraft({ icao: "4ca7b3", callsign: "RYR8213" }),
+    ],
+    receiver,
+  });
+}
+
 beforeEach(() => {
   resetNotificationDedupe();
+  resetHeldNotifications();
   useNotificationStore.getState().reset();
   useLiveAircraftStore.getState().reset();
+  seedPositioned();
   useMapFocusRequestStore.getState().clearFocus();
   fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
   vi.stubGlobal("fetch", fetchMock);
@@ -60,6 +82,7 @@ afterEach(() => {
   registerNavigator(null);
   vi.unstubAllGlobals();
   resetNotificationDedupe();
+  resetHeldNotifications();
   useNotificationStore.getState().reset();
   useLiveAircraftStore.getState().reset();
 });
@@ -218,10 +241,7 @@ describe("dispatchAlertNotification", () => {
   it("formats for a metric receiver", () => {
     installNotificationMock({ permission: "granted" });
     enableAll();
-    useLiveAircraftStore.getState().applySnapshot({
-      aircraft: [],
-      receiver: { ...defaultReceiverInfo(), units: "metric" },
-    });
+    seedPositioned({ ...defaultReceiverInfo(), units: "metric" });
 
     dispatchAlertNotification(alertTriggeredEvent());
 
@@ -451,5 +471,188 @@ describe("reporting a delivered notification", () => {
 
     expect(useNotificationStore.getState().delivered).toBe(1);
     warn.mockRestore();
+  });
+});
+
+/**
+ * Roadmap slice 133, SPEC §48 owner amendment of 2026-11-30: an aircraft alert
+ * for an aircraft the map cannot show yet waits for its first position, so the
+ * click lands on the aircraft. The owner's case: a notification for a Mode
+ * S-only contact opened a "No position" panel.
+ */
+describe("waiting for a position (slice 133)", () => {
+  /** The live picture with `ae1463` heard but not positioned (Mode S only). */
+  function seedModeSOnly(): void {
+    useLiveAircraftStore.getState().applySnapshot({
+      aircraft: [
+        makeAircraft({
+          icao: "ae1463",
+          position: null,
+          position_source: "none",
+          distance_nm: null,
+          bearing_deg: null,
+        }),
+      ],
+      receiver: null,
+    });
+  }
+
+  function positionArrives(): void {
+    useLiveAircraftStore.getState().applyDelta({
+      updated: [makeAircraft({ icao: "ae1463" })],
+      stale: [],
+      removed: [],
+    });
+  }
+
+  it("holds an alert for an aircraft with no position, then shows it once the first one arrives", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+
+    expect(dispatchAlertNotification(alertTriggeredEvent())).toBe("held");
+    expect(lastNotification()).toBeUndefined();
+    expect(heldNotificationCount()).toBe(1);
+
+    positionArrives();
+
+    expect(lastNotification()?.title).toBe("RCH485 · Rule: Military aircraft");
+    // Shown minutes after the alert, so it says when the alert was raised.
+    expect(lastNotification()?.options.body).toMatch(/\nAlert raised .+ ago$/);
+    expect(useNotificationStore.getState().delivered).toBe(1);
+    expect(heldNotificationCount()).toBe(0);
+
+    // Later frames for the same aircraft do not show it again.
+    positionArrives();
+    expect(useNotificationStore.getState().delivered).toBe(1);
+  });
+
+  it("lands the click of a released notification on the aircraft", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    vi.spyOn(window, "focus").mockImplementation(() => undefined);
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+    positionArrives();
+
+    lastNotification()?.onclick?.();
+
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("ae1463");
+    expect(useMapFocusRequestStore.getState().icao).toBe("ae1463");
+  });
+
+  it("drops a held alert when the aircraft leaves the live set with no position", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    useLiveAircraftStore.getState().applyDelta({
+      updated: [],
+      stale: [],
+      removed: ["ae1463"],
+    });
+
+    expect(heldNotificationCount()).toBe(0);
+    expect(lastNotification()).toBeUndefined();
+    // Not shown, so not delivered, not suppressed, and not notified.
+    const state = useNotificationStore.getState();
+    expect(state.delivered).toBe(0);
+    expect(state.suppressed).toBe(0);
+    expect(notifiedPosts()).toEqual([]);
+
+    // A position for a returning aircraft does not resurrect it.
+    positionArrives();
+    expect(lastNotification()).toBeUndefined();
+  });
+
+  it("drops a held alert whose aircraft is never seen at all", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    useLiveAircraftStore.getState().reset();
+
+    expect(dispatchAlertNotification(alertTriggeredEvent())).toBe("held");
+    recheckHeldNotifications(Date.now() + NEVER_SEEN_GRACE_MS + 1);
+
+    expect(heldNotificationCount()).toBe(0);
+  });
+
+  it("shows a critical alert at once, position or not", () => {
+    // An emergency squawk: being told promptly beats where the click lands.
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    useLiveAircraftStore.getState().applySnapshot({
+      aircraft: [
+        makeAircraft({
+          icao: "4ca7b3",
+          position: null,
+          position_source: "none",
+        }),
+      ],
+      receiver: null,
+    });
+
+    expect(dispatchAlertNotification(emergencySquawkEvent())).toBe("delivered");
+    expect(heldNotificationCount()).toBe(0);
+    // Shown at once, so nothing about it is late.
+    expect(lastNotification()?.options.body).not.toContain("Alert raised");
+  });
+
+  it("counts a last known position the client already holds as somewhere to go", () => {
+    // The selected aircraft's backfilled sighting path is what the click
+    // would fly to (`lastKnown.ts`), so it is enough.
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    const store = useLiveAircraftStore.getState();
+    store.selectAircraft("ae1463");
+    store.backfillTrack("ae1463", 42, [{ lat: 47.5, lon: -122.2, at: 1 }]);
+
+    expect(dispatchAlertNotification(alertTriggeredEvent())).toBe("delivered");
+  });
+
+  it("holds a repeated frame once and shows it once", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    const event = alertTriggeredEvent();
+
+    expect(dispatchAlertNotification(event)).toBe("held");
+    expect(dispatchAlertNotification(event)).toBe("held");
+    expect(heldNotificationCount()).toBe(1);
+
+    positionArrives();
+    expect(dispatchAlertNotification(event)).toBe("duplicate");
+
+    expect(useNotificationStore.getState().delivered).toBe(1);
+    expect(notifiedPosts()).toEqual([
+      "/api/internal/alerts/matches/9100/notified",
+    ]);
+  });
+
+  it("marks nothing notified while an alert is held", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    expect(notifiedPosts()).toEqual([]);
+  });
+
+  it("re-checks the user's switches when a held alert is released", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    useNotificationStore
+      .getState()
+      .setPreferences({ ...ALL_ON, enabled: false });
+    positionArrives();
+
+    expect(lastNotification()).toBeUndefined();
+    expect(heldNotificationCount()).toBe(0);
+    expect(notifiedPosts()).toEqual([]);
   });
 });

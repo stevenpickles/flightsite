@@ -22,6 +22,7 @@ import { resetNotificationDedupe } from "@/features/notifications/lib/dedupe";
 import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
 import { alertTriggeredEvent } from "@/test/activityApiMock";
 import { installConfigApiMock } from "@/test/configApiMock";
+import { makeAircraft } from "@/test/liveAircraftFixtures";
 import {
   FakeNotification,
   installNotificationMock,
@@ -94,10 +95,11 @@ describe("AppShell live-socket ownership", () => {
 
     const socket = getLastWebSocket();
     act(() => {
+      // Positioned, so the notification is shown at once (slice 133).
       socket.emitFrame({
         type: "snapshot",
         seq: 1,
-        data: { aircraft: [], receiver: null },
+        data: { aircraft: [makeAircraft({ icao: "ae1463" })], receiver: null },
       });
       socket.emitFrame({
         type: "activity_batch",

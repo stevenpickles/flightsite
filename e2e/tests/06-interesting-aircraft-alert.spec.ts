@@ -39,7 +39,7 @@
  *    leaving the air.
  */
 
-import type { APIRequestContext } from "@playwright/test";
+import type { APIRequestContext, Page } from "@playwright/test";
 
 import {
   armAlertProbe,
@@ -69,8 +69,64 @@ const WATCH_COUNT = 6;
 const AIRCRAFT_SOURCE_ID = "flightsite-aircraft";
 const ATTENTION_LAYER_ID = "flightsite-aircraft-attention";
 
+/** How close to the map's centre, in pixels, the aircraft must project once a
+ * notification click has brought the camera to it. Demo aircraft keep moving,
+ * hence a tolerance rather than an exact centre (as in spec 04's deep link). */
+const CENTRE_TOLERANCE_PX = 120;
+
 let api: APIRequestContext;
 let probe: AlertProbe;
+
+/** The slice of the MapLibre instance (`window.__flightsiteMap`) used here. */
+interface MapHandle {
+  project: (lngLat: [number, number]) => { x: number; y: number };
+  getContainer: () => { clientWidth: number; clientHeight: number };
+  jumpTo: (options: { center: [number, number]; zoom: number }) => void;
+}
+
+/**
+ * Moves the map well away from the traffic, then clicks the `index`-th
+ * notification the stub recorded — what the browser does when the user
+ * clicks it in the notification centre.
+ */
+async function clickNotification(page: Page, index: number): Promise<void> {
+  await page.evaluate((at) => {
+    const handle = window as unknown as {
+      __flightsiteMap?: MapHandle;
+      __flightsiteNotificationInstances: { onclick: (() => void) | null }[];
+    };
+    handle.__flightsiteMap?.jumpTo({ center: [-60, 20], zoom: 8 });
+    handle.__flightsiteNotificationInstances[at]?.onclick?.();
+  }, index);
+}
+
+/** Pixels from the map container's centre to where `icao` currently is, by
+ * its latest position from the API, so its own motion does not skew this. */
+async function distanceFromMapCentrePx(
+  page: Page,
+  request: APIRequestContext,
+  icao: string,
+): Promise<number> {
+  const current = (await fetchPositionedAircraft(request)).find(
+    (item) => item.icao === icao,
+  );
+  if (!current?.position) {
+    throw new Error(`aircraft ${icao} has no position to centre on`);
+  }
+  return page.evaluate(({ lat, lon }) => {
+    const map = (window as unknown as { __flightsiteMap?: MapHandle })
+      .__flightsiteMap;
+    if (!map) {
+      return Number.POSITIVE_INFINITY;
+    }
+    const point = map.project([lon, lat]);
+    const container = map.getContainer();
+    return Math.hypot(
+      point.x - container.clientWidth / 2,
+      point.y - container.clientHeight / 2,
+    );
+  }, current.position);
+}
 
 test.beforeAll(async ({ playwright }, testInfo) => {
   api = await playwright.request.newContext({
@@ -279,14 +335,22 @@ test.describe("interesting-aircraft alert", () => {
       (window as unknown as Record<string, unknown>)[
         "__flightsiteNotifications"
       ] = delivered;
+      // The instances themselves, in step with `delivered`, so the test can
+      // click one: `onclick` is what the app assigns after constructing.
+      const instances: { onclick: (() => void) | null }[] = [];
+      (window as unknown as Record<string, unknown>)[
+        "__flightsiteNotificationInstances"
+      ] = instances;
 
       class StubNotification {
         static permission: NotificationPermission = "granted";
         static requestPermission(): Promise<NotificationPermission> {
           return Promise.resolve("granted");
         }
+        onclick: (() => void) | null = null;
         constructor(title: string, options?: NotificationOptions) {
           delivered.push({ title, body: options?.body ?? "" });
+          instances.push(this);
         }
         close(): void {}
         addEventListener(): void {}
@@ -349,6 +413,30 @@ test.describe("interesting-aircraft alert", () => {
         texts.some((text) => text.includes(notifyProbe.ruleName)),
         `no notification mentioned the rule that fired; saw: ${JSON.stringify(texts)}`,
       ).toBe(true);
+
+      // Clicking it (SPEC §48, "clicking should open/select the aircraft";
+      // issues #358 and slice 133) selects the aircraft and brings the map to
+      // it. Done in this test rather than a later one because each test needs
+      // a *fresh* alert, and this one already has it. The map is first moved
+      // well away, so a centred aircraft afterwards proves the camera moved.
+      const index = shown.findIndex((item) =>
+        `${item.title} ${item.body}`.includes(notifyProbe.ruleName),
+      );
+      await clickNotification(page, index);
+      await expect(page).toHaveURL(/[?&]selected=[0-9a-f]{6}/);
+      const selected = new URL(page.url()).searchParams.get("selected") ?? "";
+      expect(notifyProbe.icaos).toContain(selected);
+      await expect(page.getByTestId("aircraft-detail-panel")).toBeVisible();
+      test.skip(
+        !(await browserHasWebGl(page)),
+        "browser has no WebGL — the camera cannot be checked; the focus request is unit-tested",
+      );
+      await expect
+        .poll(() => distanceFromMapCentrePx(page, api, selected), {
+          timeout: 15_000,
+          message: `the map never centred on ${selected} after the notification was clicked`,
+        })
+        .toBeLessThan(CENTRE_TOLERANCE_PX);
     } finally {
       await disarmAlertProbe(api, notifyProbe);
     }

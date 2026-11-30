@@ -91,7 +91,7 @@ export function NotificationsSection({ config }: NotificationsSectionProps) {
     <SettingsSection
       id="settings-notifications"
       title="Notifications"
-      description="Browser notifications, per alert severity."
+      description="Browser notifications, per alert severity. An alert for an aircraft with no position yet waits for its first one, so clicking it shows the aircraft; critical alerts are shown at once."
     >
       <div className="flex max-w-lg flex-col gap-4">
         <label className="flex items-start gap-3 rounded-lg border border-border p-3">
