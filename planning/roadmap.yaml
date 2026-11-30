@@ -3811,6 +3811,38 @@ slices:
     risk_level: high
     notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
 
+  - id: "129"
+    title: "Live Map: every selection path brings the aircraft into view"
+    phase: 9
+    branch: "129-focus-every-selection-path"
+    status: merged
+    depends_on: ["124"]
+    objective: "Make the remaining ways of selecting an aircraft (an Interesting-panel row, keyboard cycling, a ?selected= deep link) bring it into view on the Live Map through slice 124's one-shot focus request, without lurching the camera for an aircraft already in plain view."
+    scope:
+      - "useMapFocusRequestStore: requestFocus/focusAircraftOnMap take an onlyIfOffscreen option; useFocusSelectedAircraft spends such a request without moving when the aircraft projects inside the visible map (the part above the half-open sheet on the phone layout)"
+      - "keyboard cycling ([ and ]) and Interesting-panel rows request focus onlyIfOffscreen; the ?selected= mount effect in useSelectionUrlSync requests a plain focus, skipNextWrite untouched"
+      - "a plain click on a map marker stays select-only"
+    out_of_scope:
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "any change to how slice 124's phone offset or reduced-motion behaviour work"
+    acceptance_criteria:
+      - "selecting an off-screen aircraft from the Interesting list or by keyboard cycling eases the map to it; selecting one already in view does not move the map"
+      - "opening a ?selected=<icao> link selects the aircraft and eases the map to it once the map, its record and a position are available"
+    required_tests:
+      - "vitest: useFocusSelectedAircraft onlyIfOffscreen (in view, off screen, phone sheet), InterestingPanel, useKeyboardShortcuts cycling, useSelectionUrlSync"
+      - "vitest: MapLibreMap yields its one-time receiver recentre when the camera already moved or is moving (both arrival orders); onlyIfOffscreen does not skip during an in-flight move"
+      - "e2e (demo data): a ?selected= deep link centres the map on the aircraft"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/interesting/InterestingPanel.tsx
+      - frontend/src/lib/shortcuts/useKeyboardShortcuts.ts
+      - frontend/src/features/filters/hooks/useSelectionUrlSync.ts
+      - e2e/tests/04-selected-deep-link-focus.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #362. Follow-up to slice 124 (#358)."
+
   - id: "130"
     title: "Docs: data-revision atomicity; the upgrade waits on /ready"
     phase: 9
@@ -3834,6 +3866,7 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #366."
+
 
 
 
