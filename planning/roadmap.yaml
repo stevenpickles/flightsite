@@ -3702,6 +3702,45 @@ slices:
     risk_level: medium
     notes: "Discovered in slice 122 (#321). Not started."
 
+  - id: "124"
+    title: "Notification click: fly to the selected aircraft, last known position when it has none"
+    phase: 9
+    branch: "124-notification-select-position"
+    status: merged
+    depends_on: []
+    objective: "Make a browser alert notification's click (SPEC §48) bring the selected aircraft into view on the Live Map, and give a selected aircraft with no current position something useful on the map: its last known position, dimmed and labelled with its age, plus the current sighting's recorded track."
+    scope:
+      - "a one-shot map focus request (features/map/store/useMapFocusRequestStore.ts) made by the notification click, the 'Live now — view on map' link and the non-positioned list; consumed by the Live Map (features/map/aircraft/useFocusSelectedAircraft.ts), which eases to the selected aircraft's position, or to its last known one, or waits for the first position to arrive; a user pan or zoom cancels a request still waiting"
+      - "the selected aircraft with no current position draws a dimmed last-known marker at the newest point of its track (live or backfilled from the open sighting), labelled 'Last known <age>'"
+      - "the aircraft detail panel shows a 'Last known position' age row for such an aircraft"
+    out_of_scope:
+      - "any new API: the last known position comes from the track the map already keeps and backfills"
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "a last known position from a previous, closed sighting"
+    acceptance_criteria:
+      - "clicking an alert notification for a positioned aircraft selects it and centres the map on it, whichever route the tab was on"
+      - "for an aircraft with no position yet, the map flies to it when its first position arrives, unless the user has moved the map meanwhile"
+      - "a selected aircraft whose live record has no position but whose track has points shows a dimmed, labelled last-known marker and the track; the panel says how old it is"
+    required_tests:
+      - "vitest: the focus store and useFocusSelectedAircraft"
+      - "vitest: the notification click in dispatch.ts"
+      - "vitest: the last-known feature in geojson.ts"
+      - "vitest: the non-positioned panel and the detail panel row"
+      - "vitest: RecenterButton clears a pending focus request"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/map/aircraft/lastKnown.ts
+      - frontend/src/features/map/aircraft/geojson.ts
+      - frontend/src/features/notifications/lib/dispatch.ts
+      - frontend/src/features/filters/components/NonPositionedPanel.tsx
+      - frontend/src/features/aircraft-detail/AircraftDetailPanel.tsx
+      - frontend/src/features/map/RecenterButton.tsx
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #358."
+
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
