@@ -517,13 +517,24 @@ docker compose logs -f flightsite-backend    # optional: watch the migration
 until docker compose exec -T flightsite-backend python -c \
   "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)" \
   2>/dev/null; do sleep 10; done
+docker compose exec -T flightsite-backend python -c   "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)"   && echo "READY: upgrade complete" || echo "NOT READY: the migration failed, see below"
 docker compose up -d                         # now starts the frontend too
 ```
+
+Run the `/ready` check once, after the loop. The backend migrates before it starts
+listening, so while the migration runs, requests get "connection refused" and the loop
+keeps waiting. Once the backend listens, `/api/v1/health` answers whether or not the
+migration succeeded, because a failed migration does not abort startup. So the loop
+ending does not mean the upgrade worked. `/api/v1/ready` answers 200 when the database
+is ready. It answers 503 after a failed migration, and `urlopen` then exits non-zero.
+If you see `NOT READY`, do not run `docker compose up -d`. Read the backend log for
+the error, then restore the backup you took before the upgrade.
 
 In the logs, `Found N false rarity alert matches` marks the start of the purge.
 `Purged N false rarity alert matches on M sightings` means the purge has finished.
 The commit, the integrity check and the analytics rebuild follow. The loop ends when
-the backend answers. Then the upgrade is complete.
+the backend answers. The upgrade is complete only when the `/ready` check above
+prints `READY`.
 
 **Why not a plain `docker compose up -d`:** the backend's health check
 (`start_period` 15 s, `interval` 30 s, `retries` 3) marks the container unhealthy
