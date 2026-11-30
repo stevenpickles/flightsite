@@ -86,6 +86,15 @@ total size does not enter into it, so on the production database (1.3 GB) the
 expectation is well under a second on a desktop and a few seconds at most on
 a Raspberry Pi with a cold page cache.
 
+Each drop puts the old table's pages on the freelist, and the database runs
+with ``auto_vacuum=NONE``, so ``PRAGMA incremental_vacuum`` cannot return them
+and turning auto-vacuum on would itself need a ``VACUUM``. No ordering avoids
+it: the copy needs the old table and the new one at once, and the last drop
+has nothing after it to reuse its pages. They are a few pages (two on a fresh
+database: ``watchlists`` and its ``UNIQUE`` index; the ``alert_rules`` page is
+reused by the ``watchlists`` staging table), and SQLite hands them to the next
+allocation. A ``VACUUM`` of the production file is deliberately not run here.
+
 Downgrade rebuilds both tables back to plain ``INTEGER PRIMARY KEY`` with the
 same discipline. Dropping an ``AUTOINCREMENT`` table removes its
 ``sqlite_sequence`` row; the (then empty) ``sqlite_sequence`` table itself is
