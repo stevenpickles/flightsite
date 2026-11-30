@@ -3843,6 +3843,63 @@ slices:
     risk_level: low
     notes: "Issue #369. Fable plan review rulings 1-4 (v0.18.0 plan) applied."
 
+  - id: "129"
+    title: "Live Map: every selection path brings the aircraft into view"
+    phase: 9
+    branch: "129-focus-every-selection-path"
+    status: merged
+    depends_on: ["124"]
+    objective: "Make the remaining ways of selecting an aircraft (an Interesting-panel row, keyboard cycling, a ?selected= deep link) bring it into view on the Live Map through slice 124's one-shot focus request, without lurching the camera for an aircraft already in plain view."
+    scope:
+      - "useMapFocusRequestStore: requestFocus/focusAircraftOnMap take an onlyIfOffscreen option; useFocusSelectedAircraft spends such a request without moving when the aircraft projects inside the visible map (the part above the half-open sheet on the phone layout)"
+      - "keyboard cycling ([ and ]) and Interesting-panel rows request focus onlyIfOffscreen; the ?selected= mount effect in useSelectionUrlSync requests a plain focus, skipNextWrite untouched"
+      - "a plain click on a map marker stays select-only"
+    out_of_scope:
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "any change to how slice 124's phone offset or reduced-motion behaviour work"
+    acceptance_criteria:
+      - "selecting an off-screen aircraft from the Interesting list or by keyboard cycling eases the map to it; selecting one already in view does not move the map"
+      - "opening a ?selected=<icao> link selects the aircraft and eases the map to it once the map, its record and a position are available"
+    required_tests:
+      - "vitest: useFocusSelectedAircraft onlyIfOffscreen (in view, off screen, phone sheet), InterestingPanel, useKeyboardShortcuts cycling, useSelectionUrlSync"
+      - "vitest: MapLibreMap yields its one-time receiver recentre when the camera already moved or is moving (both arrival orders); onlyIfOffscreen does not skip during an in-flight move"
+      - "e2e (demo data): a ?selected= deep link centres the map on the aircraft"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/interesting/InterestingPanel.tsx
+      - frontend/src/lib/shortcuts/useKeyboardShortcuts.ts
+      - frontend/src/features/filters/hooks/useSelectionUrlSync.ts
+      - e2e/tests/04-selected-deep-link-focus.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #362. Follow-up to slice 124 (#358)."
+
+  - id: "130"
+    title: "Docs: data-revision atomicity; the upgrade waits on /ready"
+    phase: 9
+    branch: "130-migration-atomicity-ready-check"
+    status: merged
+    depends_on: ["126"]
+    objective: "Document that data-only Alembic revisions are atomic while DDL before the first DML may not be, and make the INSTALL.md backend-first upgrade check /api/v1/ready once after the health loop."
+    scope:
+      - "docs/DEVELOPMENT.md: data-only revisions are atomic inside engine.begin(); DDL before the first DML may fall outside; a data revision carries a rollback test like 0021's"
+      - "docs/INSTALL.md section 8.1: keep polling /health (connection refused while migrating), then check /ready once: 200 = done, 503 = migration or integrity check failed, read the log and restore the backup"
+    out_of_scope:
+      - "code changes"
+      - "CHANGELOG.md"
+    acceptance_criteria:
+      - "the INSTALL.md section 8.1 block does not start the frontend when /ready answers 503"
+      - "DEVELOPMENT.md names the 0021 rollback test as the expectation for data revisions"
+    required_tests: []
+    expected_artifacts:
+      - docs/DEVELOPMENT.md
+      - docs/INSTALL.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #366."
+
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

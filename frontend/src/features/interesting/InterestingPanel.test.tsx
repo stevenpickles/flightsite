@@ -7,12 +7,14 @@ import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { DEFAULT_FILTERS } from "@/features/filters/types";
 import { InterestingPanel } from "@/features/interesting/InterestingPanel";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 import type { LiveAircraft } from "@/lib/api/live";
 import { makeAircraft } from "@/test/liveAircraftFixtures";
 
 beforeEach(() => {
   resetFilteredLiveAircraftCache();
   useLiveAircraftStore.getState().reset();
+  useMapFocusRequestStore.getState().clearFocus();
   useFilterStore.setState({ filters: DEFAULT_FILTERS });
 });
 
@@ -174,6 +176,19 @@ describe("InterestingPanel", () => {
 
     await userEvent.click(screen.getAllByTestId("interesting-row")[0]!);
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("cccccc");
+  });
+
+  it("also asks the map to bring the aircraft into view when off screen (issue #362)", async () => {
+    seed(demoScenario());
+    render(<InterestingPanel />);
+
+    await userEvent.click(screen.getAllByTestId("interesting-row")[0]!);
+
+    // No map is mounted here, so the request stays pending for it.
+    expect(useMapFocusRequestStore.getState()).toMatchObject({
+      icao: "cccccc",
+      onlyIfOffscreen: true,
+    });
   });
 
   it("marks the selected row with aria-current", async () => {
