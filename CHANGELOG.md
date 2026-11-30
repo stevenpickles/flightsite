@@ -19,15 +19,17 @@ instead of a 500. No database migration.
 - **Scheduled metadata updates** (SPEC §27 owner amendment, 2026-11-30; ADR-0021): each
   metadata source is updated automatically once its last successful update is older than
   `metadata.auto_update_days` (new optional setting; default 30, `0` turns it off, otherwise
-  7–365; applies without a restart).
+  7–365). There is no Settings control yet (#381), so edit `config.yaml` and restart the
+  backend to change it.
   - Sources that fall due within a day of each other are updated together in one run, so a
-    source may be updated up to 24 h before the date shown for it.
+    source may be updated up to 24 h before the date shown for it. A failing source that is
+    waiting out its back-off does not join.
   - The first import of each source stays manual, so a fresh or offline install never
     starts a download nobody asked for.
   - A failed source is retried after 24 h, then weekly once it has been overdue a week.
   - Nothing starts in the first 30 minutes after the backend starts.
-  - A run is skipped, with one Activity entry a day, when the data directory has less than
-    2 GiB free.
+  - A run is skipped, with one Activity entry a day, when the volume holding the data
+    directory (`/opt/flightsite/data`) has less than 2 GiB free.
   - Never in demo mode.
   - Settings shows the next automatic update, overall and for each source. Activity marks
     automatic and skipped runs. A manual update and an automatic one never run at once.
@@ -36,6 +38,8 @@ instead of a 500. No database migration.
   error code `read_pool_exhausted` and `Retry-After: 5`, instead of failing after 30 s with
   an unmapped 500. The pages retry it as before. Background work keeps the long wait.
   Events are counted as `read_pool_exhaustions` in `/api/v1/health` and diagnostics.
+  `/api/v1/receiver` and the "Since T0" views answer the same way rather than treating a
+  busy pool as an unknown T0.
 
 ### Fixed
 - **ADS-B Exchange and AeroDataBox shown as offline after a restart** (#369): readsb's
@@ -44,7 +48,7 @@ instead of a 500. No database migration.
   "Feed offline" self-alerts were raised, until readsb next reconnected.
   - Only readsb's real connect and disconnect lines now decide whether a Beast output is
     connected; the wording is taken from readsb's own source.
-  - The warning can only mark a feed degraded: when it is under 15 minutes old and reports
+  - The warning can only mark a feed degraded: when it is at most 15 minutes old and reports
     at least 1.0% lost. It never marks a feed down. readsb counts that figure over the
     connection's whole life, so the message says "N% lost since it connected".
   - An unrecognised readsb line keeps the previous status and is logged once as a warning.
@@ -63,8 +67,6 @@ instead of a 500. No database migration.
   Clicking a marker still only selects it.
   - A `?selected=` link opened on a fresh page load is no longer pulled back to the
     receiver when the configuration arrives.
-- `/api/v1/receiver` and the "Since T0" views answer `read_pool_exhausted` instead of
-  waiting twice or showing T0 as unknown when the read pool is full.
 
 ### Documentation
 - **Upgrade check** (#366): `docs/INSTALL.md` §8.1's backend-first upgrade waits on
@@ -75,17 +77,27 @@ instead of a 500. No database migration.
 - ADR-0017 and the Feeders page design note how Beast-output lines are now read.
   `docs/DATA_MODEL.md` records that `aircraft` rows are never deleted.
 
+### Development
+- New end-to-end spec `04-selected-deep-link-focus` checks that a `?selected=` link brings
+  the aircraft into view.
+
 ### Upgrade notes
 - No migration; a plain `docker compose pull && docker compose up -d` is enough. Taking a
   backup first is still recommended.
 - **Automatic metadata updates are on by default** (every 30 days) for sources you have
   imported at least once.
-  - An install whose metadata is older than that starts its first automatic update 30–90
-    minutes after the upgrade. It runs the same import as the Settings button, so expect
-    the same download size and run time.
-  - Set `metadata.auto_update_days: 0` to keep updates manual; for example, on an offline
-    install.
+  - An install whose metadata is older than that starts its first automatic update about
+    30 minutes after the backend starts. It runs the same import as the Settings button,
+    so expect the same download size and run time.
+  - FlightSite now contacts the metadata sources (and OpenSky, if you enabled and imported
+    it) on its own; `docs/SECURITY.md` lists them.
+  - To keep updates manual, set `metadata.auto_update_days: 0` in `config.yaml` and restart
+    the backend. Do this on an install with no internet access: otherwise every due source
+    fails once a day for a week and weekly after that, each failure adding an Activity
+    entry and turning Health's metadata section Degraded.
 - `read_pool_exhaustions` is a new counter in `/api/v1/health` and diagnostics.
+- The host SDR watchdog's version moves to 0.18.0 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
 
 ### Known issues
 - #309: TypeScript 7 waits for typescript-eslint support.
@@ -96,8 +108,10 @@ instead of a 500. No database migration.
 - #376: readsb's DNS-failure lines are not matched, and "Ignoring this DNS reply" warns at
   every retry.
 - #377: diagnostics reports a busy read pool as "database unreachable".
-- #380: the type count on a newly heard type reads 0 until the next metadata load.
-- #381: the automatic-update interval can be changed only in `config.yaml`.
+- #380: Aircraft detail: the type count on a newly heard type reads 0 until the next
+  metadata load (the alert rule itself is fixed).
+- #381: there is no Settings control for the automatic-update interval; edit `config.yaml`
+  and restart.
 - #382: the Mictronics and routes downloads are held in memory while they are imported.
 - #383: Firefox intermittently crashes during the end-to-end accessibility scans of the
   Receiver and Health pages (CI only).
