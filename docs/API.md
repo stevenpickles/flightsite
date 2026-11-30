@@ -1703,8 +1703,9 @@ also runs on a schedule, and the status document says when:
 automatic run answers `{"started": false, "already_running": true, "started_ms": …}` with
 that run's start, exactly as a second click always has. Automatic runs appear in the
 activity feed as `metadata_updated` events whose payload carries `"automatic": true`; a
-run skipped by the free-space guard is a `metadata_updated` event per due source with
-`"ok": false`, `"skipped": true` and the reason in `error`.
+run skipped by the free-space guard is **one** `metadata_updated` event (at most one a
+day) with `"ok": false`, `"skipped": true`, the reason in `error`, the due sources as a
+list in `sources`, and `source` set to those names joined with `", "`.
 
 Backup and restore have **no HTTP surface at all**, internal or external: they are
 CLI operations (`flightsite-backup`, see `docs/BACKUP.md`), deliberately, so that a

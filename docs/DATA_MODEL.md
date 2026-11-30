@@ -321,7 +321,8 @@ finished — not before `last_attempt_ms` plus a back-off of 24 h (7 days once t
 has been overdue a week). `last_attempt_ms` is written when an attempt *starts*, which is
 what makes an attempt that crashed the process count. A run the free-space guard skips
 writes nothing here. The `metadata_updated` activity event's payload gains `automatic`
-and `skipped` booleans (absent on events recorded before slice 131).
+and `skipped` booleans (absent on events recorded before slice 131); a skipped run is
+one event whose payload also lists the due sources in `sources`.
 
 ### 3.2 `aircraft_metadata` — slice 021 (rows from 022/023)
 

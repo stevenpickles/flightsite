@@ -139,6 +139,9 @@ class ImportOutcome:
     automatic: bool = False
     #: The automatic run was skipped before it began; ``error`` says why.
     skipped: bool = False
+    #: Every source a skipped run would have updated. A skip is one outcome
+    #: for the whole run (``source`` is these names joined), not one per source.
+    sources: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

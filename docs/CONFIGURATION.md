@@ -373,9 +373,11 @@ metadata card shows when the next one is due. What to expect:
 
 - **The first import is always yours.** A source that has never been imported
   successfully is never fetched automatically — run "Update Aircraft Metadata" once.
-- **Per source, one run.** Each source keeps its own clock (a manual update resets it);
-  every source due at the same time is updated in one run, exactly as if you had pressed
-  the button.
+- **Per source, one run.** Each source keeps its own clock (a manual update resets it).
+  When one falls due, every other source that would fall due within the next 24 hours
+  joins it, so sources you imported together stay together and are updated in one run,
+  exactly as if you had pressed the button. A source that is failing and waiting out its
+  back-off does not join early.
 - **Not right after a restart.** The scheduler waits 30 minutes after the backend
   starts, then checks once an hour, so an update starts within the hour after it falls
   due.
@@ -384,8 +386,9 @@ metadata card shows when the next one is due. What to expect:
   an Activity event and makes the Health page's metadata section **Degraded**; there is
   no separate notification.
 - **Low disk skips the run.** If the data volume has less than 2 GiB free when an update
-  is due, it is skipped and the Activity feed says why (at most once a day). It runs at
-  the next hourly check after space is freed.
+  is due, it is skipped, and once a day the Activity feed says why in one event naming
+  the sources that were due (a warning is logged at the same moment). It runs at the
+  next hourly check after space is freed.
 - **Never in demo mode.** A demo never downloads anything on its own.
 - **One run at a time.** Pressing the button during an automatic update joins it
   instead of starting a second.

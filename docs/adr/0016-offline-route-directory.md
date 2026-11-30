@@ -174,8 +174,9 @@ to edit the schema in place through `PRAGMA writable_schema`, which is not a thi
 to a user's primary history table unattended.
 
 **No scheduled refresh in v1.** The directory updates only when the user runs "Update
-Aircraft Metadata", which is SPEC §79's existing backlog item for scheduled metadata
-updates and not this slice's business.
+Aircraft Metadata". Scheduled metadata updates were a roadmap backlog item
+(`planning/roadmap.yaml`), not this slice's business. *(Corrected 2026-11-30: this
+paragraph originally called it a SPEC §79 item; §79 does not list it.)*
 
 > *Superseded 2026-11-30* by the SPEC §27 owner amendment and
 > [ADR-0021](0021-scheduled-metadata-updates.md): the directory, like every source that

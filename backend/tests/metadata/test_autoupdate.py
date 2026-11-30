@@ -146,6 +146,46 @@ def test_the_plan_is_per_source() -> None:
     assert plan[2].next_ms is None
 
 
+def test_sources_falling_due_within_a_day_join_the_run() -> None:
+    """Ruling 19 after review: one run must survive its own staggered stamps.
+
+    The importer stamps each source's ``last_success_ms`` with that source's own
+    start, so sources imported in one run fall due minutes apart. Once one is
+    due, the others due within the 24 h horizon go with it — but not one in
+    back-off, one never imported, or one due later than the horizon.
+    """
+    plan = plan_auto_update(
+        [
+            status("airports", last_success_ms=T0),
+            status("faa", last_success_ms=T0 + 4 * 60_000),
+            status("mictronics", last_success_ms=T0 + 20 * HOUR_MS),
+            status("routes", last_success_ms=T0 + 2 * DAY_MS),
+            status(
+                "opensky", last_success_ms=T0, last_attempt_ms=T0 + 30 * DAY_MS - HOUR_MS
+            ),  # failed an hour ago: in back-off, due again within the horizon
+            status("never", last_success_ms=None),
+        ],
+        registered=["airports", "faa", "mictronics", "routes", "opensky", "never"],
+        interval_days=30,
+        now_ms=T0 + 30 * DAY_MS,
+    )
+
+    assert {entry.source for entry in plan if entry.due} == {"airports", "faa", "mictronics"}
+    # Each source still reports its own due time.
+    assert plan[1].next_ms == T0 + 4 * 60_000 + 30 * DAY_MS
+
+
+def test_nothing_is_coalesced_while_nothing_is_due() -> None:
+    plan = plan_auto_update(
+        [status("faa", last_success_ms=T0)],
+        registered=["faa"],
+        interval_days=30,
+        now_ms=T0 + 30 * DAY_MS - HOUR_MS,
+    )
+
+    assert plan[0].due is False
+
+
 # --------------------------------------------------------------- the setting
 
 
@@ -294,6 +334,27 @@ async def test_only_the_sources_that_are_due_run(
 
     assert [result.source for result in harness.runs[-1].results] == ["mictronics"]
     assert (stale.downloads, fresh.downloads) == (2, 2)
+
+
+async def test_sources_imported_minutes_apart_stay_in_one_run(
+    harness: Harness, registry: SourceRegistry
+) -> None:
+    """The review's probe: staggered stamps must not split the next cycle."""
+    first = InMemoryMetadataProvider([RECORD_A])
+    second = InMemoryMetadataProvider([RECORD_B])
+    registry.register("faa", first)
+    registry.register("mictronics", second)
+    await harness.service.start_update(["faa"]).task
+    harness.clock.advance(7 * 60_000)  # the second source's import starts later
+    await harness.service.start_update(["mictronics"]).task
+
+    harness.clock.advance(30 * DAY_MS - 7 * 60_000)
+    assert await harness.tick() is TickOutcome.STARTED
+
+    assert [result.source for result in harness.runs[-1].results] == ["faa", "mictronics"]
+    harness.clock.advance(HOUR_MS)
+    assert await harness.tick() is TickOutcome.NOTHING_DUE
+    assert (first.downloads, second.downloads) == (2, 2)
 
 
 async def test_a_failed_source_waits_out_the_back_off(

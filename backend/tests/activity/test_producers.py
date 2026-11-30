@@ -474,6 +474,7 @@ def test_an_automatic_or_skipped_run_says_so() -> None:
                 error="Automatic update skipped: 0.1 GiB free on the data volume",
                 automatic=True,
                 skipped=True,
+                sources=("routes",),
             ),
         ]
     )
@@ -481,6 +482,8 @@ def test_an_automatic_or_skipped_run_says_so() -> None:
     flags = [(event.payload["automatic"], event.payload["skipped"]) for event in batch.events]
     assert flags == [(False, False), (True, False), (True, True)]
     assert batch.events[2].severity is Severity.INTERESTING
+    assert batch.events[2].payload["sources"] == ["routes"]
+    assert "sources" not in batch.events[1].payload
 
 
 def test_two_runs_of_the_same_source_are_two_events() -> None:

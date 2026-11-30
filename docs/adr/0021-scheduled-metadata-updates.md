@@ -70,6 +70,15 @@ some sources resets only their clocks. This replaces the plan's "oldest source d
 whole run" proposal (ruling 19): that rule would re-download fresh sources to refresh one
 stale one.
 
+5. **Coalescing.** Once any source is due, every other source that would fall due within
+   **24 h** joins the run, unless its newest attempt failed (it is in back-off) or it has
+   never succeeded. Without this, "one run" would not survive its first cycle: the
+   importer stamps each source's `last_success_ms` with that source's own start time, so
+   sources imported in one run fall due minutes apart and would otherwise split across
+   successive hourly ticks (found in Fable's PR review). A source can therefore be updated
+   up to a day before its own due time; the status endpoint still reports each source's
+   own due time.
+
 The decision is a pure function (`metadata/autoupdate.py`: `next_due_ms`,
 `plan_auto_update`), tested as a table.
 
@@ -120,9 +129,10 @@ rather than assumed away:
 - **Disk.** Staging writes a second copy of a source's rows beside the live ones and the
   swap grows the WAL by about as much again, on top of the download in `metadata-work/`.
   There was no free-space check. Scheduled runs now have one: if the data volume has less
-  than **2 GiB** free when a run is due, the run is skipped, a warning is logged every
-  tick, and once a day the Activity feed records a skipped `metadata_updated` event per
-  due source with the reason. A skip is not an attempt — no `metadata_sources` row
+  than **2 GiB** free when a run is due, the run is skipped. Once a day a warning is
+  logged and the Activity feed records **one** skipped `metadata_updated` event naming
+  every due source, with the reason; the hourly re-checks in between log at debug only,
+  so a full disk does not crowd the diagnostics error ring. A skip is not an attempt — no `metadata_sources` row
   changes, so it starts no back-off and does not mark Health degraded. The manual action
   is not guarded: the owner is there to see it fail.
 - **The swap holds the writer.** It is one transaction per source. Its duration on the

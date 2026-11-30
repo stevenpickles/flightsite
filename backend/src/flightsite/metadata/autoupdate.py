@@ -36,6 +36,12 @@ The rules, in the order the decision applies them:
    *starts* — so an attempt that took the process down with it (an OOM on a
    Pi mid-download) still counts, and a restart loop cannot turn into a
    download loop.
+5. Once any source is due, every other source that would fall due within
+   :data:`COALESCE_HORIZON_MS` (24 h) — and whose newest attempt succeeded,
+   so it is in no back-off — runs with it. Without this, "one run" would not
+   survive its first cycle: the importer stamps each source's
+   ``last_success_ms`` with that source's own start time, so sources imported
+   together fall due minutes apart and would split across successive ticks.
 """
 
 from __future__ import annotations
@@ -97,6 +103,10 @@ MIN_FREE_BYTES: Final = 2 * 1024**3
 #: not told about it every hour.
 SKIP_NOTICE_INTERVAL_MS: Final = _MS_PER_DAY
 
+#: Once a source is due, sources falling due within this horizon join its run
+#: (rule 5 above), so sources imported together stay together.
+COALESCE_HORIZON_MS: Final = _MS_PER_DAY
+
 #: Reads the configured interval in days, live.
 IntervalFn = Callable[[], int]
 #: Free bytes on the filesystem holding a directory, or ``None`` if unknown.
@@ -150,17 +160,39 @@ def plan_auto_update(
     """The schedule for every registered source, in ``statuses`` order.
 
     A stored row for a source this build no longer registers is left out: there
-    is nothing to run it with.
+    is nothing to run it with. ``next_ms`` is each source's own due time; a
+    source can run earlier than that when it is coalesced into another's run
+    (rule 5 in the module docstring).
     """
     names = frozenset(registered)
+    rows: list[tuple[SourceStatusRecord, int | None]] = [
+        (record, next_due_ms(record, interval_days=interval_days))
+        for record in statuses
+        if record.source in names
+    ]
+    any_due = any(
+        next_ms is not None and now_ms >= next_ms and not record.run.running
+        for record, next_ms in rows
+    )
     plan: list[SourceSchedule] = []
-    for record in statuses:
-        if record.source not in names:
-            continue
-        next_ms = next_due_ms(record, interval_days=interval_days)
-        due = next_ms is not None and now_ms >= next_ms and not record.run.running
+    for record, next_ms in rows:
+        due = (
+            any_due
+            and next_ms is not None
+            and not record.run.running
+            and (
+                now_ms >= next_ms or (_settled(record) and next_ms - now_ms <= COALESCE_HORIZON_MS)
+            )
+        )
         plan.append(SourceSchedule(source=record.source, next_ms=next_ms, due=due))
     return tuple(plan)
+
+
+def _settled(record: SourceStatusRecord) -> bool:
+    """True when the source's newest attempt succeeded — it is in no back-off."""
+    return record.last_attempt_ms is None or (
+        record.last_success_ms is not None and record.last_attempt_ms <= record.last_success_ms
+    )
 
 
 class TickOutcome(StrEnum):
@@ -314,14 +346,19 @@ class MetadataAutoUpdater:
                 f"Automatic update skipped: {_gib(free)} free on the data volume, "
                 f"at least {_gib(self._min_free_bytes)} needed"
             )
-            logger.warning(
+            # Warn (and tell the feed) once a day, not every tick: an hourly
+            # warning would crowd the diagnostics error ring for as long as
+            # the disk stays full. Ticks in between log at debug.
+            notify = now_ms >= self._skip_notice_until_ms
+            log = logger.warning if notify else logger.debug
+            log(
                 "metadata_auto_update_skipped",
                 reason="low_disk",
                 free_bytes=free,
                 required_bytes=self._min_free_bytes,
                 sources=list(due),
             )
-            if now_ms >= self._skip_notice_until_ms:
+            if notify:
                 self._skip_notice_until_ms = now_ms + SKIP_NOTICE_INTERVAL_MS
                 await self._service.record_skipped(due, reason=reason)
             return TickOutcome.SKIPPED_LOW_DISK
@@ -351,6 +388,7 @@ def _gib(value: int) -> str:
 
 
 __all__ = [
+    "COALESCE_HORIZON_MS",
     "DEFAULT_AUTO_UPDATE_DAYS",
     "ESCALATED_BACKOFF_MS",
     "ESCALATE_AFTER_MS",
