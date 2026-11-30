@@ -580,6 +580,8 @@ describe("waiting for a position (slice 133)", () => {
 
     aircraftRemoved();
     recheckHeldNotifications(Date.now() + CLOSE_MS - 1_000);
+    expect(heldNotificationCount()).toBe(1);
+    expect(lastNotification()).toBeUndefined();
     positionArrives();
 
     expect(lastNotification()?.title).toBe("RCH485 · Rule: Military aircraft");
@@ -621,8 +623,10 @@ describe("waiting for a position (slice 133)", () => {
     dispatchAlertNotification(alertTriggeredEvent());
 
     aircraftRemoved();
-    recheckHeldNotifications(Date.now() + 121_000);
+    recheckHeldNotifications(Date.now() + 119_000);
+    expect(heldNotificationCount()).toBe(1);
 
+    recheckHeldNotifications(Date.now() + 121_000);
     expect(heldNotificationCount()).toBe(0);
   });
 
