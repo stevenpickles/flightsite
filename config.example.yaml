@@ -119,8 +119,15 @@ enrichment:
 # means off — no provider is constructed and nothing is ever requested. When on,
 # it only fills gaps the other sources left empty and never overwrites them.
 # See docs/adr/0013-opensky-metadata-source.md.
+#
+# auto_update_days: each source that has been imported at least once is
+# re-imported automatically this many days after its last successful update
+# (the same run as the "Update Aircraft Metadata" button). 0 turns automatic
+# updates off — use it on an install with no internet access. Otherwise 7-365.
+# Applies on save, no restart. See docs/adr/0021-scheduled-metadata-updates.md.
 metadata:
   opensky_enabled: false
+  auto_update_days: 30
 
 # Browser notifications, enabled per alert severity.
 notifications:

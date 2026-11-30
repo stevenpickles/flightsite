@@ -135,6 +135,10 @@ class ImportOutcome:
     rows_rejected: int = 0
     dataset_version: str | None = None
     error: str | None = None
+    #: The scheduler started the run, not a person (slice 131, ADR-0021).
+    automatic: bool = False
+    #: The automatic run was skipped before it began; ``error`` says why.
+    skipped: bool = False
 
 
 @dataclass(frozen=True, slots=True)

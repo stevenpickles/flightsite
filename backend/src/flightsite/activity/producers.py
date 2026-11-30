@@ -539,6 +539,10 @@ def import_events(outcomes: Iterable[ImportOutcome]) -> ActivityBatch:
     ``interesting`` rather than ``info`` so the feed can lift it, and the
     ``error`` carried is the importer's own short reason — these sources are
     unauthenticated public datasets, so it holds no credential to leak.
+
+    Slice 131 adds ``automatic`` — the scheduler started the run (ADR-0021) —
+    and ``skipped``: an automatic run that was due but did not start, with
+    the reason in ``error`` and ``ok`` false. Additive per ``docs/API.md`` §6.
     """
     events: list[NewActivityEvent] = []
     for outcome in outcomes:
@@ -557,6 +561,8 @@ def import_events(outcomes: Iterable[ImportOutcome]) -> ActivityBatch:
                     "rows_rejected": outcome.rows_rejected,
                     "dataset_version": outcome.dataset_version,
                     "error": outcome.error,
+                    "automatic": outcome.automatic,
+                    "skipped": outcome.skipped,
                 },
             )
         )

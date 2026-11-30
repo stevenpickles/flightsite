@@ -355,6 +355,8 @@ class ActivityService:
                     rows_rejected=result.rows_rejected,
                     dataset_version=result.dataset_version,
                     error=result.error,
+                    automatic=run.automatic,
+                    skipped=run.skipped,
                 )
             )
 

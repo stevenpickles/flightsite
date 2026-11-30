@@ -461,6 +461,28 @@ def test_each_source_of_a_run_gets_its_own_event() -> None:
     assert batch.events[1].payload["error"] == "ConnectError: timed out"
 
 
+def test_an_automatic_or_skipped_run_says_so() -> None:
+    """Slice 131: the feed tells a scheduled run, and a skipped one, from a click."""
+    batch = import_events(
+        [
+            ImportOutcome(source="faa", ok=True, finished_ms=NOW_MS),
+            ImportOutcome(source="mictronics", ok=True, finished_ms=NOW_MS, automatic=True),
+            ImportOutcome(
+                source="routes",
+                ok=False,
+                finished_ms=NOW_MS,
+                error="Automatic update skipped: 0.1 GiB free on the data volume",
+                automatic=True,
+                skipped=True,
+            ),
+        ]
+    )
+
+    flags = [(event.payload["automatic"], event.payload["skipped"]) for event in batch.events]
+    assert flags == [(False, False), (True, False), (True, True)]
+    assert batch.events[2].severity is Severity.INTERESTING
+
+
 def test_two_runs_of_the_same_source_are_two_events() -> None:
     """Updating metadata twice is two results, and the key says so."""
     first = import_events([ImportOutcome(source="faa", ok=True, finished_ms=NOW_MS)])

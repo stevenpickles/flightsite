@@ -127,6 +127,17 @@ class ImportRun:
     results: tuple[SourceImportResult, ...] = ()
     started_ms: int = 0
     finished_ms: int = 0
+    #: True when the scheduler started this run rather than a person (SPEC §27
+    #: owner amendment of 2026-11-30, ADR-0021). Set by
+    #: :class:`~flightsite.metadata.service.MetadataService`; the importer
+    #: itself neither knows nor cares who asked.
+    automatic: bool = False
+    #: True when this "run" never ran: an automatic update that was due but
+    #: was skipped before downloading anything (ADR-0021's free-space guard).
+    #: Every result is then a failure whose ``error`` is the reason, no
+    #: ``metadata_sources`` row was touched, and the listeners see it only so
+    #: the Activity feed can say why the update did not happen.
+    skipped: bool = False
 
     @property
     def succeeded(self) -> tuple[str, ...]:
