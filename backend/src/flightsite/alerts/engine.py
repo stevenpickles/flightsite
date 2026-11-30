@@ -136,7 +136,8 @@ from flightsite.live import (
     LiveEvent,
     LiveStore,
 )
-from flightsite.metadata.cache import MetadataCache
+from flightsite.metadata.cache import AircraftMetadataView, MetadataCache
+from flightsite.sightings.state import ActiveSighting
 from flightsite.sightings.worker import PersistenceWorker
 from flightsite.watchlists.matcher import WatchlistMatcher
 
@@ -231,18 +232,29 @@ def subject_for(
     (SPEC §44) and both come from counters that trail live state:
 
     ``sightings_here`` is the airframe's lifetime sighting count **including
-    the sighting happening now**. The cache's own figure is the count as of
-    population, and population precedes the current sighting's ``INSERT``: the
-    cache resolves on the appear event it is woken by, while the persistence
-    worker opens the sighting on its next one-second cycle and increments
-    ``aircraft.sighting_count`` there (021 documents this as "the figure can
-    trail the current sighting by one"). Adding one therefore produces exactly
-    the value ``aircraft.sighting_count`` will hold a moment later — which is
-    what makes a ``rare_aircraft`` condition and ``GET
-    /api/v1/analytics/rarity`` answer "rare here" identically, and what makes
-    ``max_sightings=1`` mean *never seen before*. An airframe with no persisted
-    row at all reads ``None`` from the cache and lands on 1, which is the same
-    answer by the same arithmetic.
+    the sighting happening now** — the value ``aircraft.sighting_count`` holds
+    once the worker has opened this sighting, which is what makes a
+    ``rare_aircraft`` condition and ``GET /api/v1/analytics/rarity`` answer
+    "rare here" identically, and what makes ``max_sightings=1`` mean *never
+    recorded here before*. It is derived from the cache's figure in one of
+    three ways (:func:`_sightings_here`):
+
+    * **Not resolved yet** — ``None``, never 1. The engine evaluates an appear
+      event before the cache's read of it lands, so an unresolved airframe is
+      the normal state of the first cycle, and reading it as "never seen" made
+      every sighting match "First-ever aircraft" (issue #360). Unknown fails
+      the condition, the airframe stays in the re-evaluation set, and the
+      question is answered with the real count once the cache has it.
+    * **Read before this sighting was opened** — the usual order: the cache
+      resolves on the appear event, the worker opens the sighting on its next
+      one-second cycle and increments the count there (021's "the figure can
+      trail the current sighting by one"). Adding one gives the value the
+      column will hold a moment later. An airframe with no persisted row reads
+      ``None`` from the cache and lands on 1 by the same arithmetic.
+    * **Read after it was opened** — an import invalidation, or an aircraft
+      re-entering the live set inside its closure gap. The cache's latest
+      sighting id is then the open sighting's own, the count already includes
+      it, and adding one would count it twice.
 
     ``type_aircraft_here`` is distinct airframes of this type ever recorded,
     floored at one because *this* aircraft is one of them: the resident type
@@ -279,10 +291,26 @@ def subject_for(
         model=None if resolved is None else resolved.model,
         registration=None if resolved is None else resolved.registration,
         watchlists=watchlists.matches(icao),
-        sightings_here=1 if view is None else (view.sighting_count or 0) + 1,
+        sightings_here=_sightings_here(view, active),
         type_aircraft_here=None if type_count is None else max(1, type_count),
         metadata_resolved=view is not None,
     )
+
+
+def _sightings_here(view: AircraftMetadataView | None, active: ActiveSighting | None) -> int | None:
+    """Lifetime sightings including this one, or ``None`` while unknown.
+
+    See :func:`subject_for` for the three cases.
+    """
+    if view is None:
+        return None
+    count = view.sighting_count or 0
+    counted = (
+        active is not None
+        and active.sighting_id is not None
+        and active.sighting_id == view.latest_sighting_id
+    )
+    return max(count, 1) if counted else count + 1
 
 
 class AlertEngine:

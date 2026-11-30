@@ -394,6 +394,162 @@ async def test_a_rarity_rule_fires_against_fixture_history(
     assert len(await stored_matches(database)) == 1
 
 
+async def seed_history(database: Database, icao: str, sightings: int) -> None:
+    """An airframe this receiver has already recorded ``sightings`` times.
+
+    Last seen a day before the test's clock, so nothing about the row can be
+    mistaken for the sighting the test is about to open.
+    """
+    async with database.writer_session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO aircraft (icao24, first_seen_ms, last_seen_ms, sighting_count) "
+                "VALUES (:icao, :then, :then, :count)"
+            ),
+            {"icao": icao, "then": NOW_MS - 86_400_000, "count": sightings},
+        )
+
+
+async def test_an_unresolved_airframe_has_no_rarity_yet(
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+) -> None:
+    """Issue #360: before the cache has resolved an airframe, how often it has
+    been seen here is *unknown* — not "never"."""
+    observe(live)
+
+    built = subject_for(
+        "ae1463",
+        live=live,
+        metadata=metadata.cache,
+        watchlists=watchlists.matcher,
+        persistence=persistence,
+        now_ms=NOW_MS,
+    )
+
+    assert built is not None
+    assert not built.metadata_resolved
+    assert built.sightings_here is None
+
+
+@pytest.mark.parametrize(
+    ("max_sightings", "history"),
+    [(1, 36), (1, 1), (2, 2), (2, 5)],
+)
+async def test_a_returning_airframe_heard_before_the_cache_resolves_is_not_rare(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+    max_sightings: int,
+    history: int,
+) -> None:
+    """Issue #360, reproduced: on fermi every sighting matched "First-ever
+    aircraft", because the engine evaluates an appear event before the
+    metadata cache's read lands, the unresolved airframe was counted as never
+    seen, and the held proposal was written a second later regardless. The
+    first cycle here runs with no ``await`` after the observation, which is
+    exactly that ordering."""
+    await seed_history(database, "ae1463", history)
+    await use(
+        engine,
+        database,
+        rule(RuleConditions(rare_aircraft=RarityCondition(max_sightings=max_sightings))),
+    )
+    observe(live)
+
+    early = await engine.process_pending()
+    assert early.pending == 0
+    assert engine.interesting("ae1463") is None
+
+    await settle(metadata)
+    await commit_sighting(persistence)
+    observe(live, second=1)
+    await engine.process_pending()
+
+    assert engine.interesting("ae1463") is None
+    assert await stored_matches(database) == []
+
+
+@pytest.mark.parametrize(
+    ("max_sightings", "history"),
+    [(1, 0), (2, 0), (2, 1)],
+)
+async def test_a_rare_airframe_heard_before_the_cache_resolves_matches_exactly_once(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+    max_sightings: int,
+    history: int,
+) -> None:
+    """The deferred half of the fix: the rarity question waits for the cache,
+    is then answered with the real count, and fires once for the sighting —
+    not again on every later update of it."""
+    if history:
+        await seed_history(database, "ae1463", history)
+    await use(
+        engine,
+        database,
+        rule(RuleConditions(rare_aircraft=RarityCondition(max_sightings=max_sightings))),
+    )
+    observe(live)
+
+    assert (await engine.process_pending()).recorded == 0
+
+    await settle(metadata)
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).recorded == 1
+
+    for second in (1, 2, 3):
+        observe(live, second=second)
+        await commit_sighting(persistence)
+        assert (await engine.process_pending()).recorded == 0
+
+    assert engine.interesting("ae1463") is not None
+    assert len(await stored_matches(database)) == 1
+
+
+@pytest.mark.parametrize(("history", "expected"), [(0, 1), (3, 4)])
+async def test_a_cache_resolved_after_the_sighting_opened_does_not_count_it_twice(
+    database: Database,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    history: int,
+    expected: int,
+) -> None:
+    """The cache's count is read when it resolves, and that can be *after* the
+    worker opened this sighting and incremented ``aircraft.sighting_count`` —
+    an import invalidation, or an aircraft that flapped out of and back into
+    the live set inside its closure gap. Adding one then would count the
+    current sighting twice; the cache's latest-sighting id says whether it is
+    already in the figure."""
+    if history:
+        await seed_history(database, "ae1463", history)
+    observe(live)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    await metadata.cache.invalidate()
+
+    built = subject_for(
+        "ae1463",
+        live=live,
+        metadata=metadata.cache,
+        watchlists=watchlists.matcher,
+        persistence=persistence,
+        now_ms=NOW_MS,
+    )
+
+    assert built is not None
+    assert built.sightings_here == expected
+
+
 async def test_ground_traffic_is_excluded_from_a_rule_but_not_from_an_emergency(
     engine: AlertEngine,
     live: LiveStore,

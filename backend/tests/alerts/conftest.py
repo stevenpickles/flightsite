@@ -130,7 +130,7 @@ def subject(
     latitude: float | None = None,
     longitude: float | None = None,
     watchlists: Sequence[str] = (),
-    sightings_here: int = 5,
+    sightings_here: int | None = 5,
     type_aircraft_here: int | None = 50,
     metadata_resolved: bool = True,
     at_ms: int = NOW_MS,

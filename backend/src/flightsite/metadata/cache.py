@@ -146,6 +146,14 @@ class AircraftMetadataView:
     #: within a cycle or so of the appear event that populated this entry, so
     #: the figure can trail the current sighting by one.
     sighting_count: int | None = None
+    #: The id of the airframe's latest ``sightings`` row when
+    #: :attr:`sighting_count` was read, or ``None`` when it had none. Whether
+    #: the count already includes the sighting open *now* is exactly whether
+    #: this equals that sighting's id — the cache can resolve after the worker
+    #: opened it (an import invalidation, or an aircraft re-entering the live
+    #: set inside its closure gap), and then the trailing-by-one note above
+    #: does not hold (issue #360).
+    latest_sighting_id: int | None = None
     #: Unique airframes ever recorded of this aircraft's resolved type.
     type_count: int | None = None
     #: Display name of the curated operator group (SPEC §38), or ``None`` when
@@ -482,6 +490,7 @@ class MetadataCache:
             icao24=icao,
             metadata=lookup.metadata,
             sighting_count=lookup.sighting_count,
+            latest_sighting_id=lookup.latest_sighting_id,
             type_count=None if type_code is None else self.type_count(type_code),
             operator_group=lookup.operator_group,
             evidence=evidence,
