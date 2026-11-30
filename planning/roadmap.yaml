@@ -3815,7 +3815,7 @@ slices:
     title: "Rare-type counts stay current between imports"
     phase: 9
     branch: "128-rare-type-live-counts"
-    status: in_progress
+    status: merged
     depends_on: ["125"]
     objective: "Stop a rare_type rule matching every airframe of a type first heard since the last metadata import: the alert engine reads a per-type airframe count that includes the airframe being evaluated, re-read for that one type when a new airframe of it is persisted, and treats the count as unknown until then."
     scope:
