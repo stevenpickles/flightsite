@@ -145,6 +145,9 @@ export interface SettingsDraft {
   /** Whether the opt-in OpenSky aircraft database takes part in "Update
    * Aircraft Metadata" (ADR-0013). Off by default; applies on restart. */
   openskyEnabled: boolean;
+  /** `metadata.auto_update_days` as typed: `0` = off, else 7–365. Applies on
+   * save (slice 131). */
+  autoUpdateDays: string;
 
   // Retention.
   highResMetricDays: string;
