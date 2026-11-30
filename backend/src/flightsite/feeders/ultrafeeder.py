@@ -32,8 +32,9 @@ ADS-B out — from ultrafeeder's logs, when the Docker socket is set
 
 readsb logs a Beast output (``BeastReduce TCP output: …``) only when
 something happens to it, and the probe sorts every line naming this host and
-port into one of three kinds (:func:`classify_beast_line`; the wording is
-readsb's ``net_io.c``, wiedehopf/readsb commit
+port — or, for a name-resolution failure, which names no port, this host —
+into one of four kinds (:func:`classify_beast_line`; the wording is readsb's
+``net_io.c``, wiedehopf/readsb commit
 ``bc57f2ddd83016e5628f63012eea1a51155623a5``):
 
 ``established``
@@ -41,41 +42,82 @@ readsb's ``net_io.c``, wiedehopf/readsb commit
 ``closed``
     a real close or failure: ``Remote server disconnected``, ``Send Error``,
     ``Couldn't send any data … disconnecting``, ``send() weirdness``,
-    ``No data or heartbeat received … reconnecting``, ``Socket Error``, and
-    the connect attempts ``Connection to <host> … port <n> failed …`` /
-    ``… timed out.``
+    ``No data or heartbeat received … reconnecting``, ``Socket Error``, the
+    connect attempts ``Connection to <host> … port <n> failed …`` /
+    ``… timed out.``, ``<host> port <n>: Ignoring this DNS reply: <addr>``
+    (net_io.c:662-672: a ``0.0.0.0`` or ``::`` answer, e.g. a Pi-hole
+    sinkhole, abandons the attempt; the next one tries the next address if
+    there is one, otherwise readsb resolves again), and ``Name resolution for
+    <host> failed: <reason>`` (``serviceConnect``, net_io.c:626-633). That
+    last one names no port, so it is matched for every configured feed on
+    that host (issue #376). ``serviceConnect`` runs only for a connector that
+    is not connected (net_io.c:740, :755), and a failed resolve returns before
+    any socket exists, so the line can never describe a feed whose newest
+    state line is ``established``: it belongs to a sibling on the same host.
+    It therefore never replaces an established state, whether held from an
+    earlier read or set earlier in the same one; it closes a feed whose
+    state is unknown or already closed.
 ``lossy``
     ``<host> port <n>: Bad connection, dropping data (connection lost N% of
     data) (suppress msg for 300 s)``. A warning on a connection that stays
     open: readsb discards half the output for a while, because it could not
     write everything (two seconds) or because the remote asked it to reduce
-    with a ``W S`` command. ``N`` is cumulative since the connection opened (bytes
-    queued over bytes offered, both zeroed when the client is created), and
-    the line is printed when dropping starts, at most once per 300 s and
-    never in the connection's first 10 s.
+    with a ``W S`` command. ``N`` is ``100 - bytesSent / bytesFromWriter *
+    100`` (``dropHalfUntil``, net_io.c:1545-1548), cumulative since the
+    connection opened (both counters are zeroed when the client is created)
+    and printed ``%4.1f``. ``dropHalfUntil`` prints the line only when the
+    client's anti-spam time has passed (``now > dropHalfAntiSpam``, which it
+    then sets 300 s ahead; 10 s under ``--debug net``, 2 s under ``--debug
+    flush``) and, without those debug flags, never in the connection's first
+    10 s (net_io.c:1532-1543).
+    So readsb writes one line about every 300 s while the trouble lasts, and
+    one line for a single short episode.
+``benign``
+    readsb's known notes that say nothing about the state. They are ignored
+    without a warning (issue #376): ``Attempting connection to …``
+    (net_io.c:684, ``--debug net`` only), and
+    ``Unable to set TCP_NODELAY`` / ``Unable to set keepalive`` on a fresh
+    socket (``setSockopts``, net_io.c:277-284).
 
 Only ``established`` and ``closed`` lines are state: "connected" means "the
 newest of them says established", and ``since`` is that line's time. A
-``lossy`` line never moves the state; it overlays it. While the connection is
-up and the newest lossy line of *this* connection is at most
-:data:`LOSSY_RECENT_MS` old with ``N`` at least :data:`LOSSY_DEGRADED_PCT`,
-the feeder reads ``degraded`` ("ADS-B output dropping data (N% lost since
-it connected)"); otherwise it stays ``up``. Either way
-``detail.adsb_out_loss_pct`` carries ``N``. A matched line of none of these
-kinds moves nothing and is logged as a warning, once. The first read goes a
-long way back (:data:`FIRST_READ_TAIL` lines, filtered as they stream) to
-find the newest state line; with none in the tail, ``connected`` is unknown.
-Later reads only ask for what is new since the previous one. With no socket,
-``adsb_out`` is ``null`` and the feeder is judged on MLAT alone. The
+``lossy`` line never moves the state; it overlays it. A matched line of none
+of these kinds moves nothing and is logged as a warning, once. The first read
+goes a long way back (:data:`FIRST_READ_TAIL` lines, filtered as they stream)
+to find the newest state line; with none in the tail, ``connected`` is
+unknown. Later reads only ask for what is new since the previous one. With no
+socket, ``adsb_out`` is ``null`` and the feeder is judged on MLAT alone. The
 ``/run/adsbexchange-stats`` documents are never read: they carry the
 feeder's UUID.
 
-``N`` is a lifetime share of the connection, not a current rate, so the
-threshold is coarse. On a long-lived connection a fresh, severe episode may
-never reach it and reads ``up`` (ten minutes of half-drop on a two-day
-connection is about 0.2%); a connection that lost data early reads
-``degraded`` for 15 minutes on any later two-second hiccup; and a young
-connection overstates its loss.
+When a lossy line degrades (issue #375)
+---------------------------------------
+
+``N`` is a lifetime share of the connection, not a current rate. A current
+rate cannot be derived from these lines: the bytes offered between two of
+them are not in the log, and at ``%4.1f`` a two-second half-drop (about one
+second of output lost) on a connection more than about half an hour old does
+not move ``N`` at all. So the
+probe publishes no "current %". It keeps the lossy lines of the *current*
+connection and, while that connection is up, reads ``degraded`` when either
+
+- at least :data:`LOSSY_RECENT_LINES` of them are at most
+  :data:`LOSSY_RECENT_MS` old: readsb wrote a second warning at least 300 s
+  after the first, so the trouble persisted or came back; or
+- the newest is at most :data:`LOSSY_RECENT_MS` old and its ``N`` is higher
+  than the previous lossy line's on the same connection, however old that one
+  is: the share lost grew
+  between them, so the output lost more than its lifetime average in that
+  interval.
+
+Otherwise it stays ``up``. A single warning, whatever its ``N``, is one
+episode readsb has already recovered from. ``detail.adsb_out_loss_pct``
+carries the newest ``N`` (lifetime) and ``detail.adsb_out_lossy_lines_recent``
+the number of this connection's lossy lines in the window. The message names
+the reason: "ADS-B output dropping data (2 warnings in the last 15 min; 4.2%
+lost since it connected)" or "ADS-B output dropping data (the share lost
+since it connected rose from 1.0% to 4.2%)". A close, or a newer
+``established`` line, forgets the previous connection's lines.
 
 A silent log is not evidence (slice 101, issue #276)
 -----------------------------------------------------
@@ -143,19 +185,15 @@ LOG_OVERLAP_S: Final = 5
 #: would otherwise last until the next restart.
 LOG_SILENT_AFTER_MS: Final = 60 * 60 * 1000
 
-#: A lossy line older than this no longer degrades the feeder. readsb repeats
-#: the warning every 300 s while the trouble lasts, so a persisting problem
-#: always has a line this recent.
+#: The window of recent lossy lines. Two lines of the current connection in
+#: it, or a newest line in it whose ``N`` rose over the previous line's,
+#: degrade the feeder. readsb repeats the warning about every 300 s while the
+#: trouble lasts, so a persisting problem has at least two lines this recent.
 LOSSY_RECENT_MS: Final = 15 * 60 * 1000
 
-#: The cumulative loss (percent of the connection's output) from which a
-#: recent lossy line degrades the feeder. Below it, readsb's routine ``0.0%``
-#: warnings among them, the feeder stays up. N is a lifetime share of the
-#: connection, not a current rate: a severe episode late in a long connection
-#: may never reach this (ten minutes of half-drop on a two-day connection is
-#: about 0.2%), a connection that lost data early stays over it on every later
-#: hiccup, and a young connection overstates.
-LOSSY_DEGRADED_PCT: Final = 1.0
+#: Lossy lines of the current connection inside :data:`LOSSY_RECENT_MS` from
+#: which the feeder reads ``degraded``.
+LOSSY_RECENT_LINES: Final = 2
 
 logger = structlog.get_logger(__name__)
 
@@ -195,11 +233,20 @@ def parse_mlat_stats(document: object) -> tuple[MlatStatus, float | None, int | 
 
 
 def beast_line_matcher(host: str, beast_port: int) -> Callable[[str], bool]:
-    """A predicate selecting the Beast output transitions for one network."""
+    """A predicate selecting the Beast output lines for one network.
+
+    A line names the host and the port, except readsb's name-resolution
+    failure, which names the host only (net_io.c:628). That line is selected
+    for every feed on the host (issue #376); the probe then applies it only to
+    a feed that is not held as established (see :func:`is_dns_failure`).
+    """
     port_marker = f"port {beast_port}"
+    dns_marker = f"Name resolution for {host} failed:"
 
     def match(line: str) -> bool:
-        return _BEAST_MARKER in line and host in line and port_marker in line
+        if _BEAST_MARKER not in line:
+            return False
+        return (host in line and port_marker in line) or dns_marker in line
 
     return match
 
@@ -210,6 +257,7 @@ class BeastLineKind(StrEnum):
     ESTABLISHED = "established"
     CLOSED = "closed"
     LOSSY = "lossy"
+    BENIGN = "benign"
     UNRECOGNISED = "unrecognised"
 
 
@@ -226,6 +274,20 @@ _CLOSED_MARKERS: Final = (
     "(Insufficient bandwidth?): disconnecting:",
     "reconnecting:",  # "No data or heartbeat received for N seconds, reconnecting:"
     "Socket Error:",  # --debug net only
+    # serviceConnect on a connector that is not connected (net_io.c:662-672):
+    # a 0.0.0.0 / :: answer abandons the attempt. Names host and port.
+    ": Ignoring this DNS reply:",
+)
+#: serviceConnect (net_io.c:626-633): "Name resolution for <host> failed:
+#: <gai error>". No port; a failure to connect of a connector on that host.
+_DNS_FAILED: Final = re.compile(r"Name resolution for \S+ failed:")
+#: Known notes that say nothing about the connection's state (issue #376):
+#: serviceConnect's --debug net "Attempting connection" (net_io.c:684), and
+#: setSockopts on a fresh socket (net_io.c:277-284).
+_BENIGN_MARKERS: Final = (
+    ": Attempting connection to ",
+    ": Unable to set TCP_NODELAY:",
+    ": Unable to set keepalive:",
 )
 #: A connect attempt that did not open: "failed: …", "failed (n): …",
 #: "failed n times, suppressing …" and "timed out.".
@@ -248,17 +310,34 @@ def classify_beast_line(line: str) -> tuple[BeastLineKind, float | None]:
         except ValueError:
             return BeastLineKind.LOSSY, None
         return BeastLineKind.LOSSY, pct if math.isfinite(pct) else None
-    if any(marker in line for marker in _CLOSED_MARKERS) or _CONNECT_FAILED.search(line):
+    if any(marker in line for marker in _BENIGN_MARKERS):
+        return BeastLineKind.BENIGN, None
+    if (
+        any(marker in line for marker in _CLOSED_MARKERS)
+        or _CONNECT_FAILED.search(line)
+        or _DNS_FAILED.search(line)
+    ):
         return BeastLineKind.CLOSED, None
     return BeastLineKind.UNRECOGNISED, None
 
 
+def is_dns_failure(line: str) -> bool:
+    """Whether a matched line is readsb's host-only name-resolution failure.
+
+    It is ``closed``, but it may be a sibling connector's on the same host, and
+    it can never be about a connector that is connected (net_io.c:740, :755,
+    :626-633), so it never replaces an ``established`` state.
+    """
+    return _DNS_FAILED.search(line) is not None
+
+
 @dataclass(frozen=True, slots=True)
 class _Loss:
-    """The newest lossy line seen for the current connection."""
+    """One lossy line of the current connection."""
 
     ts_ms: int | None
     pct: float | None
+    text: str
 
 
 class UltrafeederProbe:
@@ -273,7 +352,7 @@ class UltrafeederProbe:
         "_host",
         "_log_cursor_s",
         "_log_newest_ms",
-        "_loss",
+        "_losses",
         "_mlat_port",
         "_name",
         "_unrecognised_seen",
@@ -308,7 +387,8 @@ class UltrafeederProbe:
         self._log_cursor_s: int | None = None
         #: When the container last logged anything, matched or not.
         self._log_newest_ms: int | None = None
-        self._loss: _Loss | None = None
+        #: The current connection's lossy lines, oldest first (issue #375).
+        self._losses: list[_Loss] = []
         #: Unrecognised lines already warned about, by (text, time): the read
         #: overlap re-reads the previous read's last seconds.
         self._unrecognised_seen: set[tuple[str, int | None]] = set()
@@ -368,12 +448,14 @@ class UltrafeederProbe:
             return False, True
         self._log_cursor_s = now_s
         state_line: LogLine | None = None
-        lossy_line: tuple[LogLine, float | None] | None = None
+        lossy_lines: list[tuple[LogLine, float | None]] = []
         seen: set[tuple[str, int | None]] = set()
         for line in lines:
             kind, pct = classify_beast_line(line.text)
             if kind is BeastLineKind.LOSSY:
-                lossy_line = (line, pct)
+                lossy_lines.append((line, pct))
+            elif kind is BeastLineKind.BENIGN:
+                continue
             elif kind is BeastLineKind.UNRECOGNISED:
                 key = (line.text, line.ts_ms)
                 if key not in self._unrecognised_seen and key not in seen:
@@ -386,17 +468,27 @@ class UltrafeederProbe:
                     )
                 seen.add(key)
             else:
+                if is_dns_failure(line.text) and self._established(state_line):
+                    # A sibling connector's failure on the same host (issue #376).
+                    continue
                 state_line = line
                 # A lossy line before a state line belongs to an earlier connection.
-                lossy_line = None
+                lossy_lines = []
         self._unrecognised_seen = seen
         if state_line is not None:
             self._apply_state_line(state_line, first=first, matched=len(lines))
         elif self._adsb_out is None:
             self._adsb_out = AdsbOutStatus(connected=None, since_ms=None)
-        if lossy_line is not None:
-            self._apply_lossy_line(*lossy_line, first=first, matched=len(lines))
+        for lossy, pct in lossy_lines:
+            self._apply_lossy_line(lossy, pct, first=first, matched=len(lines))
         return True, False
+
+    def _established(self, state_line: LogLine | None) -> bool:
+        """Whether the state so far is ``established``: this read's newest state
+        line if it has one, otherwise the state held from earlier reads."""
+        if state_line is not None:
+            return classify_beast_line(state_line.text)[0] is BeastLineKind.ESTABLISHED
+        return self._adsb_out is not None and self._adsb_out.connected is True
 
     def _apply_state_line(self, line: LogLine, *, first: bool, matched: int) -> None:
         """Take an established/closed line as the state unless an applied one is newer."""
@@ -411,10 +503,12 @@ class UltrafeederProbe:
         )
         if applied:
             self._adsb_out = AdsbOutStatus(connected=connected, since_ms=since)
-            loss = self._loss
-            if loss is not None and (since is None or loss.ts_ms is None or loss.ts_ms < since):
-                # That loss figure was the previous connection's.
-                self._loss = None
+            # Lossy lines older than this one were the previous connection's.
+            self._losses = [
+                loss
+                for loss in self._losses
+                if since is not None and loss.ts_ms is not None and loss.ts_ms >= since
+            ]
         # The evidence behind every verdict, on the record (issue #276).
         logger.info(
             "feeder_adsb_out_transition",
@@ -434,14 +528,17 @@ class UltrafeederProbe:
     ) -> None:
         """Note a lossy line of the current connection; it never moves the state."""
         ts = line.ts_ms
+        if any(loss.ts_ms == ts and loss.text == line.text for loss in self._losses):
+            return  # Re-read through the overlap of consecutive reads.
         current = self._adsb_out
         since = current.since_ms if current is not None else None
-        held = self._loss
+        newest = self._losses[-1] if self._losses else None
         applied = (since is None or ts is None or ts >= since) and (
-            held is None or held.ts_ms is None or ts is None or ts >= held.ts_ms
+            newest is None or newest.ts_ms is None or ts is None or ts >= newest.ts_ms
         )
         if applied:
-            self._loss = _Loss(ts_ms=ts, pct=pct)
+            self._losses.append(_Loss(ts_ms=ts, pct=pct, text=line.text))
+            self._prune_losses()
         logger.info(
             "feeder_adsb_out_transition",
             feeder=self._name,
@@ -455,15 +552,55 @@ class UltrafeederProbe:
             applied=applied,
         )
 
-    def _loss_overlay(self, now_ms: int, connected: bool | None) -> tuple[float | None, str | None]:
-        """The current connection's loss %, and the degraded note when it counts."""
-        loss = self._loss
-        if connected is not True or loss is None:
-            return None, None
-        recent = loss.ts_ms is not None and now_ms - loss.ts_ms <= LOSSY_RECENT_MS
-        if recent and loss.pct is not None and loss.pct >= LOSSY_DEGRADED_PCT:
-            return loss.pct, f"ADS-B output dropping data ({loss.pct:.1f}% lost since it connected)"
-        return loss.pct, None
+    def _prune_losses(self) -> None:
+        """Keep the two newest lossy lines and any inside the window of the newest."""
+        losses = self._losses
+        newest_ts = losses[-1].ts_ms
+        if newest_ts is None or len(losses) <= 2:
+            return
+        horizon = newest_ts - LOSSY_RECENT_MS
+        keep_from = len(losses) - 2
+        self._losses = [
+            loss
+            for index, loss in enumerate(losses)
+            if index >= keep_from or (loss.ts_ms is not None and loss.ts_ms >= horizon)
+        ]
+
+    def _loss_overlay(
+        self, now_ms: int, connected: bool | None
+    ) -> tuple[float | None, int | None, str | None]:
+        """The lifetime loss %, the recent lossy-line count, and the degraded note.
+
+        All three are the current connection's; see "When a lossy line
+        degrades" in the module docstring.
+        """
+        losses = self._losses
+        if connected is not True or not losses:
+            return None, None, None
+        newest = losses[-1]
+        recent = sum(
+            1
+            for loss in losses
+            if loss.ts_ms is not None and now_ms - loss.ts_ms <= LOSSY_RECENT_MS
+        )
+        newest_recent = newest.ts_ms is not None and now_ms - newest.ts_ms <= LOSSY_RECENT_MS
+        previous = losses[-2].pct if len(losses) >= 2 else None
+        reasons: list[str] = []
+        if recent >= LOSSY_RECENT_LINES:
+            reasons.append(f"{recent} warnings in the last {LOSSY_RECENT_MS // 60_000} min")
+        if (
+            newest_recent
+            and previous is not None
+            and newest.pct is not None
+            and newest.pct > previous
+        ):
+            reasons.append(
+                f"the share lost since it connected rose from {previous:.1f}% to {newest.pct:.1f}%"
+            )
+        elif reasons and newest.pct is not None:
+            reasons.append(f"{newest.pct:.1f}% lost since it connected")
+        note = f"ADS-B output dropping data ({'; '.join(reasons)})" if reasons else None
+        return newest.pct, recent, note
 
     def _reported_adsb_out(self, now_ms: int) -> tuple[AdsbOutStatus | None, str | None]:
         """The ADS-B out state to offer, and a note when it cannot be one.
@@ -488,7 +625,7 @@ class UltrafeederProbe:
         via_docker, docker_failed = await self._read_adsb_out(now_ms)
         adsb_out, silent_note = self._reported_adsb_out(now_ms) if via_docker else (None, None)
         connected = adsb_out.connected if adsb_out is not None else None
-        loss_pct, lossy_note = self._loss_overlay(now_ms, connected)
+        loss_pct, lossy_recent, lossy_note = self._loss_overlay(now_ms, connected)
 
         detail: dict[str, DetailValue] = {
             "host": self._host,
@@ -496,6 +633,8 @@ class UltrafeederProbe:
         }
         if loss_pct is not None:
             detail["adsb_out_loss_pct"] = loss_pct
+        if lossy_recent is not None:
+            detail["adsb_out_lossy_lines_recent"] = lossy_recent
         metrics: dict[str, MetricValue] = {
             "mlat_peers": mlat.peers if mlat is not None else None,
             "good_sync_pct": mlat.good_sync_pct if mlat is not None else None,
@@ -547,7 +686,7 @@ class UltrafeederProbe:
 __all__ = [
     "FIRST_READ_TAIL",
     "LOG_SILENT_AFTER_MS",
-    "LOSSY_DEGRADED_PCT",
+    "LOSSY_RECENT_LINES",
     "LOSSY_RECENT_MS",
     "MLAT_STALE_AFTER_MS",
     "NEXT_READ_TAIL",
@@ -556,6 +695,7 @@ __all__ = [
     "UltrafeederProbe",
     "beast_line_matcher",
     "classify_beast_line",
+    "is_dns_failure",
     "mlat_stats_path",
     "parse_mlat_stats",
 ]

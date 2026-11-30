@@ -8,7 +8,7 @@
  * where selection is a single optional string most of the time absent.
  *
  * Pure `URLSearchParams` in and out, exactly like `urlSync.ts` — the router
- * touching half lives in `hooks/useSelectionUrlSync.ts`.
+ * touching half lives in `hooks/useLiveMapUrlSync.ts`.
  */
 
 /** The one query-string key this module owns. */
