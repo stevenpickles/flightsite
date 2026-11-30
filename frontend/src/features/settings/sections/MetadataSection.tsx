@@ -466,6 +466,7 @@ export function MetadataSection({ timezone, config }: MetadataSectionProps) {
 
         {statusQuery.isPending && (
           <div
+            role="status"
             className="grid gap-3 sm:grid-cols-2"
             aria-label="Loading metadata sources"
           >
