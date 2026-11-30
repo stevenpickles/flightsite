@@ -103,7 +103,9 @@ Live Map when complete.
   S/no-position, unknown/other (§21).
 - Non-positioned aircraft list: aircraft without valid positions remain first-class —
   visible in a compact list with ICAO, callsign, altitude, squawk, signal; they
-  participate in alerts, activity events, and historical sightings (§20).
+  participate in alerts, activity events, and historical sightings (§20). Selecting
+  one whose current sighting has recorded a position draws it at that last known
+  position, dimmed and labelled with its age, with the map brought to it.
 - Filter drawer: altitude range, distance, category/type (including the ADS-B emitter
   category, from the categories in the live picture), exact operator, operator
   group, military/government/police classification, mission category,
@@ -283,8 +285,10 @@ series is never an empty plot.
   rule (§47).
 - **Browser notifications** (the only v1 channel): once per sighting per rule, with a
   higher-priority re-notification allowed; include callsign/tail, type,
-  classification, altitude, distance, match reason; clicking focuses the tab and
-  selects the aircraft; works while FlightSite is open, including background and
+  classification, altitude, distance, match reason; clicking focuses the tab,
+  selects the aircraft and centres the map on it (or on its last known position,
+  or — for an aircraft not yet positioned — on its first position when it decodes);
+  works while FlightSite is open, including background and
   minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
   connection that carries alerts is owned by the app shell rather than by the Live
   Map ([ADR-0015](adr/0015-app-shell-live-socket.md)); permission is asked for once,

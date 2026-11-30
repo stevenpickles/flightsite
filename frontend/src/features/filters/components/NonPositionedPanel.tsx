@@ -7,10 +7,15 @@
  * altitude, or the live-set search box) is filtered out of this list too.
  *
  * Selecting a row sets `useLiveAircraftStore.selectedIcao` exactly like a
- * map click does, opening `AircraftDetailPanel`; the map obviously cannot
- * fly to an aircraft with no position; the header docstring on
- * `AircraftDetailPanel` covers what a selection without live data — including
- * one FlightSite has never had a fix for — shows instead.
+ * map click does, opening `AircraftDetailPanel`, and — unlike a map click,
+ * and since issue #358 — asks the map to bring the aircraft into view
+ * (`focusAircraftOnMap`). With no current position there are two cases: the
+ * aircraft's open sighting has recorded positions (it was re-admitted to the
+ * live set after a long silence), and the map flies to the last of them,
+ * drawn as a dimmed "Last known" marker (`map/aircraft/lastKnown.ts`); or it
+ * has none, and the map flies there when the first position decodes, unless
+ * the user has moved the map in the meantime. The header docstring on
+ * `AircraftDetailPanel` covers what a selection without live data shows.
  *
  * The card does **not** position itself. Slice 039 added a second
  * aircraft-list panel to the same bottom-left corner (`InterestingPanel`),
@@ -36,6 +41,7 @@ import {
 import { useFilteredLiveAircraft } from "@/features/filters/hooks/useFilteredLiveAircraft";
 import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 import { cn } from "@/lib/utils";
 
 export function NonPositionedPanel() {
@@ -44,7 +50,6 @@ export function NonPositionedPanel() {
   );
   const { aircraft } = useFilteredLiveAircraft();
   const selectedIcao = useLiveAircraftStore((state) => state.selectedIcao);
-  const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
   const receiver = useLiveAircraftStore((state) => state.receiver);
   const units = receiver?.units ?? "aviation";
   const [isExpanded, setIsExpanded] = useState(false);
@@ -95,7 +100,7 @@ export function NonPositionedPanel() {
                 <li key={view.icao}>
                   <button
                     type="button"
-                    onClick={() => selectAircraft(view.icao)}
+                    onClick={() => focusAircraftOnMap(view.icao)}
                     aria-current={selected}
                     className={cn(
                       "flex w-full flex-col gap-0.5 border-b border-border px-3 py-1.5 text-left text-xs last:border-b-0",

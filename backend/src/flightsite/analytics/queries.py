@@ -792,6 +792,7 @@ class AnalyticsQueries:
         type_code: str | None = None,
         sort: str = DEFAULT_SEEN_SORT,
         order: str = "desc",
+        budget_s: float | None = None,
     ) -> tuple[tuple[AircraftRank, ...], int]:
         """Every distinct airframe heard in the window, most-sighted first.
 
@@ -806,6 +807,9 @@ class AnalyticsQueries:
                 or else the address; the model or else the designator; the
                 operator or else the registered owner.
             order: ``"asc"`` or ``"desc"``. Unknown values sort last either way.
+            budget_s: ADR-0020's read-statement budget in seconds, shared by
+                every statement here; past it this raises
+                :exc:`~flightsite.db.QueryBudgetExceeded`. ``None`` runs unbudgeted.
 
         Returns:
             ``(rows, total)``. ``sightings`` on each row is the count inside
@@ -814,7 +818,7 @@ class AnalyticsQueries:
         if window.empty or limit < 1:
             return (), 0
         metadata = AircraftMetadataResolved
-        async with self._database.read_session() as session:
+        async with self._database.read_session(budget_s=budget_s) as session:
             if window.whole_history:
                 sightings_column: Any = Aircraft.sighting_count
                 base = select(Aircraft.id, sightings_column.label("sightings")).select_from(
@@ -880,6 +884,7 @@ class AnalyticsQueries:
         offset: int = 0,
         sort: str = DEFAULT_SEEN_SORT,
         order: str = "desc",
+        budget_s: float | None = None,
     ) -> tuple[tuple[TypeSeen, ...], int]:
         """Every distinct type designator heard in the window, busiest first.
 
@@ -902,13 +907,16 @@ class AnalyticsQueries:
                 list's ``type`` does; a list headed by names and ordered by
                 the codes beneath them reads as unsorted.
             order: ``"asc"`` or ``"desc"``.
+            budget_s: ADR-0020's read-statement budget in seconds, shared by
+                every statement here; past it this raises
+                :exc:`~flightsite.db.QueryBudgetExceeded`. ``None`` runs unbudgeted.
 
         An airframe no registry gives a type belongs to no row here.
         """
         if window.empty or limit < 1:
             return (), 0
         type_column = AircraftMetadataResolved.type_code
-        async with self._database.read_session() as session:
+        async with self._database.read_session(budget_s=budget_s) as session:
             if window.whole_history:
                 grouped = (
                     select(

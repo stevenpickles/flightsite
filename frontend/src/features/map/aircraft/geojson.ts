@@ -12,14 +12,20 @@
  *
  * Non-positioned aircraft (Mode S only, `position: null`) are part of the live
  * picture but not of this collection — SPEC §20 keeps them tracked, and the
- * aircraft list of a later slice is where they surface.
+ * non-positioned list is where they surface. The one exception is the
+ * *selected* aircraft when its track holds a point (issue #358): it is drawn
+ * at that last known position, dimmed and labelled with its age
+ * (`lastKnown.ts`), so selecting it — from a notification, or that list —
+ * still shows the user where it was.
  */
 
 import type { Feature, FeatureCollection, LineString, Point } from "geojson";
 
+import { formatRelativeAge } from "@/features/aircraft-detail/lib/format";
 import { meritsAttention } from "@/features/interesting/lib/ordering";
 import { resolveAircraftIconImageId } from "@/features/map/aircraft/icons/resolveIcon";
 import { displayPosition } from "@/features/map/aircraft/interpolation";
+import { lastKnownPosition } from "@/features/map/aircraft/lastKnown";
 import type {
   DepartingRecord,
   LiveAircraftRecord,
@@ -73,6 +79,10 @@ export interface AircraftFeatureProperties {
   /** True for a multilaterated position — drawn with the dashed ring. */
   mlat: boolean;
   selected: boolean;
+  /** True for the selected aircraft drawn at its last known position because
+   * its live record has none (issue #358) — dimmed like a stale aircraft, and
+   * labelled "Last known <age>" so the distinction is never colour alone. */
+  lastKnown: boolean;
   onGround: boolean;
   /** True when the aircraft carries an active alert match (slice 038,
    * populated on the wire since that slice landed). Drives the label's
@@ -118,6 +128,10 @@ export interface AircraftFrameInput {
   aircraft: Record<string, LiveAircraftRecord>;
   departing: Record<string, DepartingRecord>;
   selectedIcao: string | null;
+  /** The selected aircraft's track — read only for its newest point, which
+   * places the last-known marker (issue #358). `undefined`/`null` draws no
+   * such marker, which is what every caller predating it gets. */
+  track?: SelectedTrack | null;
   /** UTC milliseconds this frame is being drawn for. */
   now: number;
   /** Current map zoom (`map.getZoom()`), driving the label tier's
@@ -274,6 +288,7 @@ export function buildAircraftFeatureCollection(
         stale,
         mlat: view.position_source === "mlat",
         selected,
+        lastKnown: false,
         onGround: view.on_ground === true,
         interesting,
         attention,
@@ -287,6 +302,55 @@ export function buildAircraftFeatureCollection(
           // whatever content the user chose.
           selected ? "full" : labelPreset,
         ),
+      }),
+    );
+  }
+
+  const lastKnown = lastKnownPosition({
+    aircraft,
+    selectedIcao,
+    track: input.track ?? null,
+  });
+  if (
+    lastKnown !== null &&
+    selectedIcao !== null &&
+    (!visibleIcaos || visibleIcaos.has(selectedIcao))
+  ) {
+    // `lastKnownPosition` only answers for a selected aircraft whose live
+    // record exists, so the record is there.
+    const view = (aircraft[selectedIcao] as LiveAircraftRecord).aircraft;
+    const dimmed = dimmedIcaos?.has(selectedIcao) ?? false;
+    const interesting = view.interesting !== null;
+    const tier = deriveLabelTier({ zoom, densityLatched, priority: true });
+    // Ages are clamped at zero: a backfilled point is dated on the receiver's
+    // clock, and a browser a second behind it must not read "in 1s".
+    const age = formatRelativeAge(Math.max(0, now - lastKnown.at));
+    const label = renderLabelText(
+      buildAircraftLabelLines(view, units),
+      tier,
+      "full",
+    );
+    features.push(
+      feature(lastKnown.lon, lastKnown.lat, {
+        icao: selectedIcao,
+        callsign: view.callsign,
+        // A last known point carries no heading of its own, and the record's
+        // `track_deg` may be newer than the point; unrotated reads as
+        // "unstated", the same choice the live loop makes for a null track.
+        track: 0,
+        icon: resolveAircraftIconImageId(view),
+        opacity: STALE_OPACITY * (dimmed ? GROUND_DIM_OPACITY : 1),
+        stale: true,
+        mlat: false,
+        selected: true,
+        lastKnown: true,
+        onGround: view.on_ground === true,
+        interesting,
+        attention: meritsAttention(view.interesting?.severity),
+        severity: view.interesting?.severity ?? "",
+        label: [label, `Last known ${age}`]
+          .filter((line) => line !== "")
+          .join("\n"),
       }),
     );
   }
@@ -314,6 +378,7 @@ export function buildAircraftFeatureCollection(
         stale: true,
         mlat: view.position_source === "mlat",
         selected: false,
+        lastKnown: false,
         onGround: view.on_ground === true,
         // Fading out rather than a live part of the picture: a departing
         // aircraft never carries a label, selected or not (it cannot be

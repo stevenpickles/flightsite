@@ -24,6 +24,7 @@ from datetime import UTC, date, datetime
 from typing import Annotated, Any, Final, get_args
 from zoneinfo import ZoneInfo
 
+import structlog
 from fastapi import APIRouter, Depends, Path, Query, Request, Response, status
 from fastapi.responses import JSONResponse
 
@@ -116,8 +117,8 @@ from flightsite.api.serializers import (
 from flightsite.api.sightings import DEFAULT_ORDER as SIGHTINGS_DEFAULT_ORDER
 from flightsite.api.sightings import DEFAULT_SORT as SIGHTINGS_DEFAULT_SORT
 from flightsite.api.ws import router as ws_router
-from flightsite.counters import counters
-from flightsite.db import Database, to_epoch_ms, utc_now_ms
+from flightsite.counters import QUERY_BUDGET_ABORTS, counters
+from flightsite.db import Database, QueryBudgetExceeded, to_epoch_ms, utc_now_ms
 from flightsite.diagnostics import collect_diagnostics
 from flightsite.feeders import FeederService, empty_report
 from flightsite.readiness import ReadinessRegistry
@@ -135,6 +136,41 @@ MAX_LIMIT: Final = 500
 #: §3.7's documented default preset.
 DEFAULT_PRESET: Final = Preset.TODAY.value
 
+#: §2.5's slug for a list request SQLite interrupted at its read-statement
+#: budget (ADR-0020, slice 122).
+QUERY_BUDGET_EXCEEDED: Final = "query_budget_exceeded"
+
+#: The fixed text of that error. It names no statement, parameter or limit:
+#: the client reads ``code``, and this is only for a person reading the body.
+QUERY_BUDGET_MESSAGE: Final = (
+    "This list took too long to build and was stopped. "
+    "Narrow the time window, change the sort, or narrow the search."
+)
+
+#: The OpenAPI entry each budgeted list route (ADR-0020) declares.
+QUERY_BUDGET_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
+    503: {
+        "description": (
+            "The request ran past its read-statement budget (`history.query_budget_s`) "
+            "and was stopped: `query_budget_exceeded` in the §2.5 envelope. Not "
+            "transient; retrying the same request will fail the same way."
+        ),
+        "content": {
+            "application/json": {
+                "example": {
+                    "error": {
+                        "code": QUERY_BUDGET_EXCEEDED,
+                        "message": QUERY_BUDGET_MESSAGE,
+                        "detail": None,
+                    }
+                }
+            }
+        },
+    }
+}
+
+logger = structlog.get_logger(__name__)
+
 router = APIRouter()
 router.include_router(ws_router)
 
@@ -143,6 +179,33 @@ def _context(request: Request) -> LiveApiContext:
     """The app's live API context, built once in the application factory."""
     context: LiveApiContext = request.app.state.api_context
     return context
+
+
+def _query_budget_exceeded(endpoint: str, sort: str, exc: QueryBudgetExceeded) -> JSONResponse:
+    """Answer a list request SQLite interrupted at its budget (ADR-0020).
+
+    Counted, and logged once at ``warning`` with what an owner needs to see
+    which list is slow: the endpoint, the sort key and how long it ran. The
+    statement and its parameters are never logged (``q`` is user input).
+    """
+    counters.increment(QUERY_BUDGET_ABORTS)
+    logger.warning(
+        "query_budget_exceeded",
+        endpoint=endpoint,
+        sort=sort,
+        elapsed_s=round(exc.elapsed_s, 3),
+        budget_s=exc.budget_s,
+    )
+    return JSONResponse(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        content={
+            "error": {
+                "code": QUERY_BUDGET_EXCEEDED,
+                "message": QUERY_BUDGET_MESSAGE,
+                "detail": None,
+            }
+        },
+    )
 
 
 def _bound_ms(moment: datetime | None) -> int | None:
@@ -457,6 +520,7 @@ async def interesting_aircraft(request: Request) -> dict[str, Any]:
     response_model=AircraftHistoryListResponse,
     tags=["history"],
     summary="Paginated historical aircraft list",
+    responses=QUERY_BUDGET_RESPONSES,
 )
 async def aircraft_history(
     request: Request,
@@ -486,7 +550,7 @@ async def aircraft_history(
             examples=["G-EZ"],
         ),
     ] = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | Response:
     """Every airframe this receiver has ever sighted — ``docs/API.md`` §3.5.
 
     Sortable and filterable per §3.5; SPEC §56's columns. ``total`` is the
@@ -495,17 +559,25 @@ async def aircraft_history(
     §2.4's allowance to omit or approximate it). ``q`` (slice 083) is the
     list-scoped prefix search :mod:`flightsite.api.search` defines; it
     combines with the other filters and with sorting and pagination.
+
+    The page and the count share one read-statement budget (ADR-0020); past
+    it the answer is ``503 query_budget_exceeded``.
     """
-    items, total = await _context(request).aircraft_history(
-        limit=limit,
-        offset=offset,
-        sort=sort,
-        order=order,
-        classification=classification,
-        operator_group=operator_group,
-        type_code=type,
-        q=q,
-    )
+    context = _context(request)
+    try:
+        items, total = await context.aircraft_history(
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            order=order,
+            classification=classification,
+            operator_group=operator_group,
+            type_code=type,
+            q=q,
+            budget_s=context.query_budget_s,
+        )
+    except QueryBudgetExceeded as exc:
+        return _query_budget_exceeded("/aircraft", sort, exc)
     return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
@@ -661,6 +733,7 @@ async def aircraft_sightings(
     response_model=SightingListResponse,
     tags=["history"],
     summary="Paginated chronological sightings log",
+    responses=QUERY_BUDGET_RESPONSES,
 )
 async def sightings_list(
     request: Request,
@@ -713,7 +786,7 @@ async def sightings_list(
             examples=["BAW"],
         ),
     ] = None,
-) -> dict[str, Any]:
+) -> dict[str, Any] | Response:
     """The chronological sightings log — ``docs/API.md`` §3.6, SPEC §57.
 
     Sortable and filterable per §3.6; ``total`` is always ``null`` (see
@@ -721,6 +794,11 @@ async def sightings_list(
     §2.4's exact-count path the way ``/aircraft`` does). ``icao`` stays an
     exact six-hex-digit match; ``q`` (slice 083) is the prefix search over
     address or callsign that the Sightings page's filter box sends.
+
+    The page query runs under the read-statement budget (ADR-0020); past it
+    the answer is ``503 query_budget_exceeded``. The per-aircraft log
+    (``/aircraft/{icao}/sightings``) shares the query but not the budget: one
+    airframe's sightings are an index range, never a sort of all history.
     """
     context = _context(request)
     from_ms, to_ms = _bound_ms(from_), _bound_ms(to)
@@ -731,18 +809,22 @@ async def sightings_list(
         window = await context.analytics_window(preset=preset, from_ms=None, to_ms=None)
         if not window.whole_history:
             from_ms, to_ms = window.start_ms, window.end_ms - 1
-    items = await context.sighting_list(
-        limit=limit,
-        offset=offset,
-        sort=sort,
-        order=order,
-        icao=icao,
-        from_ms=from_ms,
-        to_ms=to_ms,
-        interesting=interesting,
-        open_only=open,
-        q=q,
-    )
+    try:
+        items = await context.sighting_list(
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            order=order,
+            icao=icao,
+            from_ms=from_ms,
+            to_ms=to_ms,
+            interesting=interesting,
+            open_only=open,
+            q=q,
+            budget_s=context.query_budget_s,
+        )
+    except QueryBudgetExceeded as exc:
+        return _query_budget_exceeded("/sightings", sort, exc)
     return {"items": items, "total": None, "limit": limit, "offset": offset}
 
 
@@ -1081,6 +1163,7 @@ async def analytics_counts(request: Request, window: WindowParams) -> dict[str, 
     response_model=AnalyticsSeenAircraftResponse,
     tags=["analytics"],
     summary="Every distinct aircraft heard in a window",
+    responses=QUERY_BUDGET_RESPONSES,
 )
 async def analytics_seen_aircraft(
     request: Request,
@@ -1109,20 +1192,26 @@ async def analytics_seen_aircraft(
         ),
     ] = "sightings",
     order: Annotated[SortOrder, Query()] = "desc",
-) -> dict[str, Any]:
+) -> dict[str, Any] | Response:
     """The window's distinct airframes, most-sighted first, paginated.
 
     `top-aircraft` without its ceiling (slice 098). Over `preset=t0` this is
-    every discrete airframe the receiver has ever heard.
+    every discrete airframe the receiver has ever heard. Runs under the
+    read-statement budget (ADR-0020): past it, `503 query_budget_exceeded`.
     """
-    rows, total = await _context(request).analytics.aircraft_seen(
-        window.window,
-        limit=limit,
-        offset=offset,
-        type_code=None if type_code is None else type_code.upper(),
-        sort=sort,
-        order=order,
-    )
+    context = _context(request)
+    try:
+        rows, total = await context.analytics.aircraft_seen(
+            window.window,
+            limit=limit,
+            offset=offset,
+            type_code=None if type_code is None else type_code.upper(),
+            sort=sort,
+            order=order,
+            budget_s=context.query_budget_s,
+        )
+    except QueryBudgetExceeded as exc:
+        return _query_budget_exceeded("/analytics/aircraft", sort, exc)
     return {
         "window": window.block,
         "items": [
@@ -1140,6 +1229,7 @@ async def analytics_seen_aircraft(
     response_model=AnalyticsSeenTypesResponse,
     tags=["analytics"],
     summary="Every distinct aircraft type heard in a window",
+    responses=QUERY_BUDGET_RESPONSES,
 )
 async def analytics_seen_types(
     request: Request,
@@ -1153,15 +1243,26 @@ async def analytics_seen_types(
         Query(description="What to order by; `type` is the designator."),
     ] = "sightings",
     order: Annotated[SortOrder, Query()] = "desc",
-) -> dict[str, Any]:
+) -> dict[str, Any] | Response:
     """The window's distinct ICAO type designators, busiest first, paginated.
 
     Over `preset=t0` this is every discrete type the receiver has ever heard
-    (slice 098). An airframe no registry gives a type belongs to no row.
+    (slice 098). An airframe no registry gives a type belongs to no row. Runs
+    under the read-statement budget (ADR-0020): past it,
+    `503 query_budget_exceeded`.
     """
-    rows, total = await _context(request).analytics.types_seen(
-        window.window, limit=limit, offset=offset, sort=sort, order=order
-    )
+    context = _context(request)
+    try:
+        rows, total = await context.analytics.types_seen(
+            window.window,
+            limit=limit,
+            offset=offset,
+            sort=sort,
+            order=order,
+            budget_s=context.query_budget_s,
+        )
+    except QueryBudgetExceeded as exc:
+        return _query_budget_exceeded("/analytics/types", sort, exc)
     return {
         "window": window.block,
         "items": [analytics_seen_type_payload(row, mark_new=_marks_new(window)) for row in rows],

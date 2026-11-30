@@ -142,6 +142,20 @@ class RetentionSettings(_ConfigModel):
     high_res_metric_days: int = Field(default=14, ge=7, le=30)
 
 
+class HistorySettings(_ConfigModel):
+    """History list queries — ADR-0020 (slice 122, #321).
+
+    ``query_budget_s`` is how long one request to a slow list endpoint
+    (``/sightings``, ``/aircraft`` and the two seen lists) may spend in SQLite
+    before it is interrupted and answered with ``503 query_budget_exceeded``.
+    Read on every request, so a change applies without a restart. There is no
+    Settings-page control: the default suits the reference hardware, and the
+    knob exists for an install with unusually slow storage.
+    """
+
+    query_budget_s: float = Field(default=10.0, ge=1.0, le=120.0)
+
+
 class MapSettings(_ConfigModel):
     """Map configuration — SPEC §32 / §33.
 
@@ -754,6 +768,7 @@ class Settings(BaseSettings):
     location: LocationSettings = Field(default_factory=LocationSettings)
     sighting: SightingTimingSettings = Field(default_factory=SightingTimingSettings)
     retention: RetentionSettings = Field(default_factory=RetentionSettings)
+    history: HistorySettings = Field(default_factory=HistorySettings)
     map: MapSettings = Field(default_factory=MapSettings)
     enrichment: EnrichmentSettings = Field(default_factory=EnrichmentSettings)
     metadata: MetadataSettings = Field(default_factory=MetadataSettings)

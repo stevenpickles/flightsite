@@ -11,11 +11,16 @@
 import {
   keepPreviousData,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 
 import { fetchOrNetworkError } from "@/lib/api/client";
 import type { Classification } from "@/lib/api/live";
+import {
+  LIBRARY_DEFAULT_RETRY,
+  retryUnlessOverBudget,
+} from "@/lib/api/queryBudget";
 
 /** §3.5's documented sort keys. */
 export type AircraftSortKey =
@@ -206,20 +211,35 @@ export interface RefreshOptions {
   refetchInterval?: number | false;
 }
 
+/** {@link useAircraftListQuery}'s options: the refresh policy, plus the one
+ * exception to "always refetch on focus" — the Aircraft page's slow-response
+ * pause (slices 110 and 122), when a refocus would re-run a request already
+ * known to be slow. */
+export interface AircraftListQueryOptions extends RefreshOptions {
+  /** Defaults to `true`. */
+  refetchOnWindowFocus?: boolean;
+}
+
 /** One page of the Aircraft page's table. `placeholderData: keepPreviousData`
  * keeps the previous page's rows on screen while the next page loads, so
  * sorting/paging never flashes to an empty table. */
 export function useAircraftListQuery(
   params: AircraftListParams,
-  options: RefreshOptions = {},
+  options: AircraftListQueryOptions = {},
 ): UseQueryResult<AircraftListResponse> {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: aircraftQueryKeys.list(params),
     queryFn: () => getAircraftList(params),
     placeholderData: keepPreviousData,
     refetchInterval: options.refetchInterval ?? false,
     refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
+    refetchOnWindowFocus: options.refetchOnWindowFocus ?? true,
+    // The client's own retry policy, except for a budget abort (slice 122):
+    // the same request would only fail the same way again.
+    retry: retryUnlessOverBudget(
+      queryClient.getDefaultOptions().queries?.retry ?? LIBRARY_DEFAULT_RETRY,
+    ),
   });
 }
 

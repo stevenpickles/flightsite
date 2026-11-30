@@ -21,6 +21,7 @@ import {
 } from "@tanstack/react-query";
 
 import { fetchOrNetworkError } from "@/lib/api/client";
+import { retryUnlessOverBudget } from "@/lib/api/queryBudget";
 
 /** §3.7's time presets, spelled as the query values. */
 export type AnalyticsPreset = "today" | "7d" | "30d" | "ytd" | "t0";
@@ -577,6 +578,13 @@ export function useAnalyticsDailyQuery(
 
 /** Options for the Sightings page's queries: it refreshes on the list
  * pages' cadence, and only while the first page is showing. */
+/** The two seen lists keep {@link RESILIENT_QUERY_OPTIONS}'s three retries,
+ * except for a budget abort (slice 122): the server stopped a request that
+ * would only run past its budget again. */
+const SEEN_LIST_RETRY = {
+  retry: retryUnlessOverBudget(RESILIENT_QUERY_OPTIONS.retry),
+} as const;
+
 export interface AnalyticsListQueryOptions {
   enabled?: boolean;
   refetchInterval?: number | false;
@@ -607,6 +615,7 @@ export function useAnalyticsSeenAircraftQuery(
     queryFn: () => getAnalyticsSeenAircraft(params),
     placeholderData: keepPreviousData,
     ...RESILIENT_QUERY_OPTIONS,
+    ...SEEN_LIST_RETRY,
     ...options,
   });
 }
@@ -621,6 +630,7 @@ export function useAnalyticsSeenTypesQuery(
     queryFn: () => getAnalyticsSeenTypes(params),
     placeholderData: keepPreviousData,
     ...RESILIENT_QUERY_OPTIONS,
+    ...SEEN_LIST_RETRY,
     ...options,
   });
 }

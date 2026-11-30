@@ -23,17 +23,43 @@ import { EmptyResult } from "@/features/history/components/EmptyResult";
 import { RefreshStatus } from "@/features/history/components/RefreshStatus";
 import { TimezoneNote } from "@/features/history/components/TimezoneNote";
 import { LIST_REFRESH_MS } from "@/features/history/lib/refresh";
+import {
+  useResponseTimer,
+  useSlowResponseFlag,
+} from "@/features/history/lib/useSlowResponse";
 import { useAircraftListQuery, type AircraftSortKey } from "@/lib/api/aircraft";
+import { isQueryBudgetExceeded } from "@/lib/api/queryBudget";
 import { useReceiverQuery } from "@/lib/api/receiver";
 
 const item = requireNavItem("/aircraft");
 
+/** What to say when the server stopped the list at its read-statement budget
+ * (`503 query_budget_exceeded`, slice 122). Chosen from the error's `code`,
+ * never its message. This list has no time window, so the way out is the
+ * sort or the search. */
+const OVER_BUDGET_MESSAGE =
+  "This sort is too slow to finish, so the server stopped it. Change the sort or narrow the search.";
+
 export function AircraftPage() {
   const { state, setState } = useAircraftTableState();
   const receiverQuery = useReceiverQuery();
+  // What is on screen: a different key is a different request, and resumes
+  // auto-refresh until its own response has been timed (`useSlowResponse.ts`).
+  const requestKey = JSON.stringify([
+    state.sort,
+    state.order,
+    state.q,
+    state.page,
+  ]);
+  const slowResponse = useSlowResponseFlag(requestKey);
   // Page 1 only: the list grows at the front, so polling a later page would
-  // shuffle rows under the reader for no gain (`lib/refresh.ts`).
-  const refetchInterval = state.page === 1 ? LIST_REFRESH_MS : false;
+  // shuffle rows under the reader for no gain (`lib/refresh.ts`). Nor while
+  // the last response was slow or stopped at the server's budget (slices 110
+  // and 122): polling it would hold a read connection for nothing.
+  const refetchInterval =
+    state.page === 1 && !slowResponse.slow ? LIST_REFRESH_MS : false;
+  // Nor on refocusing the tab while paused, which would re-run it too.
+  const whilePaused = slowResponse.slow ? { refetchOnWindowFocus: false } : {};
   const listQuery = useAircraftListQuery(
     {
       limit: PAGE_SIZE,
@@ -42,8 +68,14 @@ export function AircraftPage() {
       order: state.order,
       q: state.q,
     },
-    { refetchInterval },
+    { refetchInterval, ...whilePaused },
   );
+  const overBudget = isQueryBudgetExceeded(listQuery.error);
+  // A budget abort counts as slow however fast the 503 came back.
+  useResponseTimer(listQuery.isFetching, requestKey, slowResponse.record, {
+    overBudget,
+  });
+  const autoRefreshPaused = state.page === 1 && slowResponse.slow;
   const handleSearchChange = useCallback(
     (q: string | undefined) => setState({ q }),
     [setState],
@@ -80,6 +112,16 @@ export function AircraftPage() {
           onRefresh={() => void listQuery.refetch()}
           intervalMs={refetchInterval === false ? null : refetchInterval}
         />
+        {autoRefreshPaused && (
+          <p
+            role="status"
+            data-testid="auto-refresh-paused"
+            className="mt-1 text-xs text-muted-foreground"
+          >
+            Auto-refresh paused: this sort is slow. Refresh by hand, or choose
+            another sort.
+          </p>
+        )}
       </header>
 
       <AircraftSearchBox value={state.q} onChange={handleSearchChange} />
@@ -91,7 +133,11 @@ export function AircraftPage() {
       ) : listQuery.data === undefined ? (
         // Nothing has ever loaded, so the failure *is* the page.
         <QueryErrorState
-          message={`Could not load the aircraft list: ${listQuery.error?.message ?? "the request failed"}`}
+          message={
+            overBudget
+              ? OVER_BUDGET_MESSAGE
+              : `Could not load the aircraft list: ${listQuery.error?.message ?? "the request failed"}`
+          }
           onRetry={() => void listQuery.refetch()}
           isRetrying={listQuery.isFetching}
         />
@@ -102,7 +148,11 @@ export function AircraftPage() {
            * happened above them (review R2-04). */}
           {listQuery.isError && (
             <QueryErrorBanner
-              message={`Could not refresh the aircraft list: ${listQuery.error.message}.`}
+              message={
+                overBudget
+                  ? OVER_BUDGET_MESSAGE
+                  : `Could not refresh the aircraft list: ${listQuery.error.message}.`
+              }
               onRetry={() => void listQuery.refetch()}
               isRetrying={listQuery.isFetching}
             />
