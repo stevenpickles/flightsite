@@ -517,8 +517,13 @@ docker compose logs -f flightsite-backend    # optional: watch the migration
 until docker compose exec -T flightsite-backend python -c \
   "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)" \
   2>/dev/null; do sleep 10; done
-docker compose exec -T flightsite-backend python -c   "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)"   && echo "READY: upgrade complete" || echo "NOT READY: the migration failed, see below"
-docker compose up -d                         # now starts the frontend too
+if docker compose exec -T flightsite-backend python -c \
+  "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)" \
+  2>/dev/null; then
+  docker compose up -d                       # now starts the frontend too
+else
+  echo "NOT READY: the migration or the integrity check failed. Do not start the frontend."
+fi
 ```
 
 Run the `/ready` check once, after the loop. The backend migrates before it starts
@@ -526,9 +531,11 @@ listening, so while the migration runs, requests get "connection refused" and th
 keeps waiting. Once the backend listens, `/api/v1/health` answers whether or not the
 migration succeeded, because a failed migration does not abort startup. So the loop
 ending does not mean the upgrade worked. `/api/v1/ready` answers 200 when the database
-is ready. It answers 503 after a failed migration, and `urlopen` then exits non-zero.
-If you see `NOT READY`, do not run `docker compose up -d`. Read the backend log for
-the error, then restore the backup you took before the upgrade.
+is ready. It answers 503 after a failed migration or a failed integrity check. `urlopen`
+then raises `HTTPError`, so python exits non-zero and the block does not start the
+frontend. In that case read the backend log for the error. A failed 0021 rolls back
+whole, so restoring the backup you took before the upgrade (see
+[BACKUP.md](BACKUP.md#before-upgrading)) is a precaution, not a repair.
 
 In the logs, `Found N false rarity alert matches` marks the start of the purge.
 `Purged N false rarity alert matches on M sightings` means the purge has finished.

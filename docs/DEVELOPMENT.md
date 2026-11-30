@@ -450,10 +450,11 @@ top over an untouched database. `test_a_failed_run_rolls_back_whole` in
 `tests/db/test_migration_0021_purge_false_rarity_matches.py` proves this for 0021.
 
 The guarantee covers the DML. Any DDL the revision issues before its first DML
-statement may fall outside that transaction (SQLite DDL is not transactional under Alembic). In
-0021 that is only the temp-table drop and create, which is harmless: the revision drops
-any stray table before it creates one, so it can be re-run. A data revision that issues
-other DDL must make that DDL resumable as described above.
+statement may fall outside that transaction: the sqlite3 driver opens its implicit
+transaction only at the first DML statement. In 0021 that DDL is only the temp-table
+drop and create, which is harmless: the revision drops any stray table before it
+creates one, so it can be re-run. A data revision that issues other DDL must make that
+DDL resumable as described above.
 
 A data revision should carry a rollback test like 0021's: make the run fail partway and
 assert that the database is unchanged and `alembic_version` still names the older
