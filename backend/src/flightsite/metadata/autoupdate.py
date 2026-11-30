@@ -23,7 +23,7 @@ The rules, in the order the decision applies them:
    (and by the status endpoint), never captured, so a change applies on save.
 2. A source that has **never succeeded** is never run automatically: the first
    import of every source stays a manual act (ADR-0021; Fable's ruling 21,
-   adopted pending the owner's confirmation). Nobody gets a 300 MB download
+   confirmed by the owner on 2026-11-30). Nobody gets a 300 MB download
    they did not ask for on an install that has never imported anything.
 3. Otherwise a source is due ``interval`` after its ``last_success_ms``. Per
    source, not per run: a manual run that refreshed only some sources resets

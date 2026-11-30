@@ -3854,7 +3854,7 @@ slices:
       - docs/CONFIGURATION.md
     preferred_agent: opus
     risk_level: medium
-    notes: "Fable plan review rulings 17-24 (there numbered 132). Ruling 21 (never auto-run a source that has never succeeded) adopted pending owner confirmation. The swap's writer-lock duration on fermi is to be measured after the v0.18.0 upgrade."
+    notes: "Fable plan review rulings 17-24 (there numbered 132). Ruling 21 (never auto-run a source that has never succeeded) confirmed by the owner on 2026-11-30: \"The first import being manual is OK.\" The swap's writer-lock duration on fermi is to be measured after the v0.18.0 upgrade."
 
 
 

@@ -278,8 +278,9 @@ No scheduled metadata updating in v1.
 > automatically for each source whose last successful update is older than the
 > configured interval (`metadata.auto_update_days`, default 30 days; `0` turns it off).
 > The manual action stays, and a failed automatic update keeps the previous dataset
-> exactly as a manual one does. The sentence above is superseded; the design is
-> [ADR-0021](../docs/adr/0021-scheduled-metadata-updates.md).
+> exactly as a manual one does. The first import of each source stays manual (owner,
+> 2026-11-30: "The first import being manual is OK."). The sentence above is
+> superseded; the design is [ADR-0021](../docs/adr/0021-scheduled-metadata-updates.md).
 
 # 28. Online Route Enrichment
 

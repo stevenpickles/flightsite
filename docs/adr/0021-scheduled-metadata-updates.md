@@ -3,7 +3,8 @@
 **Status:** Accepted (2026-11-30; owner request that day, recorded as the SPEC §27 owner
 amendment; design ruled by Fable in the v0.18.0 plan review, rulings 17–24; implemented in
 slice 131). Rule 2 below — a source that has never succeeded is never run automatically —
-is Fable's recommendation, **adopted pending the owner's confirmation**.
+was Fable's recommendation, **confirmed by the owner on 2026-11-30**: "The first import
+being manual is OK."
 
 ## Context
 
@@ -54,8 +55,8 @@ off; otherwise 7–365) is the interval. For each **registered** source:
 2. **Never automatically if the source has never succeeded.** The first import of every
    source stays a manual act: nobody gets a several-hundred-megabyte download they did not
    ask for on an install that has never imported anything, and an opt-in source switched
-   on only for a look is not fetched again unless it worked once. *(Adopted pending owner
-   confirmation.)*
+   on only for a look is not fetched again unless it worked once. *(Confirmed by the
+   owner, 2026-11-30: "The first import being manual is OK.")*
 3. Due `interval` after its `last_success_ms`.
 4. If its newest attempt did not succeed (`last_attempt_ms > last_success_ms` — a failure,
    or an attempt that never finished), not before `last_attempt_ms + back-off`: **24 h**,
