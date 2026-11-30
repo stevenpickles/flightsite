@@ -3591,7 +3591,7 @@ slices:
     title: "Starlette TestClient on httpx2; 422 constant rename"
     phase: 9
     branch: "121-starlette-httpx2"
-    status: planned
+    status: merged
     depends_on: ["119"]
     objective: "Move the Starlette TestClient off the deprecated httpx fallback by adding httpx2 as a backend dev dependency, make StarletteDeprecationWarning an error in pytest, and replace the deprecated HTTP_422_UNPROCESSABLE_ENTITY constant."
     scope:

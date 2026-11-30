@@ -172,7 +172,9 @@ async def put_config(
     except ConfigError as exc:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except ValidationError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_safe_errors(exc)) from exc
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_safe_errors(exc)
+        ) from exc
 
     request.app.state.settings = settings
     # Log the changed key paths only — never the values, which may include a
