@@ -48,6 +48,7 @@ import {
   wantsSeverity,
 } from "@/features/notifications/store/useNotificationStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 import type { ActivityEvent } from "@/lib/api/activity";
 import { markAlertMatchNotified } from "@/lib/api/alertMatches";
 import { navigateTo } from "@/lib/navigation";
@@ -86,10 +87,19 @@ function notificationApi(): typeof Notification | null {
  * notification exists for; a route change brings it to the Live Map if it
  * was parked anywhere else (`lib/navigation` — the shell skips it when the
  * tab is already there), since ADR-0015 lets an alert arrive on any route
- * and a selection is only visible on the map; and selecting the ICAO opens
- * `AircraftDetailPanel` on it — the same pair `LiveMapJumpLink` uses. The
+ * and a selection is only visible on the map; and `focusAircraftOnMap`
+ * selects the ICAO — opening `AircraftDetailPanel` on it — and asks the map
+ * to bring it into view, the same call `LiveMapJumpLink` makes. The
  * selection is made after the navigation so that it lands in a store the
  * map is about to read rather than one `AircraftLayer` is unmounting.
+ *
+ * The focus request is what issue #358 added. Before it, the click selected
+ * the aircraft and left the camera wherever it was: an alert is usually for
+ * an aircraft the user is *not* looking at, so the highlighted marker was
+ * typically off screen. And the rules that fire at sighting open (first-ever,
+ * locally rare) often fire before the decoder has a position at all — the
+ * map then flies there when the first one arrives, and meanwhile draws the
+ * sighting's last known position if it has one (`map/aircraft/lastKnown.ts`).
  */
 function focusAircraft(icao: string | null, path: string): void {
   try {
@@ -100,7 +110,7 @@ function focusAircraft(icao: string | null, path: string): void {
   }
   navigateTo(path);
   if (icao !== null) {
-    useLiveAircraftStore.getState().selectAircraft(icao);
+    focusAircraftOnMap(icao);
   }
 }
 

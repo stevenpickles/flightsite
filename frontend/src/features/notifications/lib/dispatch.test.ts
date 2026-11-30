@@ -12,6 +12,7 @@ import { dispatchAlertNotification } from "@/features/notifications/lib/dispatch
 import { registerNavigator } from "@/lib/navigation";
 import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 import {
   activityEvent,
   alertTriggeredEvent,
@@ -50,6 +51,7 @@ beforeEach(() => {
   resetNotificationDedupe();
   useNotificationStore.getState().reset();
   useLiveAircraftStore.getState().reset();
+  useMapFocusRequestStore.getState().clearFocus();
   fetchMock = vi.fn(() => Promise.resolve(new Response(null, { status: 204 })));
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -241,6 +243,35 @@ describe("dispatchAlertNotification", () => {
     expect(shown?.closed).toBe(true);
   });
 
+  it("asks the map to bring the clicked aircraft into view (#358)", () => {
+    // Selecting alone left the camera where it was, so the highlighted
+    // marker of an alerting aircraft was usually off screen.
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    vi.spyOn(window, "focus").mockImplementation(() => undefined);
+    const navigate = vi.fn();
+    registerNavigator(navigate);
+
+    dispatchAlertNotification(alertTriggeredEvent({ icao: "ae1463" }));
+    lastNotification()?.onclick?.();
+
+    expect(useMapFocusRequestStore.getState().icao).toBe("ae1463");
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("ae1463");
+  });
+
+  it("re-requests focus for an aircraft that is already selected", () => {
+    // The selection is a no-op then, but the user still asked to see it.
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    vi.spyOn(window, "focus").mockImplementation(() => undefined);
+    useLiveAircraftStore.getState().selectAircraft("ae1463");
+
+    dispatchAlertNotification(alertTriggeredEvent({ icao: "ae1463" }));
+    lastNotification()?.onclick?.();
+
+    expect(useMapFocusRequestStore.getState().icao).toBe("ae1463");
+  });
+
   it("brings a tab parked on another route back to the Live Map on click", () => {
     // ADR-0015: the alert can arrive on any route, and a selection is only
     // visible on the map, so the click has to go there first.
@@ -278,6 +309,7 @@ describe("dispatchAlertNotification", () => {
     lastNotification()?.onclick?.();
 
     expect(useLiveAircraftStore.getState().selectedIcao).toBeNull();
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
     expect(focus).toHaveBeenCalled();
   });
 });

@@ -30,6 +30,11 @@
  * pointers plus Expand/Collapse buttons for keyboards and screen readers.
  * Escape and the close button deselect exactly as they do on desktop.
  *
+ * A selected aircraft with no current position whose sighting has recorded
+ * one (issue #358) gets a "Last known position" row with that position's
+ * age, matching the dimmed "Last known" marker the map draws for it
+ * (`features/map/aircraft/lastKnown.ts`).
+ *
  * Since roadmap slice 086 the Live section also shows what the aircraft's own
  * transmitter says about it: the emitter category in words ("A7 ·
  * Rotorcraft", `lib/emitterCategory.ts`), the autopilot-selected altitude
@@ -77,6 +82,8 @@ import {
 } from "@/features/aircraft-detail/lib/format";
 import type { SheetSnap } from "@/features/aircraft-detail/lib/sheetSnap";
 import { useRelativeAge } from "@/features/aircraft-detail/lib/useRelativeAge";
+import { useFilteredLiveAircraft } from "@/features/filters/hooks/useFilteredLiveAircraft";
+import { lastKnownPosition } from "@/features/map/aircraft/lastKnown";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import type { MapCardPlacement } from "@/features/map/phone/placement";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -124,6 +131,15 @@ export function AircraftDetailPanel({
   // `trackLive`, not `track`: the mini stats report what has been watched
   // arriving since selection, which the backfilled drawn track no longer is.
   const trackLive = useLiveAircraftStore((state) => state.trackLive);
+  // The track's own point object, so this selector is stable between frames
+  // that leave the track alone (`lastKnownPosition`).
+  const lastKnown = useLiveAircraftStore(lastKnownPosition);
+  // The map draws the last-known marker only for an aircraft the live filters
+  // let through (`geojson.ts`), so the row says so only then — read from the
+  // same filter result the map draws from.
+  const { visibleIcaos } = useFilteredLiveAircraft();
+  const lastKnownOnMap =
+    selectedIcao !== null && visibleIcaos.has(selectedIcao);
   const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
   // The URL already carries `?selected=<icao>` via `useSelectionUrlSync`
   // (mounted once at `LiveMapPage`), so sharing this panel is just sharing
@@ -163,6 +179,9 @@ export function AircraftDetailPanel({
   const units = receiver?.units ?? "aviation";
   const timezone = receiver?.timezone ?? "UTC";
   const relativeAge = useRelativeAge(aircraft?.last_seen ?? null);
+  const lastKnownAge = useRelativeAge(
+    lastKnown === null ? null : new Date(lastKnown.at).toISOString(),
+  );
 
   if (!isOpen || selectedIcao === null) {
     return null;
@@ -325,6 +344,19 @@ export function AircraftDetailPanel({
                       aircraft.provenance.bearing_deg ?? "decoder"
                     }
                   />
+                  {lastKnown !== null && (
+                    <FieldRow
+                      label="Last known position"
+                      value={
+                        <span data-testid="last-known-position">
+                          {lastKnownAge} ·{" "}
+                          {lastKnownOnMap
+                            ? "shown dimmed on the map"
+                            : "hidden by the current filters"}
+                        </span>
+                      }
+                    />
+                  )}
                   <FieldRow
                     label="Squawk"
                     value={
