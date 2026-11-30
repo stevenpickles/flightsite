@@ -2,7 +2,7 @@
  * Copy link / `navigator.share` / QR popover — the sharing surface roadmap
  * slice 082 adds to the aircraft detail route, the sighting detail route,
  * and the Live Map's aircraft detail panel (where the URL already carries
- * `?selected=`, kept in sync by `useSelectionUrlSync`). One component, three
+ * `?selected=`, kept in sync by `useLiveMapUrlSync`). One component, three
  * call sites, so "share" means the same three actions and the same copy
  * everywhere a view can be shared, and a copied or scanned link reopens
  * exactly the view it was copied from (the acceptance criterion issue #225
