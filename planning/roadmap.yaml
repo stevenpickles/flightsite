@@ -4073,6 +4073,54 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "137"
+    title: "Settings metadata skeleton is a named status"
+    phase: 9
+    branch: "137-metadata-skeleton-status"
+    status: merged
+    depends_on: []
+    objective: "The metadata sources loading skeleton carried an aria-label on a role-less div, which ARIA prohibits (axe aria-prohibited-attr), so the Settings accessibility scan failed intermittently whenever it landed before the status request resolved. Give the skeleton role=status so the skeleton is a named status region and the violation goes away (the skeleton children are aria-hidden, so most screen readers will not announce it)."
+    scope:
+      - "frontend/src/features/settings/sections/MetadataSection.tsx: role=status on the pending skeleton grid"
+      - "MetadataSection.test.tsx: assert the skeleton by role and name"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: axe check on the pending state"
+    out_of_scope:
+      - "role-less aria-labelledby on the alert history wrapper (reported, not fixed here)"
+    acceptance_criteria:
+      - "the pending skeleton is a status named 'Loading metadata sources' and axe reports no violations on it"
+    required_tests: ["vitest (MetadataSection, components.a11y)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Fixes #386 (found while proving #383, slice 132)."
+
+  - id: "138"
+    title: "A notification click from another page leaves ?selected= in the Live Map URL"
+    phase: 9
+    branch: "138-selected-url-after-notification"
+    status: merged
+    depends_on: ["133"]
+    objective: "After a notification click from another route the Live Map selected and focused the aircraft but the URL stayed at / without ?selected=<icao>, so a reload or shared link lost the selection (#392). Make the URL carry the selection."
+    scope:
+      - "frontend/src/features/filters/hooks/useLiveMapUrlSync.ts: one combined store-to-URL write replaces useFilterUrlSync and useSelectionUrlSync; the root cause was two functional setSearchParams updaters in the same tick starting from the same stale query string, the last winning (not a race with navigateTo)"
+      - "LiveMapPage mounts the single hook; hook, selection and filter tests retargeted; module docs corrected"
+    out_of_scope:
+      - "useFocusSelectedAircraft.ts and the camera behaviour (#374, desktop overlays)"
+      - "any change to the notification click path in dispatch.ts"
+    acceptance_criteria:
+      - "after a notification click from /analytics the Live Map URL is /?selected=<icao>"
+      - "filter and selection URL round-tripping, replace-not-push and unrelated-param preservation are unchanged"
+    required_tests: ["vitest (filters hooks, LiveMapPage)"]
+    expected_artifacts:
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.ts
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.navigation.test.tsx
+      - frontend/src/pages/LiveMapPage.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Follows #391 (slice 133). Reproduced first with a createMemoryRouter test that failed before the fix."
+
   - id: "140"
     title: "Feeder log matching: recent lossy lines, host-only DNS lines, benign lines"
     phase: 9
@@ -4108,6 +4156,70 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Follows #372 (slice 127). readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: dropHalfUntil (:1530-1551) prints N with %4.1f, when now > dropHalfAntiSpam (then +300 s; 10 s --debug net; 2 s --debug flush) and, without those debug flags, the connection is over 10 s old (:1534); Name resolution failure (:626-633) is printed on every failed attempt unless silent_fail, not subject to the connect-error suppression. serviceConnect runs only for a connector that is not connected (:740, :755), so a DNS line never describes a feed held as established: Fable review of PR #403 ruled it must not replace an established state. 'Ignoring this DNS reply' (:662-672) abandons the attempt; Fable ruled it closed, not benign (a sinkholed feed logs nothing else). The rise rule needs a recent newest line (endorsed); the previous line may be outside the window."
+
+  - id: "141"
+    title: "Diagnostics distinguishes a busy read pool"
+    phase: 9
+    branch: "141-diagnostics-busy-pool"
+    status: merged
+    depends_on: ["123"]
+    objective: "Issue #377 (slice 123 review follow-up): /api/v1/diagnostics caught every error around its database reads, so a ReadPoolExhausted read as database.reachable false and was not counted in read_pool_exhaustions; Database.current_revision() bypassed the bounded checkout."
+    scope:
+      - "diagnostics/service.py: catch ReadPoolExhausted before the generic except around the database probe; publish database.busy (reachable stays true, database.status degraded); count READ_POOL_EXHAUSTIONS once per request and log the warning the 503 handler would; skip the metadata read once the pool is found busy and treat a busy metadata read the same way; snapshot counters after the reads"
+      - "api/schemas.py: DiagnosticsDatabase.busy (additive, default false)"
+      - "diagnostics/service.py: the no-metadata-service path returned oldest_success_at, which DiagnosticsMetadata (extra keys forbidden) would reject as a 500; it now returns the schema key set (newest_success_at), tested"
+      - "db/engine.py: current_revision() uses read_session() instead of _read_sessions(), so it honours the bound inside /api/v1 and is unchanged at startup"
+      - "docs/API.md: remove the §2.5 #377 caveat (and its misnamed database_reachable field), document database.busy in §3.11; ADR-0020 decision 9 note updated"
+    out_of_scope:
+      - "a Health page 'busy' label and the busy-state datasets card and status explanation (#404)"
+      - "any change to the 5 s bound or the read pool size"
+    acceptance_criteria:
+      - "with every read connection held, /api/v1/diagnostics answers 200 with database.busy true, database.reachable true, database.status degraded, and read_pool_exhaustions incremented once"
+      - "a database failing for another reason is still reachable false, busy false, down, and not counted"
+      - "current_revision() raises ReadPoolExhausted inside the bound and still reads outside it"
+    required_tests: ["pytest (tests/api/test_read_pool_api.py, tests/diagnostics/test_service.py, tests/diagnostics/test_api.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/diagnostics/service.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/db/engine.py
+      - backend/tests/api/test_read_pool_api.py
+      - backend/tests/diagnostics/test_service.py
+      - docs/API.md
+      - docs/adr/0020-read-statement-budget.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Binding Fable plan review (2026-11-30) rulings for 141 implemented: nested database.busy, counting at the diagnostics catch, current_revision through read_session. Follows #373 (slice 123)."
+
+  - id: "144"
+    title: "Stream the Mictronics and routes downloads to disk"
+    phase: 9
+    branch: "144-stream-metadata-downloads"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #382, an ADR-0021 unattended risk: Mictronics and the route directory buffered the whole download in memory (caps 200 MB and 128 MB), and scheduled updates now run that unattended on a Pi. Stream both to workdir / ARTIFACT_FILENAME, hashing incrementally, in the pattern OpenSky and FAA already use, keeping MAX_ARTIFACT_BYTES."
+    scope:
+      - "backend/src/flightsite/metadata/sources/_download.py: stream_to_file writes each chunk to disk and the hash as it arrives, enforces the cap, and deletes the partial file on error or cancel"
+      - "mictronics.py and routes.py: download via stream_to_file; the buffering _fetch helpers are removed; version, content_hash and size_bytes are unchanged"
+      - "docs/adr/0021 'Unattended risks': the memory risk is resolved"
+    out_of_scope:
+      - "FAA and OpenSky, which already stream to the workdir"
+      - "the 2 GiB free-space guard (unchanged), validation, transform and the transactional swap"
+    acceptance_criteria:
+      - "neither provider reads a response body whole; each chunk reaches disk before the next is read"
+      - "the size cap still aborts the read as soon as it is crossed"
+      - "a partial file is gone after a transport error, an oversize abort and a cancel; the importer's workdir is gone after a cancelled run"
+      - "artifact bytes, version, hash, validation and transformed records are identical to the buffered implementation's"
+    required_tests: ["pytest (tests/metadata/sources/test_streamed_download.py, test_mictronics.py, test_routes.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/_download.py
+      - backend/src/flightsite/metadata/sources/mictronics.py
+      - backend/src/flightsite/metadata/sources/routes.py
+      - backend/tests/metadata/sources/test_streamed_download.py
+      - docs/adr/0021-scheduled-metadata-updates.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
+
 
 
 

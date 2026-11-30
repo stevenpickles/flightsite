@@ -69,7 +69,7 @@ function LiveConnectionHost({ children }: { children: ReactNode }) {
 }
 
 /** `LiveMapPage` uses `react-router`'s `useSearchParams` for filter URL sync
- * (`features/filters/hooks/useFilterUrlSync`), so every render needs a
+ * (`features/filters/hooks/useLiveMapUrlSync`), so every render needs a
  * router in the tree — a plain `MemoryRouter` here, distinct from
  * `test/test-utils.tsx`'s full route tree, since this file exercises the
  * page in isolation. A `QueryClientProvider` is needed too, as of roadmap
@@ -429,7 +429,7 @@ describe("LiveMapPage", () => {
 
   it("restores a selection from a deep link on load (R1-09)", async () => {
     // Not yet in the live set at mount — the selection is still made
-    // (`useSelectionUrlSync`'s "keep the intent" case), so the detail panel
+    // (`useLiveMapUrlSync`'s "keep the intent" case), so the detail panel
     // opens honestly reporting nothing rather than staying closed.
     renderPage("/?selected=aaaaaa");
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
@@ -460,7 +460,7 @@ describe("LiveMapPage", () => {
   it("keeps a selection made before the page's own URL sync mounted (notification click)", async () => {
     // The scenario `features/notifications/lib/dispatch.ts` produces: a
     // click selects the aircraft directly through the store before the Live
-    // Map (and its `useSelectionUrlSync`) exists at all.
+    // Map (and its `useLiveMapUrlSync`) exists at all.
     useLiveAircraftStore.getState().selectAircraft("bbbbbb");
     renderPage("/");
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("bbbbbb");

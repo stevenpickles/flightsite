@@ -170,10 +170,9 @@ request succeeds once a connection is free, so clients keep their normal retry. 
 are not bounded this way; they wait for a connection as long as the pool allows. Before
 slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
 
-One exception for now: `GET /api/v1/diagnostics` (§3.11) catches every failure of its
-database probe, so a busy pool shows there as `database_reachable: false` with a `200`
-rather than as this `503`, until issue
-[#377](https://github.com/stevenpickles/flightsite/issues/377) is resolved.
+`GET /api/v1/diagnostics` (§3.11) reports a busy pool in its body rather than as this
+`503`: it still answers `200` and sets `database.busy: true`, with `database.reachable`
+left `true` (slice 141). It is counted in `counters.read_pool_exhaustions` the same way.
 
 ### 2.6 Provenance representation
 
@@ -1214,6 +1213,17 @@ Two contract details worth knowing:
   `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for one
   of the request's reads for its whole 5 s checkout bound. A rising value means the read pool is saturated; the
   warning log line names the method, the path (never the query string) and the wait.
+  Since slice 141 it also counts, once per request, a diagnostics request that found the
+  pool busy (below).
+- `database.busy` (slice 141) is `true` when this request's database reads found every
+  read connection busy for the whole 5 s checkout bound. The endpoint still answers
+  `200`. `database.reachable` stays `true`: the database is there and serving other
+  readers. `database.status` is `degraded`, not `down`. A read that was not made
+  publishes its unknown value for this response: `storage` fields `null`, `row_counts`
+  empty, `versions.schema_revision` `null`, and `metadata` with no sources. Once the probe finds the
+  pool busy, the metadata read is skipped, so the request waits one bound, not two. A
+  database that fails for any other reason is `reachable: false`, `busy: false` and
+  `down`, as before.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 
