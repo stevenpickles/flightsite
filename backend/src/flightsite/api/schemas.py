@@ -1536,6 +1536,9 @@ class DiagnosticsDatabase(_Model):
 
     status: DiagnosticsStatusLiteral
     reachable: bool = True
+    #: Every read connection stayed busy for the request's checkout bound
+    #: (#377). The database is still reachable; ``status`` is ``degraded``.
+    busy: bool = False
     quick_check: DiagnosticsQuickCheck = Field(default_factory=DiagnosticsQuickCheck)
     storage: DiagnosticsStorage = Field(default_factory=DiagnosticsStorage)
     row_counts: DiagnosticsRowCounts = Field(default_factory=DiagnosticsRowCounts)

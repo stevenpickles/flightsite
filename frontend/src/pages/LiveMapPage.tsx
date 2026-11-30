@@ -6,8 +6,7 @@ import { DisplayRadiusIndicator } from "@/features/filters/components/DisplayRad
 import { FilterDrawer } from "@/features/filters/components/FilterDrawer";
 import { NonPositionedPanel } from "@/features/filters/components/NonPositionedPanel";
 import { QuickFilterChips } from "@/features/filters/components/QuickFilterChips";
-import { useFilterUrlSync } from "@/features/filters/hooks/useFilterUrlSync";
-import { useSelectionUrlSync } from "@/features/filters/hooks/useSelectionUrlSync";
+import { useLiveMapUrlSync } from "@/features/filters/hooks/useLiveMapUrlSync";
 import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { InterestingPanel } from "@/features/interesting/InterestingPanel";
 import { AircraftLayer } from "@/features/map/aircraft/AircraftLayer";
@@ -112,8 +111,7 @@ export function LiveMapPage() {
     (state) => state.filters.hideNonPositioned,
   );
 
-  useFilterUrlSync();
-  useSelectionUrlSync();
+  useLiveMapUrlSync();
 
   return (
     <div className="relative h-full w-full">

@@ -7,12 +7,14 @@ import {
 } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useSelectionUrlSync } from "@/features/filters/hooks/useSelectionUrlSync";
+import { useLiveMapUrlSync } from "@/features/filters/hooks/useLiveMapUrlSync";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useFilterStore } from "@/features/filters/store/useFilterStore";
+import { DEFAULT_FILTERS } from "@/features/filters/types";
 import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 
 function TestHost() {
-  useSelectionUrlSync();
+  useLiveMapUrlSync();
   const [searchParams] = useSearchParams();
   return <div data-testid="query">{searchParams.toString()}</div>;
 }
@@ -26,11 +28,12 @@ function renderHost(initialPath = "/") {
 }
 
 beforeEach(() => {
+  useFilterStore.setState({ filters: DEFAULT_FILTERS });
   useLiveAircraftStore.getState().reset();
   useMapFocusRequestStore.getState().clearFocus();
 });
 
-describe("useSelectionUrlSync", () => {
+describe("useLiveMapUrlSync", () => {
   it("selects the aircraft named in the URL on mount", () => {
     renderHost("/?selected=aaaaaa");
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
@@ -154,5 +157,33 @@ describe("useSelectionUrlSync", () => {
     useLiveAircraftStore.getState().selectAircraft("cccccc");
     renderHost("/");
     expect(screen.getByTestId("query").textContent).toBe("selected=cccccc");
+  });
+
+  it("seeds filters and selection from one deep link: one focus request, one replace", () => {
+    const router = createMemoryRouter([{ path: "/", element: <TestHost /> }], {
+      initialEntries: ["/?selected=AAAAAA&hide_stale=1"],
+    });
+    render(<RouterProvider router={router} />);
+    expect(useFilterStore.getState().filters.hideStale).toBe(true);
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
+    expect(useMapFocusRequestStore.getState()).toMatchObject({
+      icao: "aaaaaa",
+      onlyIfOffscreen: false,
+    });
+    // Canonicalised (lower-cased, filters first) by a replace, not a push:
+    // the history holds the one entry it started with.
+    expect(router.state.location.search).toBe("?hide_stale=1&selected=aaaaaa");
+    expect(router.state.historyAction).toBe("REPLACE");
+  });
+
+  it("writes a filter change and a selection change in the same tick as one URL", async () => {
+    renderHost("/");
+    await act(async () => {
+      useFilterStore.getState().setHideStale(true);
+      useLiveAircraftStore.getState().selectAircraft("bbbbbb");
+    });
+    expect(screen.getByTestId("query").textContent).toBe(
+      "hide_stale=1&selected=bbbbbb",
+    );
   });
 });

@@ -30,7 +30,7 @@ from flightsite.feeders.piaware import PiawareProbe, parse_status
 from flightsite.feeders.readsb import ReadsbProbe
 from flightsite.feeders.ultrafeeder import (
     LOG_SILENT_AFTER_MS,
-    LOSSY_DEGRADED_PCT,
+    LOSSY_RECENT_LINES,
     LOSSY_RECENT_MS,
     ZERO_PEER_TOLERANCE,
     BeastLineKind,
@@ -719,56 +719,179 @@ def chatty_mlat(clock: dict[str, int], host: str) -> dict[str, Any]:
     }
 
 
-async def test_a_recent_lossy_line_degrades_an_open_output_until_it_ages() -> None:
-    """disconnect → established → lossy (12.5%, a minute ago): degraded, not
-    down, the connection's time unchanged; 15 minutes on with no repeat, up."""
-    chatter = f"[mlat-client][{ADSBX}] peer_count: 12"
+CHATTER = f"[mlat-client][{ADSBX}] peer_count: 12"
+
+
+async def probe_at(
+    probe: UltrafeederProbe, clock: dict[str, int], offsets_s: tuple[int, ...]
+) -> list[Any]:
+    """Probe at each offset from the fixture's now, with MLAT kept fresh."""
+    results = []
+    for offset_s in offsets_s:
+        clock["now_s"] = FIXTURE_NOW_S + offset_s
+        results.append(await probe.probe(FIXTURE_NOW_MS + offset_s * 1000))
+    return results
+
+
+async def test_two_recent_lossy_lines_degrade_an_open_output_until_one_ages() -> None:
+    """disconnect → established → lossy twice, 340 s apart, at the same N:
+    degraded, not down, the connection's time unchanged. Once the older line
+    leaves the 15-minute window, one recent line with no rise reads up."""
     docker = docker_with_reads(
         [
             [
-                stamped(-600, DISCONNECTED.format(host=ADSBX)),
-                stamped(-590, ESTABLISHED.format(host=ADSBX)),
+                stamped(-1200, DISCONNECTED.format(host=ADSBX)),
+                stamped(-1190, ESTABLISHED.format(host=ADSBX)),
+                stamped(-400, lossy_line(ADSBX, 12.5)),
                 stamped(-60, lossy_line(ADSBX, 12.5)),
             ],
-            [stamped(LOSSY_RECENT_MS // 1000, chatter)],
         ]
     )
     clock = {"now_s": FIXTURE_NOW_S}
     probe = ultrafeeder(ADSBX, chatty_mlat(clock, ADSBX), docker)
-
-    lossy = await probe.probe(FIXTURE_NOW_MS)
-    clock["now_s"] += LOSSY_RECENT_MS // 1000 + 1
-    aged = await probe.probe(FIXTURE_NOW_MS + LOSSY_RECENT_MS + 1000)
+    lossy, aged = await probe_at(probe, clock, (0, LOSSY_RECENT_MS // 1000 - 400 + 1))
 
     assert lossy.state is FeederState.DEGRADED
-    assert lossy.message == "ADS-B output dropping data (12.5% lost since it connected)"
+    assert lossy.message == (
+        "ADS-B output dropping data (2 warnings in the last 15 min; 12.5% lost since it connected)"
+    )
     assert lossy.adsb_out is not None and lossy.adsb_out.connected is True
-    assert lossy.adsb_out.since_ms == FIXTURE_NOW_MS - 590_000
+    assert lossy.adsb_out.since_ms == FIXTURE_NOW_MS - 1_190_000
     assert lossy.detail["adsb_out_loss_pct"] == 12.5
+    assert lossy.detail["adsb_out_lossy_lines_recent"] == LOSSY_RECENT_LINES
     assert lossy.metrics["adsb_out_connected"] == 1
     assert lossy.last_data_sent_ms == FIXTURE_NOW_MS
     assert aged.state is FeederState.UP
     assert aged.message is None
     assert aged.detail["adsb_out_loss_pct"] == 12.5
+    assert aged.detail["adsb_out_lossy_lines_recent"] == 1
 
 
-async def test_a_recent_loss_under_the_threshold_leaves_the_feed_up() -> None:
-    below = LOSSY_DEGRADED_PCT - 0.1
+async def test_a_single_lossy_line_leaves_the_feed_up_whatever_its_share() -> None:
+    """One warning is one episode readsb already recovered from; its N is a
+    lifetime share, not a current rate, so no threshold on it degrades."""
     docker = docker_with_reads(
-        [[stamped(-600, ESTABLISHED.format(host=ADSBX)), stamped(-30, lossy_line(ADSBX, below))]]
+        [[stamped(-600, ESTABLISHED.format(host=ADSBX)), stamped(-30, lossy_line(ADSBX, 50.0))]]
     )
     probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
 
     result = await probe.probe(FIXTURE_NOW_MS)
 
     assert result.state is FeederState.UP
-    assert result.detail["adsb_out_loss_pct"] == pytest.approx(below)
+    assert result.message is None
+    assert result.detail["adsb_out_loss_pct"] == 50.0
+    assert result.detail["adsb_out_lossy_lines_recent"] == 1
+
+
+async def test_a_severe_episode_on_a_long_connection_degrades() -> None:
+    """Issue #375: ten minutes of half-drop on a two-day connection moves N
+    only from 0.1% to 0.2%, which the lifetime threshold never caught. Two
+    warnings 300 s apart, N rising between them, degrade on both counts."""
+    docker = docker_with_reads(
+        [
+            [
+                stamped(-2 * 24 * 3600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-400, lossy_line(ADSBX, 0.1)),
+                stamped(-100, lossy_line(ADSBX, 0.2)),
+            ]
+        ]
+    )
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DEGRADED
+    assert result.message == (
+        "ADS-B output dropping data (2 warnings in the last 15 min;"
+        " the share lost since it connected rose from 0.1% to 0.2%)"
+    )
+    assert result.detail["adsb_out_loss_pct"] == 0.2
+    assert result.detail["adsb_out_lossy_lines_recent"] == 2
+
+
+async def test_a_rise_over_the_previous_lossy_line_degrades_across_reads() -> None:
+    """The previous lossy line can be hours old and from an earlier read; a
+    newer line at a higher N degrades while it is recent. The read overlap's
+    re-read of that line neither counts it twice nor compares it with itself."""
+    rising = lossy_line(ADSBX, 0.6)
+    docker = docker_with_reads(
+        [
+            [
+                stamped(-3 * 3600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-2 * 3600, lossy_line(ADSBX, 0.4)),
+                stamped(-5, CHATTER),
+            ],
+            [stamped(10, rising)],
+            [stamped(10, rising)],
+        ]
+    )
+    clock = {"now_s": FIXTURE_NOW_S}
+    probe = ultrafeeder(ADSBX, chatty_mlat(clock, ADSBX), docker)
+    aged_s = 10 + LOSSY_RECENT_MS // 1000 + 1
+    before, rose, reread, aged = await probe_at(probe, clock, (0, 15, 30, aged_s))
+
+    assert before.state is FeederState.UP
+    assert before.detail["adsb_out_lossy_lines_recent"] == 0
+    for result in (rose, reread):
+        assert result.state is FeederState.DEGRADED
+        assert result.message == (
+            "ADS-B output dropping data (the share lost since it connected rose from 0.4% to 0.6%)"
+        )
+        assert result.detail["adsb_out_loss_pct"] == 0.6
+        assert result.detail["adsb_out_lossy_lines_recent"] == 1
+    assert aged.state is FeederState.UP
+    assert aged.message is None
+
+
+async def test_a_rise_over_a_lossy_line_outside_the_window_degrades() -> None:
+    """The previous lossy line only anchors the comparison; it need not be
+    recent. A 0.1% line days old, then a fresh 0.2% line: degraded."""
+    docker = docker_with_reads(
+        [
+            [
+                stamped(-5 * 24 * 3600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-3 * 24 * 3600, lossy_line(ADSBX, 0.1)),
+                stamped(-60, lossy_line(ADSBX, 0.2)),
+            ]
+        ]
+    )
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DEGRADED
+    assert result.message == (
+        "ADS-B output dropping data (the share lost since it connected rose from 0.1% to 0.2%)"
+    )
+    assert result.detail["adsb_out_lossy_lines_recent"] == 1
+
+
+async def test_a_falling_share_on_one_recent_line_stays_up() -> None:
+    docker = docker_with_reads(
+        [
+            [
+                stamped(-3 * 3600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-2 * 3600, lossy_line(ADSBX, 3.0)),
+                stamped(-60, lossy_line(ADSBX, 2.9)),
+            ]
+        ]
+    )
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.UP
+    assert result.message is None
+    assert result.detail["adsb_out_loss_pct"] == 2.9
+    assert result.detail["adsb_out_lossy_lines_recent"] == 1
 
 
 async def test_a_lossy_only_tail_leaves_the_state_unknown() -> None:
     """With no established/closed line in the tail, a lossy one does not
     infer "up": the feeder is judged on MLAT, with no loss overlay."""
-    docker = docker_with_reads([[stamped(-30, lossy_line(ADSBX, 50.0))]])
+    docker = docker_with_reads(
+        [[stamped(-400, lossy_line(ADSBX, 40.0)), stamped(-30, lossy_line(ADSBX, 50.0))]]
+    )
     probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
 
     result = await probe.probe(FIXTURE_NOW_MS)
@@ -778,12 +901,19 @@ async def test_a_lossy_only_tail_leaves_the_state_unknown() -> None:
     assert result.adsb_out.connected is None
     assert result.adsb_out.since_ms is None
     assert "adsb_out_loss_pct" not in result.detail
+    assert "adsb_out_lossy_lines_recent" not in result.detail
     assert result.message is None
 
 
 async def test_lossy_with_mlat_unwell_is_degraded_with_both_reasons() -> None:
     docker = docker_with_reads(
-        [[stamped(-600, ESTABLISHED.format(host=ADSBX)), stamped(-30, lossy_line(ADSBX, 5.0))]]
+        [
+            [
+                stamped(-600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-400, lossy_line(ADSBX, 5.0)),
+                stamped(-30, lossy_line(ADSBX, 5.0)),
+            ]
+        ]
     )
     probe = ultrafeeder(ADSBX, {}, docker)
 
@@ -791,33 +921,193 @@ async def test_lossy_with_mlat_unwell_is_degraded_with_both_reasons() -> None:
 
     assert result.state is FeederState.DEGRADED
     assert result.message is not None
-    assert result.message.endswith("; ADS-B output dropping data (5.0% lost since it connected)")
+    assert result.message.endswith(
+        "; ADS-B output dropping data (2 warnings in the last 15 min; 5.0% lost since it connected)"
+    )
 
 
-async def test_a_loss_figure_does_not_outlive_its_connection() -> None:
-    """N is cumulative per connection: a close and a reopen start it again."""
+async def test_lossy_lines_do_not_outlive_their_connection() -> None:
+    """N is cumulative per connection: a close and a reopen start it again,
+    so the new connection's first warning is neither counted with the old
+    ones nor compared with the old N."""
     docker = docker_with_reads(
         [
-            [stamped(-600, ESTABLISHED.format(host=ADSBX)), stamped(-30, lossy_line(ADSBX, 40.0))],
+            [
+                stamped(-600, ESTABLISHED.format(host=ADSBX)),
+                stamped(-400, lossy_line(ADSBX, 40.0)),
+                stamped(-30, lossy_line(ADSBX, 40.0)),
+            ],
             [stamped(5, DISCONNECTED.format(host=ADSBX))],
-            [stamped(20, ESTABLISHED.format(host=ADSBX))],
+            [stamped(20, ESTABLISHED.format(host=ADSBX)), stamped(40, lossy_line(ADSBX, 50.0))],
         ]
     )
     clock = {"now_s": FIXTURE_NOW_S}
     probe = ultrafeeder(ADSBX, chatty_mlat(clock, ADSBX), docker)
-
-    results = []
-    for offset_s in (0, 15, 30):
-        clock["now_s"] = FIXTURE_NOW_S + offset_s
-        results.append(await probe.probe(FIXTURE_NOW_MS + offset_s * 1000))
-    lossy, closed, reopened = results
+    lossy, closed, reopened = await probe_at(probe, clock, (0, 15, 45))
 
     assert lossy.state is FeederState.DEGRADED
     assert closed.state is FeederState.DOWN
     assert closed.message == "ADS-B output disconnected"
     assert "adsb_out_loss_pct" not in closed.detail
+    assert "adsb_out_lossy_lines_recent" not in closed.detail
     assert reopened.state is FeederState.UP
-    assert "adsb_out_loss_pct" not in reopened.detail
+    assert reopened.message is None
+    assert reopened.detail["adsb_out_loss_pct"] == 50.0
+    assert reopened.detail["adsb_out_lossy_lines_recent"] == 1
+
+
+# ------------------------------- ultrafeeder: DNS and benign lines (issue #376)
+
+DNS_FAILED = (
+    "[readsb] BeastReduce TCP output: Name resolution for {host} failed:"
+    " Temporary failure in name resolution"
+)
+
+
+def ultrafeeder_on(host: str, beast_port: int, docker: DockerClient) -> UltrafeederProbe:
+    return UltrafeederProbe(
+        f"{host.split('.')[1]}-{beast_port}",
+        url="http://ultrafeeder.test:8080/",
+        host=host,
+        mlat_port=31090,
+        beast_port=beast_port,
+        container="ultrafeeder",
+        client=client_for({"/" + mlat_stats_path(host, 31090): mlat_doc()}),
+        docker=docker,
+    )
+
+
+def test_a_name_resolution_line_is_matched_by_host_alone() -> None:
+    line = DNS_FAILED.format(host=ADSBX)
+
+    assert beast_line_matcher(ADSBX, 30004)(line)
+    assert beast_line_matcher(ADSBX, 30005)(line)
+    assert not beast_line_matcher(ADB, 30004)(line)
+    assert not beast_line_matcher("adsbexchange.com", 30004)(line)
+    assert classify_beast_line(line) == (BeastLineKind.CLOSED, None)
+
+
+async def test_a_name_resolution_failure_downs_every_feed_on_that_host() -> None:
+    """Two feeds share a host (ports 30004 and 30005) and a third is on
+    another host. Both connections drop, then the host's name stops
+    resolving: both feeds on that host read down from the DNS line, which
+    names no port; the other host's feed is untouched."""
+    log = [
+        stamped(-900, ESTABLISHED.format(host=ADSBX)),
+        stamped(-900, ESTABLISHED.format(host=ADSBX).replace("port 30004", "port 30005")),
+        stamped(-900, ESTABLISHED.format(host=ADB)),
+        stamped(-300, DISCONNECTED.format(host=ADSBX)),
+        stamped(-300, DISCONNECTED.format(host=ADSBX).replace("port 30004", "port 30005")),
+        stamped(-20, DNS_FAILED.format(host=ADSBX)),
+    ]
+    probes = [
+        ultrafeeder_on(ADSBX, 30004, docker_with_logs(log)),
+        ultrafeeder_on(ADSBX, 30005, docker_with_logs(log)),
+        ultrafeeder_on(ADB, 30004, docker_with_logs(log)),
+    ]
+
+    first, second, other = [await probe.probe(FIXTURE_NOW_MS) for probe in probes]
+
+    for result in (first, second):
+        assert result.state is FeederState.DOWN
+        assert result.message == "ADS-B output disconnected"
+        assert result.adsb_out is not None
+        assert result.adsb_out.connected is False
+        assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 20_000
+    assert other.state is FeederState.UP
+    assert other.adsb_out is not None
+    assert other.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
+
+
+async def test_a_dns_line_never_closes_an_open_feed_on_the_same_host() -> None:
+    """readsb resolves only for a connector that is not connected, so a DNS
+    line on a host where this feed is established is a sibling's: the open
+    feed stays up, whether its established line came earlier in the same read
+    or in an earlier one, while the sibling it belongs to reads down."""
+    reads = [
+        [
+            stamped(-900, ESTABLISHED.format(host=ADSBX)),
+            stamped(-900, ESTABLISHED.format(host=ADSBX).replace("port 30004", "port 30005")),
+            stamped(-300, DISCONNECTED.format(host=ADSBX).replace("port 30004", "port 30005")),
+            stamped(-20, DNS_FAILED.format(host=ADSBX)),
+        ],
+        [stamped(10, DNS_FAILED.format(host=ADSBX))],
+    ]
+    clock = {"now_s": FIXTURE_NOW_S}
+    open_feed = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads))
+    sibling = ultrafeeder_on(ADSBX, 30005, docker_with_reads(reads))
+
+    open_results = await probe_at(open_feed, clock, (0, 15))
+    sibling_results = await probe_at(sibling, clock, (0, 15))
+
+    for result in open_results:
+        assert result.state is FeederState.UP
+        assert result.adsb_out is not None
+        assert result.adsb_out.connected is True
+        assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
+    first, later = sibling_results
+    assert first.state is FeederState.DOWN and later.state is FeederState.DOWN
+    assert first.adsb_out is not None and first.adsb_out.since_ms == FIXTURE_NOW_MS - 20_000
+    assert later.adsb_out is not None and later.adsb_out.since_ms == FIXTURE_NOW_MS + 10_000
+
+
+async def test_an_ignored_dns_reply_closes_a_sinkholed_feed() -> None:
+    """A feed whose name resolves to 0.0.0.0 logs nothing else; readsb has
+    abandoned the attempt, so the feed reads down, not unknown for ever."""
+    ignored = (
+        f"[readsb] BeastReduce TCP output: {ADSBX} port 30004: Ignoring this DNS reply: 0.0.0.0"
+    )
+    docker = docker_with_reads([[stamped(-60, ignored), stamped(-30, ignored)]])
+    probe = ultrafeeder(ADSBX, {"/" + mlat_stats_path(ADSBX, 31090): mlat_doc()}, docker)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DOWN
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is False
+    assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+
+async def test_a_dns_only_tail_reads_both_feeds_on_the_host_as_down() -> None:
+    """Before slice 140 a feed whose name never resolved had no state line
+    at all and read unknown; the DNS line is now its failure to connect."""
+    log = [stamped(-60, DNS_FAILED.format(host=ADSBX)), stamped(-30, DNS_FAILED.format(host=ADSBX))]
+
+    for port in (30004, 30005):
+        result = await ultrafeeder_on(ADSBX, port, docker_with_logs(log)).probe(FIXTURE_NOW_MS)
+
+        assert result.state is FeederState.DOWN
+        assert result.adsb_out is not None
+        assert result.adsb_out.connected is False
+        assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+
+async def test_benign_lines_keep_the_verdict_without_a_warning(
+    transition_log: RecordingLogger,
+) -> None:
+    """readsb repeats these at every reconnect backoff with a new timestamp;
+    they say nothing about the state and are not warned about."""
+    benign = [text for kind, text in beast_fixture() if kind is BeastLineKind.BENIGN]
+    docker = docker_with_reads(
+        [
+            [stamped(-60, ESTABLISHED.format(host=ADSBX))]
+            + [stamped(-10 + i, text) for i, text in enumerate(benign)],
+            [stamped(10 + i, text) for i, text in enumerate(benign)],
+        ]
+    )
+    clock = {"now_s": FIXTURE_NOW_S}
+    probe = ultrafeeder(ADSBX, chatty_mlat(clock, ADSBX), docker)
+
+    results = await probe_at(probe, clock, (0, 15))
+
+    assert len(benign) == 3
+    assert all(r.state is FeederState.UP for r in results)
+    assert all(
+        r.adsb_out is not None and r.adsb_out.since_ms == FIXTURE_NOW_MS - 60_000 for r in results
+    )
+    events = [e for e, _ in transition_log.events]
+    assert "feeder_adsb_out_unrecognised_line" not in events
+    assert events.count("feeder_adsb_out_transition") == 1
 
 
 async def test_an_unrecognised_line_keeps_the_verdict_and_is_warned_once(
