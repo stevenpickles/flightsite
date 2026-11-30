@@ -293,9 +293,8 @@ series is never an empty plot.
   still recorded and listed as usual (§48 owner amendment, 2026-11-30; roadmap
   slice 133). A held notification lives in the open tab only, so a reload forgets
   it. This applies to every severity, critical (emergency squawk) alerts
-  included;
-  works while FlightSite is open, including background and
-  minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
+  included (slice 134). Notifications work while FlightSite is open, including
+  background and minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
   connection that carries alerts is owned by the app shell rather than by the Live
   Map ([ADR-0015](adr/0015-app-shell-live-socket.md)); permission is asked for once,
   from the setup wizard or Settings, and never on load (`docs/SECURITY.md` §5).

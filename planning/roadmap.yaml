@@ -4047,27 +4047,6 @@ slices:
     risk_level: medium
     notes: "Follows #358 (slice 124) and #362 (slice 129). Counters: a held or dropped alert counts as neither delivered nor suppressed (suppressed means the browser refused something the user wanted; a hold is the owner's own rule). Found while reproducing: deleting a rule frees its id for the next one, which then inherits the old rule's per-sighting dedupe and stays silent (#390)."
 
-
-
-# Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
-# Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
-# 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
-# per the DEVELOPMENT.md parallel-migration rule, even when the graph would allow
-# parallelism.
-#   Wave A: 001 ∥ 002
-#   Wave B: 003, 004 (after 001) ∥ 013 (after 002)
-#   Wave C: 005, 007 (after 004)
-#   Wave D: 006 ∥ 012 ∥ 019 ∥ 018 ∥ 008 -> {011, 009 -> {052 -> 053, 010}}
-#   Wave E: 014 (after 010, 013) -> {015, 016, 017} ∥ 021 -> {022, 023} ∥ 033 (serialized vs 021 on migrations)
-#   Wave F: 024 -> {025, 029, 031, 037} ∥ 020 (after 014/016/018)
-#   Wave G: 026 -> 027 -> 028 ∥ 030, 032, 034 ∥ 035 (after 025) -> 036 ∥ 038 (after 031/037) -> {039, 041} -> 040
-#   Wave H: 042 (after 040) ∥ 043 -> 045 ∥ 044
-#   Wave I: 046..051 largely sequentialized on feature completeness.
-#   Wave J (phase 9): 080 -> 081 -> {082 ∥ 083 ∥ 084 ∥ 085 ∥ 088 ∥ 090} ∥ 086 -> {087 (migrations serialized after 086), 089}
-# Bootstrap gating note: 001/002 merge before CI (003) exists. dev branch protection
-# (PR required, no direct pushes) is applied before any merge; Fable reviews 001/002
-# manually against their acceptance criteria, and 003 retroactively gates them.
-
   - id: "134"
     title: "Every alert notification waits for the aircraft's first position"
     phase: 9
@@ -4093,3 +4072,24 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Follows #391 (slice 133)."
+
+
+
+# Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
+# Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
+# 027, 031, 033, 035, 037, 038, 052) are ADDITIONALLY serialized against each other
+# per the DEVELOPMENT.md parallel-migration rule, even when the graph would allow
+# parallelism.
+#   Wave A: 001 ∥ 002
+#   Wave B: 003, 004 (after 001) ∥ 013 (after 002)
+#   Wave C: 005, 007 (after 004)
+#   Wave D: 006 ∥ 012 ∥ 019 ∥ 018 ∥ 008 -> {011, 009 -> {052 -> 053, 010}}
+#   Wave E: 014 (after 010, 013) -> {015, 016, 017} ∥ 021 -> {022, 023} ∥ 033 (serialized vs 021 on migrations)
+#   Wave F: 024 -> {025, 029, 031, 037} ∥ 020 (after 014/016/018)
+#   Wave G: 026 -> 027 -> 028 ∥ 030, 032, 034 ∥ 035 (after 025) -> 036 ∥ 038 (after 031/037) -> {039, 041} -> 040
+#   Wave H: 042 (after 040) ∥ 043 -> 045 ∥ 044
+#   Wave I: 046..051 largely sequentialized on feature completeness.
+#   Wave J (phase 9): 080 -> 081 -> {082 ∥ 083 ∥ 084 ∥ 085 ∥ 088 ∥ 090} ∥ 086 -> {087 (migrations serialized after 086), 089}
+# Bootstrap gating note: 001/002 merge before CI (003) exists. dev branch protection
+# (PR required, no direct pushes) is applied before any merge; Fable reviews 001/002
+# manually against their acceptance criteria, and 003 retroactively gates them.
