@@ -1372,9 +1372,14 @@ class Watchlist(Base):
     CRUD API), addressed by surrogate id from :class:`WatchlistEntry`'s foreign
     key, and never bulk-scanned — the opposite access pattern from the
     ``WITHOUT ROWID`` rollup tables above.
+
+    ``AUTOINCREMENT`` (revision 0022, issue #390): a rule's ``watchlist_id``
+    condition outlives the watchlist it names, so a deleted watchlist's id must
+    never be handed to a new one, which would silently re-point the rule.
     """
 
     __tablename__ = "watchlists"
+    __table_args__ = ({"sqlite_autoincrement": True},)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
@@ -1547,10 +1552,17 @@ class AlertRule(Base):
     to be: §4.2's condition set has no squawk kind, because SPEC §47 makes
     emergency detection built in and rule-independent. See
     :mod:`flightsite.alerts.builtins`.
+
+    ``AUTOINCREMENT`` (revision 0022, issue #390): a rule id keys state that
+    outlives the rule (the engine's per-sighting dedupe, the activity feed's
+    ``alert_triggered`` dedupe key), so a deleted rule's id is never reused.
     """
 
     __tablename__ = "alert_rules"
-    __table_args__ = (CheckConstraint(ALERT_ROW_SEVERITY_CHECK, name="ck_alert_rules_severity"),)
+    __table_args__ = (
+        CheckConstraint(ALERT_ROW_SEVERITY_CHECK, name="ck_alert_rules_severity"),
+        {"sqlite_autoincrement": True},
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(Text, nullable=False)
