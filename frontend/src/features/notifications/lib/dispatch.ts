@@ -42,11 +42,9 @@
  * at once: it is held (`lib/pending.ts`) and shown when the first position
  * arrives, so a click always lands on the aircraft. If its sighting ends
  * without one, the notification is never shown; the alert itself is still
- * recorded and listed as before. Two exceptions: a **critical-severity** alert
- * (such as an emergency squawk) is shown at once, position or not, because
- * being told promptly matters more than where the click lands — a Fable
- * ruling, pending the owner's confirmation (SPEC §48); and receiver
- * self-alerts have no aircraft and are never held.
+ * recorded and listed as before. This applies to every severity, critical
+ * included (owner amendment, SPEC §48); the one exception is receiver
+ * self-alerts, which have no aircraft and are never held.
  */
 
 import {
@@ -69,7 +67,6 @@ import {
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 import type { ActivityEvent } from "@/lib/api/activity";
-import type { AlertSeverity } from "@/lib/api/sightings";
 import { markAlertMatchNotified } from "@/lib/api/alertMatches";
 import { navigateTo } from "@/lib/navigation";
 
@@ -89,16 +86,6 @@ export type DispatchOutcome =
   | "held"
   | "failed"
   | "delivered";
-
-/**
- * Severities shown at once even for an aircraft without a position (slice
- * 133). An emergency squawk is the alert a user must not be kept waiting for:
- * a prompt notification whose click opens a "No position" panel beats a tidy
- * one that arrives minutes later or never.
- */
-const SHOWN_WITHOUT_POSITION: ReadonlySet<AlertSeverity> = new Set([
-  "critical",
-]);
 
 /** Resolved at call time so `vi.stubGlobal` works and so an environment
  * without the API (jsdom, an insecure origin) is a `null` rather than a
@@ -130,10 +117,10 @@ function notificationApi(): typeof Notification | null {
  * typically off screen. The rules that fire at sighting open (first-ever,
  * locally rare) often fire before the decoder has a position at all; since
  * slice 133 those notifications wait for one (see the module comment), so by
- * the time such a notification can be clicked there is somewhere to fly. A
- * critical alert is the exception and can be clicked with no position yet —
- * the map then flies there when the first one arrives, and meanwhile draws the
- * sighting's last known position if it has one (`map/aircraft/lastKnown.ts`).
+ * the time such a notification can be clicked there is somewhere to fly. The
+ * map still flies to the first position if it arrives after the click, and
+ * meanwhile draws the sighting's last known position if it has one
+ * (`map/aircraft/lastKnown.ts`).
  */
 function focusAircraft(icao: string | null, path: string): void {
   try {
@@ -286,11 +273,7 @@ export function dispatchAlertNotification(
     return "duplicate";
   }
 
-  if (
-    content.icao !== null &&
-    !SHOWN_WITHOUT_POSITION.has(content.severity) &&
-    !canShowOnMap(content.icao)
-  ) {
+  if (content.icao !== null && !canShowOnMap(content.icao)) {
     holdUntilPositioned(content.icao, event, (ready) => {
       dispatchAlertNotification(ready, true);
     });

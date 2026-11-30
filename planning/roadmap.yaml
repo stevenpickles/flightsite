@@ -4023,8 +4023,8 @@ slices:
     objective: "Owner report on v0.18.0: clicking an alert notification still does not show the aircraft on the Live Map. Reproduced in Chromium on the demo stack: for a positioned aircraft the click selects it and centres the map in every scenario tried (visible tab, another route, background tab, hidden tab with rAF paused, filters, another aircraft selected, a panned map, phone). The owner's case is a Mode S-only aircraft: on fermi 70 of 74 notified 'Locally rare aircraft' matches in 6 h had no position at alert time (first position a median ~94 s later), so the click opens a 'No position' panel with nowhere to fly. Owner decision (SPEC §48 amendment, 2026-11-30): 'Wait for a position'."
     scope:
       - "frontend/src/features/notifications/lib/pending.ts: hold an aircraft alert, keyed by ICAO, until focusTarget can place it (current position, or the selected aircraft's backfilled last known point); release it to the dispatcher on the live-store change that gives it one; keep it through a removal from the live set (remove_s < close_s, same sighting) and drop it only after the aircraft has been continuously absent for sighting.close_s (mirrored from config, default 600 s), i.e. once the sighting has ended"
-      - "dispatch.ts: non-critical aircraft alerts without a position are held (outcome 'held'); dedupe claimed and the match marked notified only when shown; every gate re-checked on release; a released notification's body gives the alert's clock time in the receiver's timezone"
-      - "critical-severity alerts (such as emergency squawks) shown at once, position or not (Fable ruling, pending owner confirmation); receiver self-alerts and the webhook unaffected"
+      - "dispatch.ts: aircraft alerts without a position are held (non-critical only in this slice; every severity since slice 134) (outcome 'held'); dedupe claimed and the match marked notified only when shown; every gate re-checked on release; a released notification's body gives the alert's clock time in the receiver's timezone"
+      - "critical-severity alerts (such as emergency squawks) shown at once, position or not (Fable ruling; reversed by the owner in slice 134); receiver self-alerts and the webhook unaffected"
       - "planning/SPEC.md §48 owner amendment; docs/PRODUCT.md, docs/API.md (notified), the Settings notifications description"
       - "e2e 06: clicking the delivered notification selects the aircraft and centres the map on it"
     out_of_scope:
@@ -4033,7 +4033,7 @@ slices:
     acceptance_criteria:
       - "an alert for an aircraft without a position is shown once, when its first position arrives, and its click lands on the aircraft"
       - "an alert whose sighting ends with no position is never shown, and never marked notified; one whose aircraft is removed and returns positioned within the sighting is shown once"
-      - "a critical alert is shown at once without a position"
+      - "a critical alert is shown at once without a position (superseded by slice 134)"
       - "a repeated frame or a second delivery shows one notification"
     required_tests: ["vitest (dispatch)", "e2e 06 (Chromium)"]
     expected_artifacts:
@@ -4067,3 +4067,29 @@ slices:
 # Bootstrap gating note: 001/002 merge before CI (003) exists. dev branch protection
 # (PR required, no direct pushes) is applied before any merge; Fable reviews 001/002
 # manually against their acceptance criteria, and 003 retroactively gates them.
+
+  - id: "134"
+    title: "Every alert notification waits for the aircraft's first position"
+    phase: 9
+    branch: "134-hold-all-notifications-for-position"
+    status: merged
+    depends_on: ["133"]
+    objective: "Owner decision, 2026-11-30, on the slice 133 critical-severity exception: 'No, the notification alert should be able to pinpoint a plane on the live view map regardless of level.' Remove the exception: a critical aircraft alert is held until the aircraft has a position, with the same hold and drop rules as any other severity."
+    scope:
+      - "frontend/src/features/notifications/lib/dispatch.ts: remove SHOWN_WITHOUT_POSITION and its comments; critical aircraft alerts without a position are held; receiver self-alerts and the webhook unaffected"
+      - "dispatch.test.ts: the critical 'shown at once' test becomes 'held until a position, like any other severity'"
+      - "planning/SPEC.md §48: the Fable ruling is replaced by an owner amendment; docs/PRODUCT.md, docs/API.md, the Settings notifications description, roadmap 133 notes"
+    out_of_scope:
+      - "any change to the hold, drop or release rules themselves"
+    acceptance_criteria:
+      - "a critical alert for an aircraft without a position is held, then shown once its first position arrives"
+      - "no doc or code comment describes a critical exception"
+    required_tests: ["vitest (dispatch)"]
+    expected_artifacts:
+      - frontend/src/features/notifications/lib/dispatch.ts
+      - frontend/src/features/notifications/lib/dispatch.test.ts
+      - planning/SPEC.md
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Follows #391 (slice 133)."
