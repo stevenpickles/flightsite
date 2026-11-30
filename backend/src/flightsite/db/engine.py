@@ -63,22 +63,38 @@ interrupts the statement and the session raises :exc:`QueryBudgetExceeded`
 (ADR-0020). Only the list endpoints ADR-0020 names ask for a budget. Every
 other read session, and the writer engine, runs unbudgeted, and the handler is
 never installed on connect, because every reader shares the read pool.
+
+Read-pool checkout bound
+------------------------
+
+The read pool is :data:`READ_POOL_SIZE` connections with no overflow, shared by
+API requests and by every background reader (analytics rollups, maintenance,
+metadata, alerts). When all of them are busy a new session waits for one to
+come back. Background readers keep SQLAlchemy's long wait (``pool_timeout``,
+30 s): they have no client waiting on them, and failing one early would fail
+work that waiting would have finished. An API request should not wait that
+long, so :func:`bounded_read_checkout` lets a caller (the ``/api/v1`` HTTP
+middleware, slice 123) bound the checkout of every read session opened within
+it. Past the bound the session raises :exc:`ReadPoolExhausted`, which the API
+answers with ``503 read_pool_exhausted`` (ADR-0020, amended).
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import sqlite3
 import time
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Iterator, Sequence
+from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
 
 from sqlalchemy import event
 from sqlalchemy.engine.interfaces import DBAPIConnection
 from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import TimeoutError as PoolTimeoutError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -122,6 +138,63 @@ class QueryBudgetExceeded(Exception):
         super().__init__(f"read statement budget of {budget_s:g} s exceeded")
         self.budget_s = budget_s
         self.elapsed_s = elapsed_s
+
+
+class ReadPoolExhausted(Exception):
+    """Every read connection stayed busy for the whole checkout bound.
+
+    Raised by :meth:`Database.read_session` only inside
+    :func:`bounded_read_checkout`; an unbounded caller keeps waiting on the
+    pool's own timeout instead. Carries the bound and how long the session
+    waited, nothing about any statement.
+    """
+
+    def __init__(self, *, timeout_s: float, waited_s: float) -> None:
+        super().__init__(f"no read connection free within {timeout_s:g} s")
+        self.timeout_s = timeout_s
+        self.waited_s = waited_s
+
+
+#: The checkout bound for read sessions opened in the current context, or
+#: ``None`` for the pool's own (long) wait. Set only through
+#: :func:`bounded_read_checkout`.
+_checkout_timeout_s: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "flightsite_read_checkout_timeout_s", default=None
+)
+
+
+@contextmanager
+def bounded_read_checkout(timeout_s: float) -> Iterator[None]:
+    """Bound the read-pool checkout of every read session opened in this context.
+
+    A context variable, so it follows the current task and nothing else. A task
+    created inside the block copies the context and inherits the bound: open it
+    only around work that answers a client (an ``/api/v1`` request), never
+    around code that starts a long-lived background task.
+    """
+    token = _checkout_timeout_s.set(timeout_s)
+    try:
+        yield
+    finally:
+        _checkout_timeout_s.reset(token)
+
+
+async def _checkout_within(session: AsyncSession, timeout_s: float) -> None:
+    """Check ``session``'s read connection out now, waiting at most ``timeout_s``.
+
+    A full pool hands connections back through an :class:`asyncio.Queue`, and
+    a cancelled ``Queue.get`` gives up its place without losing a connection,
+    so bounding the wait with :func:`asyncio.timeout` leaves the pool intact.
+    A pool with room opens a new connection instead, which takes milliseconds;
+    if even that is cancelled, the pool's own handler gives the slot back. The
+    engine's own ``pool_timeout`` (30 s) is far longer and is caught as well.
+    """
+    started = time.monotonic()
+    try:
+        async with asyncio.timeout(timeout_s):
+            await session.connection()
+    except (TimeoutError, PoolTimeoutError):
+        raise ReadPoolExhausted(timeout_s=timeout_s, waited_s=time.monotonic() - started) from None
 
 
 class _Deadline:
@@ -344,8 +417,15 @@ class Database:
                 :exc:`QueryBudgetExceeded`; any other database error propagates
                 unchanged. ``None``, the default for every caller except the
                 list endpoints ADR-0020 names, runs unbudgeted.
+
+        Inside :func:`bounded_read_checkout` the session checks its connection
+        out at once and raises :exc:`ReadPoolExhausted` if none is free within
+        the bound. Elsewhere it waits on the pool as before.
         """
         async with self._read_sessions() as session:
+            checkout_timeout_s = _checkout_timeout_s.get()
+            if checkout_timeout_s is not None:
+                await _checkout_within(session, checkout_timeout_s)
             if budget_s is None:
                 yield session
                 return
