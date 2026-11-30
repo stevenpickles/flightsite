@@ -110,6 +110,16 @@ updates:
       # @types/node tracks the Node 24 runtime; lift with the next LTS move.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # Playwright 1.65.x ships Firefox build 1572 (Firefox 159), whose content
+      # process segfaults when `ariaLabelledByElements` is read from both the
+      # page (axe-core) and Playwright's isolated world (a named getByRole):
+      # Mozilla bug 2090055, microsoft/playwright#43967 and #44135, fixed by
+      # microsoft/playwright#43982 for 1.66 (issue #383, roadmap slice 132).
+      # 1.64.1 (Firefox 157) is pinned until then. Remove this rule when
+      # Dependabot offers 1.66.0, and take that bump only once the Firefox
+      # axe scans in e2e pass on it.
+      - dependency-name: "@playwright/test"
+        versions: [">= 1.65.0, < 1.66.0"]
     groups:
       # @playwright/test is pinned exactly and must stay in lockstep with the
       # container image in .github/workflows/visual.yml

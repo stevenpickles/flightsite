@@ -3980,6 +3980,33 @@ slices:
     risk_level: medium
     notes: "Closes #364. Found in the review of slice 125."
 
+  - id: "132"
+    title: "Firefox axe scans stop crashing the page"
+    phase: 9
+    branch: "132-firefox-axe-crash"
+    status: in_progress
+    depends_on: []
+    objective: "Stop the e2e Firefox runs failing with 'frame.evaluate: Page crashed' inside the axe scans of Receiver and Health (issue #383). Root cause: Playwright 1.65.x ships Firefox build 1572 (Firefox 159), whose content process segfaults when ariaLabelledByElements is read from both the page (axe-core) and Playwright's isolated world (a named getByRole); Mozilla bug 2090055, microsoft/playwright#43967 and #44135, fixed for 1.66 by microsoft/playwright#43982. Pin @playwright/test to 1.64.1 (Firefox 157) until 1.66 ships."
+    scope:
+      - "e2e/package.json and package-lock.json: @playwright/test, playwright and playwright-core 1.64.1"
+      - ".github/workflows/visual.yml: the visual image moves to mcr.microsoft.com/playwright:v1.64.1-noble in lockstep; baselines regenerated on it if they differ"
+      - ".github/dependabot.yml: ignore @playwright/test >= 1.65.0, < 1.66.0, with the upstream references and a note to remove the rule when 1.66.0 is offered"
+    out_of_scope:
+      - "a retries bump or excluding nodes or rules from the axe scans"
+      - "taking Playwright 1.66 before it is released"
+    acceptance_criteria:
+      - "a CI run of 05-accessibility.spec.ts in Firefox, Receiver and Health scans repeated, has zero page crashes on the pinned version"
+      - "the full e2e and visual checks pass on the PR"
+    required_tests: ["CI repro runs (temporary workflow, removed before merge)", "e2e", "visual"]
+    expected_artifacts:
+      - e2e/package.json
+      - e2e/package-lock.json
+      - .github/workflows/visual.yml
+      - .github/dependabot.yml
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #383. Repro runs 46457017062 and 46458395261: Firefox 159 (build 1572) crashed 11 of 216 Receiver/Health scans (axe 4.13.0 and 4.14.1 alike, and with color-contrast disabled); Firefox 153, 157 and 160 (1.66.0 alpha) crashed 0 of 72 each. Revisit when Playwright 1.66.0 is released."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

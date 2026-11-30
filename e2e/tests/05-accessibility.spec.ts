@@ -78,7 +78,6 @@ async function expectNoViolations(page: Page, label: string): Promise<void> {
     // keeps the rest of the Live Map genuinely covered instead of the whole
     // page being written off.
     .exclude("canvas")
-    .disableRules(process.env.AXE_DISABLE_RULES ? process.env.AXE_DISABLE_RULES.split(",") : [])
     .analyze();
 
   const summary = results.violations.map((violation) => ({
