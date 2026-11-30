@@ -29,12 +29,18 @@ of arithmetic rather than of a database being fast today.
 Incremental, and what that actually means
 ------------------------------------------
 
-A cycle evaluates the aircraft **this cycle heard about**, never the live set:
-the union of the addresses named by the drained events and a small
-*re-evaluation* set (below). At a 1 Hz decoder poll those two sets are similar
-in size, and that is fine — the property that matters is that a burst of ten
-updates for one aircraft costs one evaluation, and that evaluating one aircraft
-never costs a pass over the other 499. Cost is ``O(changed * rules)``.
+A cycle evaluates the aircraft **this cycle heard about**, not the live set:
+the union of the addresses named by the drained events and a re-evaluation set
+(below) that is normally small. At a 1 Hz decoder poll the event set and the
+live set are similar in size, and that is fine — the property that matters is
+that a burst of ten updates for one aircraft costs one evaluation, and that
+evaluating one aircraft never costs a pass over the other 499. Cost is
+``O(changed * rules)``.
+
+While persistence is degraded the re-evaluation set is not small: no sighting
+gets ids, so every live aircraft stays in it and each cycle evaluates the whole
+live set. That is still bounded by the live set, and it stays inside the
+≤50 ms/500-aircraft budget above, which is measured on a full live set.
 
 The re-evaluation set is the aircraft whose metadata the cache had not resolved,
 or whose sighting the persistence worker had not given ids yet, when they were
