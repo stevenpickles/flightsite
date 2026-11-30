@@ -13,7 +13,7 @@ amendment to SPEC §27). ADS-B Exchange and AeroDataBox no longer show as offlin
 backend restart because of a routine readsb warning. "Locally rare type" rules stop
 matching every airframe of a newly heard type. Every way of selecting an aircraft on the
 Live Map now brings it into view, and a full read pool answers with a clear, retryable 503
-instead of a 500. No database migration.
+instead of a 500. The end-to-end suite no longer crashes in Firefox. No database migration.
 
 ### Added
 - **Scheduled metadata updates** (SPEC §27 owner amendment, 2026-11-30; ADR-0021): each
@@ -80,6 +80,10 @@ instead of a 500. No database migration.
 ### Development
 - New end-to-end spec `04-selected-deep-link-focus` checks that a `?selected=` link brings
   the aircraft into view.
+- The end-to-end suite's Playwright is pinned to 1.64.1 (#383, slice 132). The Firefox build
+  shipped with Playwright 1.65 crashes when an accessibility scan and Playwright both read
+  an element's ARIA references (Mozilla bug 2090055), which failed the Receiver and Health
+  scans intermittently. Dependabot skips 1.65.x; the fix arrives with Playwright 1.66.
 
 ### Upgrade notes
 - No migration; a plain `docker compose pull && docker compose up -d` is enough. Taking a
@@ -113,8 +117,8 @@ instead of a 500. No database migration.
 - #381: there is no Settings control for the automatic-update interval; edit `config.yaml`
   and restart.
 - #382: the Mictronics and routes downloads are held in memory while they are imported.
-- #383: Firefox intermittently crashes during the end-to-end accessibility scans of the
-  Receiver and Health pages (CI only).
+- #386: the Settings metadata-sources loading placeholder carries an `aria-label` without a
+  role; the Settings accessibility scan can flag it if it runs before the status loads.
 
 ## [0.17.0] — 2026-11-29
 
