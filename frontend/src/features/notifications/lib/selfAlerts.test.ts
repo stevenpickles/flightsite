@@ -239,6 +239,15 @@ describe("delivery", () => {
     expect(dispatchAlertNotification(decoderRaised())).toBe("muted");
   });
 
+  it("mirrors sighting.close_s, the bound a held notification waits for (slice 133)", () => {
+    applyServerConfigToNotificationStore(
+      defaultFlightSiteConfig({
+        sighting: { stale_s: 15, remove_s: 60, close_s: 900 },
+      }),
+    );
+    expect(useNotificationStore.getState().sightingCloseS).toBe(900);
+  });
+
   it("mirrors the feeder toggle from the config document", () => {
     installNotificationMock({ permission: "granted" });
     defaultsFromConfig();
