@@ -17,6 +17,7 @@ from typing import Any
 
 import pytest
 
+from flightsite.api.schemas import DiagnosticsMetadata
 from flightsite.counters import READ_POOL_EXHAUSTIONS, CounterRegistry
 from flightsite.db import ReadPoolExhausted
 from flightsite.diagnostics import STATUS_DEGRADED, STATUS_DOWN, STATUS_OK
@@ -433,6 +434,18 @@ class TestBusyReadPool:
         assert payload["database"]["reachable"] is True
         assert payload["database"]["status"] == STATUS_DEGRADED
         assert registry.snapshot()[READ_POOL_EXHAUSTIONS] == 1
+        assert payload["counters"][READ_POOL_EXHAUSTIONS] == 1
+        assert payload["metadata"] == {"sources": [], "newest_success_at": None, "age_s": None}
+
+    @pytest.mark.asyncio
+    async def test_no_metadata_service_publishes_the_schema_key_set(self) -> None:
+        """The no-service path once published ``oldest_success_at``, which the
+        schema (extra keys forbidden) would have turned into a 500."""
+        payload = await _collect(metadata=None)
+
+        assert set(payload["metadata"]) == set(DiagnosticsMetadata.model_fields)
+        assert payload["metadata"] == {"sources": [], "newest_success_at": None, "age_s": None}
+        DiagnosticsMetadata.model_validate(payload["metadata"])
 
     @pytest.mark.asyncio
     async def test_a_free_pool_is_not_busy(self) -> None:

@@ -105,7 +105,7 @@ key kept on `aircraft`.
    (as `LiveApiContext._t0` does), or the request waits a second bound or answers
    `200` uncounted. `/api/v1/diagnostics` is the one deliberate catcher: it answers
    `200` with `database.busy: true`, counts and logs the exhaustion itself, and skips
-   its remaining reads (slice 141,
+   the metadata read (slice 141,
    [#377](https://github.com/stevenpickles/flightsite/issues/377)).
    `Database.current_revision()` goes through `read_session`, so it honours the bound
    too.

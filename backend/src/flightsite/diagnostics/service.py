@@ -424,10 +424,12 @@ def _recovery_section(app: FastAPI) -> tuple[dict[str, Any], str]:
 
 
 def _unread_metadata_section() -> dict[str, Any]:
-    """The metadata section when its read was not made (a busy read pool, #377).
+    """The metadata section when no read was made.
 
-    Unknown, not empty of sources: ``database.busy`` on the same payload says
-    why. The key set matches the read section's (§2.7).
+    Used when the app has no metadata service, and when the read pool was busy
+    (#377). In the busy case it is unknown, not empty of sources:
+    ``database.busy`` on the same payload says why. The key set matches the
+    read section's and ``DiagnosticsMetadata`` (§2.7).
     """
     return {"sources": [], "newest_success_at": None, "age_s": None}
 
@@ -436,7 +438,7 @@ async def _metadata_section(app: FastAPI, now: datetime) -> tuple[dict[str, Any]
     """SPEC §67: metadata database age, per source and overall."""
     service = _state(app, "metadata")
     if service is None:
-        return ({"sources": [], "oldest_success_at": None, "age_s": None}, STATUS_OK)
+        return (_unread_metadata_section(), STATUS_OK)
 
     records: Sequence[Any] = await service.statuses()
     sources: list[dict[str, Any]] = []

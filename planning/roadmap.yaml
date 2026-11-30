@@ -4083,10 +4083,11 @@ slices:
     scope:
       - "diagnostics/service.py: catch ReadPoolExhausted before the generic except around the database probe; publish database.busy (reachable stays true, database.status degraded); count READ_POOL_EXHAUSTIONS once per request and log the warning the 503 handler would; skip the metadata read once the pool is found busy and treat a busy metadata read the same way; snapshot counters after the reads"
       - "api/schemas.py: DiagnosticsDatabase.busy (additive, default false)"
+      - "diagnostics/service.py: the no-metadata-service path returned oldest_success_at, which DiagnosticsMetadata (extra keys forbidden) would reject as a 500; it now returns the schema key set (newest_success_at), tested"
       - "db/engine.py: current_revision() uses read_session() instead of _read_sessions(), so it honours the bound inside /api/v1 and is unchanged at startup"
       - "docs/API.md: remove the §2.5 #377 caveat (and its misnamed database_reachable field), document database.busy in §3.11; ADR-0020 decision 9 note updated"
     out_of_scope:
-      - "a Health page 'busy' label (follow-up issue)"
+      - "a Health page 'busy' label and the busy-state datasets card and status explanation (#404)"
       - "any change to the 5 s bound or the read pool size"
     acceptance_criteria:
       - "with every read connection held, /api/v1/diagnostics answers 200 with database.busy true, database.reachable true, database.status degraded, and read_pool_exhaustions incremented once"
