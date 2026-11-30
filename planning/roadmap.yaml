@@ -4077,7 +4077,7 @@ slices:
     title: "Alert rule and watchlist ids are never reused"
     phase: 9
     branch: "135-monotonic-rule-ids"
-    status: in_progress
+    status: merged
     depends_on: ["134"]
     objective: "Issue #390: a rule created after the newest rule was deleted took the deleted rule's id (plain INTEGER PRIMARY KEY hands out max(id)+1) and inherited its per-sighting dedupe key rule:{id}, so it stayed silent for every aircraft the deleted rule had matched in its open sighting. Fix both layers: the engine forgets a deleted rule's keys, and rule and watchlist ids become monotonic."
     scope:
