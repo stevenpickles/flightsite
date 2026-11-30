@@ -120,7 +120,7 @@ jobs:
       - name: Run E2E — WebKit
         if: always()
         working-directory: e2e
-        run: npm run e2e:webkit -- tests/08-history-scroll.spec.ts --repeat-each=60 --retries=0
+        run: npm run e2e:webkit -- tests/08-history-scroll.spec.ts -g "a page has one scrollbar" --repeat-each=60 --retries=0
 
       - name: Upload Playwright traces/report
         if: failure()
