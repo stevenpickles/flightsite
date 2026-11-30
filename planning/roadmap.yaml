@@ -3815,7 +3815,7 @@ slices:
     title: "Live Map: every selection path brings the aircraft into view"
     phase: 9
     branch: "129-focus-every-selection-path"
-    status: planned
+    status: merged
     depends_on: ["124"]
     objective: "Make the remaining ways of selecting an aircraft (an Interesting-panel row, keyboard cycling, a ?selected= deep link) bring it into view on the Live Map through slice 124's one-shot focus request, without lurching the camera for an aircraft already in plain view."
     scope:
