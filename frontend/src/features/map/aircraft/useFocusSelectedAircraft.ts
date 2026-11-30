@@ -174,7 +174,7 @@ export function useFocusSelectedAircraft(): void {
       // is paused in a hidden tab.
       const overlays = isMobileRef.current
         ? null
-        : measureOverlays(map.getContainer(), true);
+        : measureOverlays(map.getContainer());
       if (
         onlyIfOffscreen &&
         !map.isMoving() &&
@@ -188,14 +188,12 @@ export function useFocusSelectedAircraft(): void {
           center,
           offset: [0, -Math.round((height * PHONE_SHEET_SHARE) / 2)],
         });
-      } else if (overlays !== null && overlays.detailWidth > 0) {
-        // Centre in the part the docked detail panel leaves uncovered.
+      } else {
+        // Centre in the part the floating detail panel leaves uncovered.
         map.easeTo({
           center,
-          offset: [-Math.round(overlays.detailWidth / 2), 0],
+          offset: [-Math.round((overlays?.detailWidth ?? 0) / 2), 0],
         });
-      } else {
-        map.easeTo({ center });
       }
     };
     const handleMoveStart = (event: MoveStartEvent) => {

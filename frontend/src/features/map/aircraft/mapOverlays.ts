@@ -41,7 +41,7 @@ export interface OverlayRect {
 export interface MapOverlays {
   /** Rectangles of the overlays that can hide an aircraft. */
   rects: OverlayRect[];
-  /** Width the docked detail panel covers (open or about to open). */
+  /** Width the floating detail panel covers (open or about to open). */
   detailWidth: number;
 }
 
@@ -56,14 +56,11 @@ interface MeasurableContainer {
 }
 
 /**
- * Measures the overlays over `container`. `detailOpen` says a detail panel is
- * (about to be) showing: if its element is not in the DOM yet, the
- * last-known width stands in for it.
+ * Measures the overlays over `container`. A desktop focus always comes with a
+ * selection, which opens the detail panel, so if its element is not in the
+ * DOM yet the last-known width stands in for it.
  */
-export function measureOverlays(
-  container: MeasurableContainer,
-  detailOpen: boolean,
-): MapOverlays {
+export function measureOverlays(container: MeasurableContainer): MapOverlays {
   const origin = container.getBoundingClientRect?.() ?? {
     left: 0,
     top: 0,
@@ -93,7 +90,7 @@ export function measureOverlays(
       lastDetailWidth = raw.width;
     }
   }
-  if (detailOpen && !detailMeasured) {
+  if (!detailMeasured) {
     detailWidth = lastDetailWidth;
     rects.push({
       left: origin.width - detailWidth,
