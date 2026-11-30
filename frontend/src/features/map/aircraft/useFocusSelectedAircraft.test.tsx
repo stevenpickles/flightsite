@@ -100,7 +100,29 @@ describe("useFocusSelectedAircraft: review follow-ups", () => {
     expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
   });
 
-  it("pads the move on the phone layout so the aircraft lands above the half-open sheet", () => {
+  it("waits afresh for a second request for the same aircraft after its record went", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+    act(() => {
+      useLiveAircraftStore
+        .getState()
+        .applySnapshot({ aircraft: [], receiver: null });
+    });
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+
+    // Asked again while the record is still gone: this request has not seen
+    // the record, so it waits rather than being dropped at once.
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
+
+    act(() => snapshot({ lat: 30.41, lon: -81.27 }));
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.27, 30.41],
+    });
+  });
+
+  it("offsets the move on the phone layout so the aircraft lands above the half-open sheet", () => {
     vi.stubGlobal(
       "matchMedia",
       (query: string) =>
@@ -117,10 +139,14 @@ describe("useFocusSelectedAircraft: review follow-ups", () => {
 
     act(() => focusAircraftOnMap("acc31a"));
 
+    // Centred in the visible upper half: a quarter of the height up. An
+    // offset, never a padding — MapLibre keeps an easeTo padding after the
+    // transition, so it would leak into every later camera move.
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.27, 30.4],
-      padding: { bottom: 400 },
+      offset: [0, -200],
     });
+    expect(map.easeTo.mock.calls[0]?.[0]).not.toHaveProperty("padding");
   });
 });
 

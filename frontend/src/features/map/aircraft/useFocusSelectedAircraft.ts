@@ -22,9 +22,13 @@
  * (`RecenterButton`, an explicit camera action of their own).
  *
  * On the phone layout the detail sheet opens at its half snap over the bottom
- * of the map, so the camera is padded by half the map's height at the bottom:
- * the aircraft lands in the middle of the part of the map still visible above
- * the sheet rather than underneath it.
+ * of the map, so the move is *offset* upwards by a quarter of the map's
+ * height: the aircraft lands in the middle of the half still visible above the
+ * sheet rather than underneath it. An `offset`, deliberately, and never
+ * `padding`: MapLibre keeps an `easeTo` padding once the transition ends, so
+ * it would leak into every later camera move (a recentre would put the
+ * receiver in the top half too), surviving the sheet closing and even a
+ * crossing to the desktop layout. An offset applies to this move only.
  *
  * A pending request yields to the user: a pan or zoom they make while waiting
  * cancels it, so an aircraft that only decodes a position minutes later does
@@ -70,35 +74,46 @@ export function useFocusSelectedAircraft(): void {
     }
     // Which request has had its live record seen, so a record that then
     // disappears (removed from the live set) drops the request, while one
-    // that has not arrived yet does not.
+    // that has not arrived yet does not. It belongs to one request: reset
+    // whenever the request is spent, cleared (from anywhere — the clear
+    // re-runs `tryFocus` with no request) or names another ICAO, so a later
+    // request for the same aircraft waits for its record afresh.
     let seenFor: string | null = null;
+    const endRequest = () => {
+      seenFor = null;
+      useMapFocusRequestStore.getState().clearFocus();
+    };
     const tryFocus = () => {
       const request = useMapFocusRequestStore.getState().icao;
       if (request === null) {
+        seenFor = null;
         return;
+      }
+      if (seenFor !== null && seenFor !== request) {
+        seenFor = null;
       }
       const live = useLiveAircraftStore.getState();
       if (live.selectedIcao !== request) {
-        useMapFocusRequestStore.getState().clearFocus();
+        endRequest();
         return;
       }
       if (live.aircraft[request] !== undefined) {
         seenFor = request;
       } else if (seenFor === request) {
-        useMapFocusRequestStore.getState().clearFocus();
+        endRequest();
         return;
       }
       const target = focusTarget(live);
       if (target === null) {
         return;
       }
-      useMapFocusRequestStore.getState().clearFocus();
+      endRequest();
       const center: [number, number] = [target.lon, target.lat];
       if (isMobileRef.current) {
         const height = map.getContainer().clientHeight;
         map.easeTo({
           center,
-          padding: { bottom: Math.round(height * PHONE_SHEET_SHARE) },
+          offset: [0, -Math.round((height * PHONE_SHEET_SHARE) / 2)],
         });
       } else {
         map.easeTo({ center });
