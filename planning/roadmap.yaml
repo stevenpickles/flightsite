@@ -3618,7 +3618,7 @@ slices:
     title: "Notification click: fly to the selected aircraft, last known position when it has none"
     phase: 9
     branch: "124-notification-select-position"
-    status: planned
+    status: merged
     depends_on: []
     objective: "Make a browser alert notification's click (SPEC §48) bring the selected aircraft into view on the Live Map, and give a selected aircraft with no current position something useful on the map: its last known position, dimmed and labelled with its age, plus the current sighting's recorded track."
     scope:
