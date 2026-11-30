@@ -165,6 +165,7 @@ export function draftFromConfig(
     routeTtlDays: String(config.enrichment.route_ttl_days),
 
     openskyEnabled: config.metadata.opensky_enabled,
+    autoUpdateDays: String(config.metadata.auto_update_days),
 
     highResMetricDays: String(config.retention.high_res_metric_days),
 
@@ -229,7 +230,10 @@ export function pickEnrichment(draft: SettingsDraft) {
 }
 
 export function pickMetadata(draft: SettingsDraft) {
-  return { openskyEnabled: draft.openskyEnabled };
+  return {
+    openskyEnabled: draft.openskyEnabled,
+    autoUpdateDays: draft.autoUpdateDays,
+  };
 }
 
 export function pickRetention(draft: SettingsDraft) {
@@ -346,12 +350,23 @@ export function buildEnrichmentPatch(
   return patch;
 }
 
-/** The metadata-sources patch. No secret and no coupled field, so unlike
- * `buildEnrichmentPatch` this is an unconditional one-key document. */
+/** The metadata-sources patch: both fields, every time. No secret and no
+ * coupled field, so unlike `buildEnrichmentPatch` it is unconditional.
+ * Throws on an interval that is not a whole number — the section's Save is
+ * blocked by `validateAutoUpdateDays` before that can happen, and a silent
+ * fallback here would hide a change to that gate. */
 export function buildMetadataPatch(
   draft: ReturnType<typeof pickMetadata>,
 ): ConfigPatch {
-  return { metadata: { opensky_enabled: draft.openskyEnabled } };
+  const days = parseNumber(draft.autoUpdateDays);
+  if (days === null || !Number.isInteger(days)) {
+    throw new Error(
+      `metadata.auto_update_days is not a whole number: "${draft.autoUpdateDays}"`,
+    );
+  }
+  return {
+    metadata: { opensky_enabled: draft.openskyEnabled, auto_update_days: days },
+  };
 }
 
 export function buildRetentionPatch(

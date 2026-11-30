@@ -2,12 +2,12 @@ import { act, render, screen } from "@testing-library/react";
 import { MemoryRouter, useSearchParams } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useFilterUrlSync } from "@/features/filters/hooks/useFilterUrlSync";
+import { useLiveMapUrlSync } from "@/features/filters/hooks/useLiveMapUrlSync";
 import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { DEFAULT_FILTERS } from "@/features/filters/types";
 
 function TestHost() {
-  useFilterUrlSync();
+  useLiveMapUrlSync();
   const [searchParams] = useSearchParams();
   return <div data-testid="query">{searchParams.toString()}</div>;
 }
@@ -24,7 +24,7 @@ beforeEach(() => {
   useFilterStore.setState({ filters: DEFAULT_FILTERS });
 });
 
-describe("useFilterUrlSync", () => {
+describe("useLiveMapUrlSync", () => {
   it("seeds the store from the URL on mount", () => {
     renderHost("/?hide_stale=1&dist=100");
     expect(useFilterStore.getState().filters).toMatchObject({

@@ -9,7 +9,7 @@ This slice adds the live picture — ``GET /aircraft/current`` (§3.3), ``GET
 /receiver`` (§3.2) and the ``ws/live`` WebSocket (§4, documented in
 :mod:`flightsite.api.ws`) — on top of the health and readiness endpoints from
 slice 001. Later slices add the history (§3.5), sightings (§3.6) and analytics
-(§3.7) surfaces, and slice 042 adds diagnostics (§3.10). Slice 077 adds feeder status (§3.12).
+(§3.7) surfaces, and slice 042 adds diagnostics (§3.11). Slice 077 adds feeder status (§3.12).
 
 The REST endpoints declare Pydantic response models, so the OpenAPI document
 served at ``/api/v1/openapi.json`` (§2.10) describes them exactly and every
@@ -262,7 +262,7 @@ async def ready(request: Request, response: Response) -> dict[str, Any]:
     summary="Full system diagnostics",
 )
 async def diagnostics(request: Request) -> dict[str, Any]:
-    """Every SPEC §67 item in one payload — ``docs/API.md`` §3.10.
+    """Every SPEC §67 item in one payload — ``docs/API.md`` §3.11.
 
     Read-only in the strong sense: no writer session, no lock ingestion wants,
     and no fresh ``quick_check`` (that pragma takes the writer lock, so the

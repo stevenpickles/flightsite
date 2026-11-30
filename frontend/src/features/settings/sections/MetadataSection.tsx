@@ -7,8 +7,12 @@ import {
 } from "lucide-react";
 
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { FieldError } from "@/features/setup/components/FieldError";
 import { formatReceiverLocalDateTime } from "@/features/aircraft-detail/lib/format";
 import { useRelativeAge } from "@/features/aircraft-detail/lib/useRelativeAge";
 import { RestartRequiredBadge } from "@/features/settings/components/RestartRequiredBadge";
@@ -24,10 +28,16 @@ import {
   fieldErrorsFrom,
   generalErrorMessage,
 } from "@/features/settings/lib/errors";
+import {
+  AUTO_UPDATE_MAX_DAYS,
+  AUTO_UPDATE_MIN_DAYS,
+  validateAutoUpdateDays,
+} from "@/features/settings/lib/validation";
 import { overallMetadataAge } from "@/features/settings/lib/metadataAge";
 import { usePutConfigMutation } from "@/lib/api/config";
 import type { FlightSiteConfig } from "@/lib/api/config";
 import {
+  metadataStatusQueryKey,
   useMetadataStatusQuery,
   useTriggerMetadataUpdateMutation,
   type MetadataAutoUpdateStatus,
@@ -298,7 +308,10 @@ function SourceCardSkeleton() {
 }
 
 /**
- * The opt-in OpenSky source (roadmap slice 059, ADR-0013).
+ * The metadata settings form: the automatic-update interval (slice 143, #381,
+ * applies on save) and the opt-in OpenSky source (roadmap slice 059,
+ * ADR-0013). Both ride one draft, one PUT and one save bar, so saving either
+ * never sends a stale value for the other.
  *
  * The licence note beside the checkbox is the point of this control, not
  * decoration: OpenSky's own two statements about this dataset disagree, and
@@ -313,15 +326,19 @@ function SourceCardSkeleton() {
  * text would join the checkbox's accessible name — and is reached instead
  * through the checkbox's `aria-describedby`.
  */
-function OpenSkyToggle({ config }: { config: FlightSiteConfig }) {
+function MetadataSettingsForm({ config }: { config: FlightSiteConfig }) {
   const [baseline, setBaseline] = useState(() =>
     pickMetadata(draftFromConfig(config)),
   );
   const [draft, setDraft] = useState(baseline);
   const mutation = usePutConfigMutation();
+  const queryClient = useQueryClient();
 
   const isDirty = isSectionDirty(draft, baseline);
   const fieldErrors = fieldErrorsFrom(mutation.error);
+  const daysBoundsError = validateAutoUpdateDays(draft.autoUpdateDays);
+  const daysError =
+    daysBoundsError ?? fieldErrors["metadata.auto_update_days"] ?? null;
 
   function handleSave() {
     mutation.mutate(buildMetadataPatch(draft), {
@@ -329,12 +346,52 @@ function OpenSkyToggle({ config }: { config: FlightSiteConfig }) {
         const next = pickMetadata(draftFromConfig(response.config));
         setBaseline(next);
         setDraft(next);
+        // The interval applies live, so "next automatic update" moves now.
+        void queryClient.invalidateQueries({
+          queryKey: metadataStatusQueryKey,
+        });
       },
     });
   }
 
   return (
     <div className="flex flex-col gap-2 rounded-lg border border-border p-3">
+      <div className="flex flex-col gap-1.5">
+        <Label htmlFor="settings-metadata-auto-update-days">
+          Automatic update interval (days)
+        </Label>
+        <Input
+          id="settings-metadata-auto-update-days"
+          inputMode="numeric"
+          className="max-w-32"
+          value={draft.autoUpdateDays}
+          aria-invalid={daysError !== null}
+          aria-describedby={
+            daysError !== null
+              ? "settings-metadata-auto-update-days-error"
+              : "settings-metadata-auto-update-days-help"
+          }
+          onChange={(event) => {
+            setDraft({ ...draft, autoUpdateDays: event.target.value });
+          }}
+        />
+        <p
+          id="settings-metadata-auto-update-days-help"
+          className="text-xs text-muted-foreground"
+        >
+          Each source you have imported once is re-imported this many days after
+          its last successful update ({AUTO_UPDATE_MIN_DAYS}–
+          {AUTO_UPDATE_MAX_DAYS} days). Enter 0 to turn automatic updates off.
+          Without internet access, set 0 — otherwise each due source fails and
+          retries — and use &ldquo;Update Aircraft Metadata&rdquo; when you are
+          online. Applies as soon as you save.
+        </p>
+        <FieldError
+          id="settings-metadata-auto-update-days-error"
+          message={daysError}
+        />
+      </div>
+
       <label className="flex items-start gap-3">
         <input
           type="checkbox"
@@ -368,7 +425,7 @@ function OpenSkyToggle({ config }: { config: FlightSiteConfig }) {
         isPending={mutation.isPending}
         justSaved={mutation.isSuccess && !isDirty}
         errorMessage={generalErrorMessage(mutation.error, fieldErrors)}
-        hasBlockingError={false}
+        hasBlockingError={daysBoundsError !== null}
         onSave={handleSave}
       />
     </div>
@@ -466,6 +523,7 @@ export function MetadataSection({ timezone, config }: MetadataSectionProps) {
 
         {statusQuery.isPending && (
           <div
+            role="status"
             className="grid gap-3 sm:grid-cols-2"
             aria-label="Loading metadata sources"
           >
@@ -486,7 +544,7 @@ export function MetadataSection({ timezone, config }: MetadataSectionProps) {
           </div>
         )}
 
-        <OpenSkyToggle config={config} />
+        <MetadataSettingsForm config={config} />
       </div>
     </SettingsSection>
   );

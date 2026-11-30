@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 import structlog
@@ -50,8 +50,25 @@ def far_away(live: LiveStore, icao: str) -> None:
     )
 
 
+def near(live: LiveStore, icao: str, *, second: int = 0) -> None:
+    """One observation of an aircraft directly over the receiver."""
+    live.apply_updates(
+        [
+            AircraftStateUpdate(
+                icao=icao,
+                timestamp=BASE_TIME + timedelta(seconds=second),
+                position=Position(latitude=51.0, longitude=-1.0),
+                position_source="adsb",
+                altitude_ft=25_000.0,
+                on_ground=False,
+            )
+        ]
+    )
+
+
 MILITARY = RuleConditions(classification=ClassificationCondition(military=True))
 RARE = RuleConditions(rare_aircraft=RarityCondition(max_sightings=1))
+NEAR = RuleConditions(max_distance_nm=50.0)
 
 
 # ------------------------------------------------------ template instantiation
@@ -694,6 +711,55 @@ async def test_deleting_a_rule_that_does_not_exist_answers_false(
         assert await service.delete_rule(404) is False
     finally:
         await service.stop()
+
+
+async def test_a_rule_re_created_after_the_newest_is_deleted_gets_a_new_id_and_fires(
+    make_service: ServiceFactory,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Issue #390 end to end: delete the newest rule, create another, and the
+    new one has an id never used before and fires for an aircraft whose open
+    sighting the deleted rule had already matched."""
+    service = make_service()
+    await service.start()
+    try:
+        deleted = await service.create_rule(
+            name="Near", description=None, severity=AlertSeverity.HIGH, conditions=NEAR
+        )
+        near(live, "ae1463")
+        await settle(metadata)
+        await persistence.process_pending()
+        assert (await service.engine.process_pending()).recorded == 1
+
+        assert await service.delete_rule(deleted.id) is True
+        created = await service.create_rule(
+            name="Near again", description=None, severity=AlertSeverity.HIGH, conditions=NEAR
+        )
+        near(live, "ae1463", second=1)
+        result = await service.engine.process_pending()
+    finally:
+        await service.stop()
+
+    assert created.id > deleted.id
+    assert result.recorded == 1
+    async with database.read_session() as session:
+        rule_ids = (await session.execute(text("SELECT rule_id FROM alert_matches"))).scalars()
+        assert list(rule_ids) == [created.id]
+
+
+async def test_a_watchlist_re_created_after_the_newest_is_deleted_gets_a_new_id(
+    watchlists: WatchlistService,
+) -> None:
+    """A rule's ``watchlist_id`` outlives the watchlist, so the id is not reused."""
+    first = await watchlists.create_watchlist(name="First", description=None)
+    await watchlists.delete_watchlist(first.id)
+
+    second = await watchlists.create_watchlist(name="Second", description=None)
+
+    assert second.id > first.id
 
 
 # ------------------------------------------------- watchlist name resolution
