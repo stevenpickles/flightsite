@@ -4077,7 +4077,7 @@ slices:
     title: "Diagnostics distinguishes a busy read pool"
     phase: 9
     branch: "141-diagnostics-busy-pool"
-    status: in_progress
+    status: merged
     depends_on: ["123"]
     objective: "Issue #377 (slice 123 review follow-up): /api/v1/diagnostics caught every error around its database reads, so a ReadPoolExhausted read as database.reachable false and was not counted in read_pool_exhaustions; Database.current_revision() bypassed the bounded checkout."
     scope:
