@@ -4101,8 +4101,7 @@ slices:
       - docs/adr/0021-scheduled-metadata-updates.md
     preferred_agent: opus
     risk_level: low
-    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps)."
-
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

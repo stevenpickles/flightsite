@@ -129,7 +129,9 @@ rather than assumed away:
   now one HTTP chunk, whatever the artifact's size. The caps stay and now bound disk: a
   download is abandoned the moment it crosses its cap. A partial file is deleted when a
   download fails or is cancelled, and the importer still removes the whole working
-  directory after every run. Parsing was already streamed from disk.
+  directory after every run. Parsing was already streamed from disk. OurAirports
+  (`airports/ourairports.py`, `_fetch`) still buffers its whole download, up to its 100 MB
+  cap, and scheduled runs execute it; that is tracked in #400.
 - **Disk.** Staging writes a second copy of a source's rows beside the live ones and the
   swap grows the WAL by about as much again, on top of the download in `metadata-work/`.
   There was no free-space check. Scheduled runs now have one: if the data volume has less

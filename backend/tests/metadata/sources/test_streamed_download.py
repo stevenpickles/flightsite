@@ -306,12 +306,18 @@ async def test_a_chunked_mictronics_import_matches_a_single_body_import(
     assert not workdir.exists()
 
 
-async def test_a_cancelled_import_leaves_no_working_files(
+async def test_a_cancelled_import_removes_the_importer_workdir(
     importer: MetadataImporter,
     registry: SourceRegistry,
     isolated_data_dir: Path,
     sample_gzip_bytes: bytes,
 ) -> None:
+    """The importer's own workdir cleanup on cancel, not the helper's unlink.
+
+    ``test_a_cancelled_download_removes_the_partial_file`` covers the helper;
+    this covers ``MetadataImporter._run_source``'s ``finally``, which removes
+    the whole ``metadata-work/<source>/`` directory.
+    """
     workdir = isolated_data_dir / WORK_DIRNAME / "mictronics"
     body = ChunkedBody(
         sample_gzip_bytes, workdir / mictronics.ARTIFACT_FILENAME, stall_after=1, chunk=256
