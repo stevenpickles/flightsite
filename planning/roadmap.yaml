@@ -4224,7 +4224,7 @@ slices:
     title: "WebKit wheel timeout in 08-history-scroll on the Live Map"
     phase: 9
     branch: "136-webkit-wheel-flake"
-    status: planned
+    status: merged
     depends_on: ["134"]
     objective: "Issue #394: tests/08-history-scroll.spec.ts '/ scrolls inside <main>, never the document' intermittently times out in WebKit inside mouse.wheel. On '/', <main> is the full-height map with nothing to scroll, so 40 wheel notches zoom the MapLibre canvas 40 times under software GL. Fix the test structurally."
     scope:
