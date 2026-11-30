@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from sqlalchemy import text
 
@@ -10,6 +12,7 @@ from flightsite.live import LiveStore
 from flightsite.metadata import MetadataImporter, MetadataService, SourceRegistry
 from flightsite.metadata.cache import MetadataCache
 from flightsite.metadata.registry import ImportPhase
+from flightsite.metadata.repository import MetadataRepository, TypeCount
 from tests.metadata.conftest import appear, record, seed_aircraft, settle
 from tests.metadata.provider import InMemoryMetadataProvider
 
@@ -409,6 +412,88 @@ async def test_a_re_read_agrees_with_a_reload(
         assert restarted.type_count_including("B738", 5) == 3
     finally:
         await restarted.stop()
+
+
+class GatedTypeCount:
+    """Holds :meth:`MetadataRepository.load_type_count` open until released.
+
+    The re-read runs under the population lock, so while it is held open a
+    population that took an event is parked on that lock: exactly the
+    interleaving the idle flag has to survive.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        original = MetadataRepository.load_type_count
+
+        async def gated(repository: MetadataRepository, type_code: str) -> TypeCount | None:
+            found = await original(repository, type_code)
+            self.entered.set()
+            await self.release.wait()
+            return found
+
+        monkeypatch.setattr(MetadataRepository, "load_type_count", gated)
+
+
+async def test_idle_waits_for_a_population_parked_behind_a_re_read(
+    later: None,
+    cache: MetadataCache,
+    database: Database,
+    live: LiveStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-read finishing must not report the cache idle while the
+    population task holds an event it has not resolved yet."""
+    gate = GatedTypeCount(monkeypatch)
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        cache.request_type_count("C172")
+        await gate.entered.wait()
+
+        appear(live, "a00001")
+        for _ in range(10):  # let the population task take the event
+            await asyncio.sleep(0)
+        gate.release.set()
+        await cache.wait_idle()
+
+        assert cache.get("a00001") is not None
+        assert cache.type_count_including("C172", 4) == 1
+    finally:
+        await cache.stop()
+
+
+async def test_a_repeated_re_read_failure_warns_once_per_interval(
+    later: None, cache: MetadataCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine asks again every cycle while an airframe waits; a database
+    that keeps failing must not turn that into a warning per second."""
+    warnings: list[dict[str, object]] = []
+
+    class Recorder:
+        def warning(self, event: str, **fields: object) -> None:
+            warnings.append({"event": event, **fields})
+
+        def info(self, event: str, **fields: object) -> None:
+            pass
+
+    async def failing(repository: MetadataRepository, type_code: str) -> TypeCount | None:
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr("flightsite.metadata.cache.logger", Recorder())
+    monkeypatch.setattr(MetadataRepository, "load_type_count", failing)
+    await cache.start()
+    try:
+        for _ in range(3):
+            cache.request_type_count("C172")
+            await settle(cache)
+    finally:
+        await cache.stop()
+
+    assert [entry["event"] for entry in warnings] == ["metadata_cache_type_count_error"]
+    assert warnings[0]["failures"] == 1
+    assert cache.type_count("C172") == 0
 
 
 # ------------------------------------------------------------ invalidation

@@ -108,12 +108,24 @@ the asking airframe's id (the count was read after its row committed) and
 task of its own, under the population lock so it cannot interleave with an
 import's reload. A re-read can never double count: it is the full load's
 query restricted to one type.
+
+The mark relies on ``aircraft`` ids only growing: rows are never deleted, and
+``id`` is a plain ``INTEGER PRIMARY KEY``, so SQLite would hand a deleted
+highest id out again (``docs/DATA_MODEL.md`` §2.2). A slice that prunes
+airframes must revisit this.
+
+One window self-heals rather than being locked out: a re-read that runs after
+an import's swap has committed but before its :meth:`MetadataCache.invalidate`
+reads the new dataset beside views that still describe the old one. Invalidate
+follows at once and reloads every count and view under the same lock, and an
+airframe whose type count is still not covering it simply asks again.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Final
@@ -146,6 +158,11 @@ DEFAULT_QUEUE_SIZE: Final = 2048
 #: ~1,000-aircraft live set in two rounds, and below SQLite's bound-parameter
 #: limit once the repository chunks its ``IN`` clauses.
 MAX_BATCH: Final = 512
+
+#: Least time between two "type count re-read failed" warnings. A re-read is
+#: asked again on every engine cycle while its airframe waits, so a database
+#: that keeps failing would otherwise log once a second per waiting type.
+TYPE_COUNT_WARNING_INTERVAL_S: Final = 300.0
 
 #: A cache observer: called with an aircraft's address and its freshly
 #: resolved view, or ``None`` when the aircraft left the live set. See the
@@ -243,11 +260,14 @@ class MetadataCache:
         "_live",
         "_lock",
         "_on_resolved",
+        "_populating",
         "_populations",
         "_queue_size",
         "_repository",
         "_subscription",
         "_task",
+        "_type_count_failures",
+        "_type_count_warned_at",
         "_type_counts",
         "_type_counts_loaded",
         "_type_refreshes",
@@ -274,6 +294,14 @@ class MetadataCache:
         # One-type re-reads in flight, keyed by type so a type is never read
         # twice at once however many airframes ask.
         self._type_refreshes: dict[str, asyncio.Task[None]] = {}
+        # Re-read failures since the last warning, and when that warning was
+        # logged (monotonic seconds); see TYPE_COUNT_WARNING_INTERVAL_S.
+        self._type_count_failures = 0
+        self._type_count_warned_at: float | None = None
+        # True from the moment the population task takes an event until it
+        # has installed what the event asked for. The idle flag is set only
+        # by whichever of it and a re-read finishes last (`_settle_idle`).
+        self._populating = False
         self._subscription: EventSubscription | None = None
         self._task: asyncio.Task[None] | None = None
         self._populations = 0
@@ -412,6 +440,9 @@ class MetadataCache:
 
     async def stop(self) -> None:
         """Stop the population task and release the subscription. Idempotent."""
+        # Not running from here on, so no new re-read can be requested while
+        # the ones in flight are cancelled.
+        task, self._task = self._task, None
         refreshes = list(self._type_refreshes.values())
         self._type_refreshes.clear()
         for refresh in refreshes:
@@ -419,7 +450,6 @@ class MetadataCache:
         for refresh in refreshes:
             with contextlib.suppress(asyncio.CancelledError):
                 await refresh
-        task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
@@ -442,8 +472,10 @@ class MetadataCache:
         (``docs/TEST_STRATEGY.md`` §3). A type-count re-read
         (:meth:`request_type_count`) counts as work too.
         """
-        await self._idle.wait()
-        while self._type_refreshes:
+        while True:
+            await self._idle.wait()
+            if not self._type_refreshes:
+                return
             await asyncio.gather(*self._type_refreshes.values(), return_exceptions=True)
 
     # ------------------------------------------------------------ invalidation
@@ -479,6 +511,7 @@ class MetadataCache:
             return
         while True:
             event = await subscription.get()
+            self._populating = True
             self._idle.clear()
             try:
                 # Held across collect and populate together: see the lock's
@@ -494,8 +527,22 @@ class MetadataCache:
                     error_type=type(exc).__name__,
                 )
             finally:
-                if subscription.pending == 0 and not self._type_refreshes:
-                    self._idle.set()
+                self._populating = False
+                self._settle_idle()
+
+    def _settle_idle(self) -> None:
+        """Set the idle flag if nothing is left to do.
+
+        Called by the population task and by a re-read as each finishes. A
+        re-read can finish while the population task holds an event and waits
+        on the lock that re-read held, so neither may set the flag on its own
+        account alone.
+        """
+        if self._populating or self._type_refreshes:
+            return
+        subscription = self._subscription
+        if subscription is None or subscription.pending == 0:
+            self._idle.set()
 
     def _collect(self, first: LiveEvent, subscription: EventSubscription) -> list[str]:
         """Apply queued lifecycle events; return addresses needing resolution.
@@ -640,23 +687,30 @@ class MetadataCache:
                     self._type_counts[type_code] = entry
         except Exception as exc:
             # A failed re-read leaves the count unknown for the airframe that
-            # asked; its next evaluation asks again.
-            logger.warning(
-                "metadata_cache_type_count_error",
-                type_code=type_code,
-                error=str(exc),
-                error_type=type(exc).__name__,
-            )
+            # asked; its next evaluation asks again, so the warning is
+            # rate-limited rather than logged per attempt.
+            self._type_count_failures += 1
+            now = time.monotonic()
+            last = self._type_count_warned_at
+            if last is None or now - last >= TYPE_COUNT_WARNING_INTERVAL_S:
+                logger.warning(
+                    "metadata_cache_type_count_error",
+                    type_code=type_code,
+                    failures=self._type_count_failures,
+                    error=str(exc),
+                    error_type=type(exc).__name__,
+                )
+                self._type_count_warned_at = now
+                self._type_count_failures = 0
         finally:
             self._type_refreshes.pop(type_code, None)
-            subscription = self._subscription
-            if not self._type_refreshes and (subscription is None or subscription.pending == 0):
-                self._idle.set()
+            self._settle_idle()
 
 
 __all__ = [
     "DEFAULT_QUEUE_SIZE",
     "MAX_BATCH",
+    "TYPE_COUNT_WARNING_INTERVAL_S",
     "AircraftMetadataView",
     "MetadataCache",
     "OnResolvedFn",

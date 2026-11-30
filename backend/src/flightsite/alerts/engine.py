@@ -388,6 +388,7 @@ class AlertEngine:
         "_queue_size",
         "_repository",
         "_rules",
+        "_rules_use_rare_type",
         "_states",
         "_subscription",
         "_task",
@@ -418,6 +419,9 @@ class AlertEngine:
         self._counters = counters
 
         self._rules: tuple[CompiledRule, ...] = ()
+        # Whether any enabled rule has a `rare_type` condition: only then is a
+        # type count worth waiting for, or re-reading (issue #364).
+        self._rules_use_rare_type = False
         self._states: dict[str, AircraftAlertState] = {}
         self._adopted: dict[int, dict[str, AlertSeverity]] = {}
         self._listeners: list[AlertListener] = []
@@ -518,6 +522,18 @@ class AlertEngine:
         a re-created rule gets a new id and a clean scope.
         """
         self._rules = tuple(rules)
+        uses_rare_type = any(
+            compiled.rule.enabled and compiled.rule.conditions.rare_type is not None
+            for compiled in self._rules
+        )
+        if uses_rare_type and not self._rules_use_rare_type:
+            # A rare_type rule just came into force: an aircraft already
+            # evaluated without one may never update again, so give every live
+            # aircraft one repair pass; it then waits only if its count is
+            # still unknown.
+            for state in self._states.values():
+                state.awaiting_type_count = True
+        self._rules_use_rare_type = uses_rare_type
 
     def set_alert_radius(self, alert_radius_nm: float | None) -> None:
         """Update the configured alert radius (SPEC §66)."""
@@ -776,9 +792,13 @@ class AlertEngine:
         state.awaiting_sighting = sighting_id is None
         # A resolved type whose count does not include this airframe yet
         # (issue #364). Once the row has ids, ask the cache to re-read the
-        # type; before that, `awaiting_sighting` already brings it back.
+        # type; before that, `awaiting_sighting` already brings it back. Only
+        # while an enabled rule asks about rare types: otherwise nothing reads
+        # the count and neither the wait nor the read is worth its cost.
         state.awaiting_type_count = (
-            subject.type_code is not None and subject.type_aircraft_here is None
+            self._rules_use_rare_type
+            and subject.type_code is not None
+            and subject.type_aircraft_here is None
         )
         if (
             state.awaiting_type_count

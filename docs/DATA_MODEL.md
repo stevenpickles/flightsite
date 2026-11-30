@@ -102,7 +102,11 @@ CREATE INDEX ix_aircraft_sightings  ON aircraft(sighting_count);
 
 Surrogate `id` (not `icao24` as PK): compact FKs across high-volume tables, and a
 clean escape hatch for the (rare) ICAO reassignment problem and future multi-receiver
-work. Record columns carry their `_ms` moments so the UI can say *when* the record was
+work. **`aircraft` rows are never deleted, and `id` only grows.** It is a plain
+`INTEGER PRIMARY KEY` without `AUTOINCREMENT`, so after a delete SQLite would hand the
+highest id out again. The alert engine's rare-type count relies on ids growing in
+commit order (its per-type mark, §6.5, slice 128); a future slice that prunes
+airframes must revisit that mark. Record columns carry their `_ms` moments so the UI can say *when* the record was
 set. Rarity ("never seen", "seen fewer than N times", SPEC §44) reads
 `sighting_count` / `first_seen_ms` directly.
 
@@ -898,6 +902,10 @@ times:
   re-evaluates the airframe until the count includes it. A count is also unknown
   before the airframe's row has committed and before the map's first load. There is
   no `max(1, …)` floor any more: a count that includes the airframe is at least one.
+  The mark is sound only because `aircraft` rows are never deleted and their ids only
+  grow (§2.2): a count whose highest id is at least an airframe's id was read after
+  that airframe's row committed. A slice that prunes airframes must revisit it. The
+  wait and the re-read happen only while an enabled rule has a `rare_type` condition.
 
 "Most frequently seen aircraft" over a window is deliberately **not** rolled up per
 (day, aircraft): it is a `GROUP BY aircraft_id` over `ix_sightings_started` (≤ ~45k

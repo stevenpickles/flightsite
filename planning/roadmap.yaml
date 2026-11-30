@@ -3821,7 +3821,7 @@ slices:
     scope:
       - "metadata repository: load_type_counts carries each type's highest aircraft.id (TypeCount); load_type_count re-reads one type with the same GROUP BY"
       - "metadata cache: type counts unknown until the first load; type_count_including(type, aircraft_id) answers only when the count's mark covers the airframe; request_type_count re-reads one type on the cache's own task under the population lock"
-      - "alerts engine: type_aircraft_here is None until the airframe's row has ids and the cache's count includes it; the max(1, ...) floor is removed; awaiting_type_count joins the repair pass and asks the cache for the re-read"
+      - "alerts engine: type_aircraft_here is None until the airframe's row has ids and the cache's count includes it; the max(1, ...) floor is removed; awaiting_type_count joins the repair pass and asks the cache for the re-read, only while an enabled rule has a rare_type condition"
       - "docs: DATA_MODEL §6.5 (one definition, two readers; type_stats trails by one rollup pass), ARCHITECTURE §3.3, API rule-condition table"
     out_of_scope:
       - "a data migration (the production instance has no rare_type rule)"
