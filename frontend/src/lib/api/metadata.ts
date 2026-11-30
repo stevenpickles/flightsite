@@ -35,7 +35,9 @@ export interface MetadataSourceStatusEntry {
   /** When the scheduler will next update this source (slice 131,
    * ADR-0021), epoch ms UTC. `null` when it never will: automatic updates
    * are off, or the source has never been imported — the first import stays
-   * manual. Optional only so a backend from before slice 131 still parses. */
+   * manual. This is the source's own due time; it may be updated up to 24 h
+   * earlier when it joins the run of another source that fell due first.
+   * Optional only so a backend from before slice 131 still parses. */
   next_auto_update_ms?: number | null;
 }
 

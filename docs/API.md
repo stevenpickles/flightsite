@@ -1693,7 +1693,9 @@ also runs on a schedule, and the status document says when:
   epoch ms UTC; `null` when it never will (automatic updates off, or the source has never
   succeeded: the first import stays manual). It can be in the past: the source is due
   and the hourly tick starts it within the hour. A due time inside the 30-minute startup
-  grace is reported as the end of the grace.
+  grace is reported as the end of the grace. It is the source's own due time: a source
+  may be updated up to 24 h earlier, when it joins the run of another source that fell
+  due first (ADR-0021 rule 5).
 - `auto_update.enabled` — whether this process runs automatic updates at all: false when
   `metadata.auto_update_days` is `0`, in demo mode, and when the database failed to
   migrate. `interval_days` is the setting; `next_ms` is the earliest per-source value, or
