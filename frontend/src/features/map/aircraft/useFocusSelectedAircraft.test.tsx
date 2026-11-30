@@ -150,6 +150,81 @@ describe("useFocusSelectedAircraft: review follow-ups", () => {
   });
 });
 
+describe("useFocusSelectedAircraft: onlyIfOffscreen (issue #362)", () => {
+  // The mock map's default bounds span lon -123..-121.9, lat 47..47.8.
+  const IN_VIEW = { lat: 47.4, lon: -122.4 };
+  const OFF_SCREEN = { lat: 40.0, lon: -100.0 };
+
+  it("spends the request without moving for an aircraft already in view", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    act(() => snapshot(IN_VIEW));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).not.toHaveBeenCalled();
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("acc31a");
+  });
+
+  it("moves for an aircraft outside the viewport", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    act(() => snapshot(OFF_SCREEN));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-100.0, 40.0],
+    });
+  });
+
+  it("treats the part of the map under the phone sheet as off screen", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    // Latitude 47.1 projects to y = 700 of 800: on the map, under the sheet.
+    act(() => snapshot({ lat: 47.1, lon: -122.4 }));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.4, 47.1],
+      offset: [0, -200],
+    });
+  });
+
+  it("does not skip while a camera move is in flight", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    map.moving = true;
+    act(() => snapshot(IN_VIEW));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("always moves for a plain request, even to an aircraft in view", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    act(() => snapshot(IN_VIEW));
+
+    act(() => focusAircraftOnMap("acc31a"));
+
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("useFocusSelectedAircraft", () => {
   it("eases to a positioned aircraft once and spends the request", () => {
     const { map } = renderLayer();

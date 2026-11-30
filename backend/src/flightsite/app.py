@@ -38,11 +38,16 @@ from flightsite.api import feeders_internal
 from flightsite.api.context import LiveApiContext
 from flightsite.api.ingestion import decoder_endpoint, start_decoder_ingestion
 from flightsite.api.internal import router as internal_router
+from flightsite.api.read_pool import (
+    READ_POOL_RESPONSES,
+    ApiReadCheckoutMiddleware,
+    read_pool_exhausted_handler,
+)
 from flightsite.api.serializers import activity_event_payload
 from flightsite.api.v1 import router as v1_router
 from flightsite.api.ws import LiveBroadcaster
 from flightsite.config import ConfigStore, Settings
-from flightsite.db import Database, database_path, initialize_database
+from flightsite.db import Database, ReadPoolExhausted, database_path, initialize_database
 from flightsite.db.clock import utc_now_ms
 from flightsite.db.startup import DATABASE_SUBSYSTEM
 from flightsite.demo import DEFAULT_CENTER, DemoAdapter, demo_enabled
@@ -1228,7 +1233,13 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
     app.state.api_context = LiveApiContext(app)
     app.state.broadcaster = LiveBroadcaster(context=app.state.api_context)
 
-    app.include_router(v1_router, prefix="/api/v1")
+    app.include_router(v1_router, prefix="/api/v1", responses=READ_POOL_RESPONSES)
+    # Slice 123: an /api/v1 HTTP request waits only briefly for a read
+    # connection, and a saturated pool answers `503 read_pool_exhausted`
+    # instead of an unmapped 500. The middleware sets the bound; the handler
+    # (the app's first exception handler) answers the error it raises.
+    app.add_middleware(ApiReadCheckoutMiddleware)
+    app.add_exception_handler(ReadPoolExhausted, read_pool_exhausted_handler)
     # /api/internal is an unsupported, unversioned surface (ADR-0007) and is
     # kept out of the OpenAPI schema published for /api/v1. One flag here
     # covers every internal endpoint, now and in later slices.

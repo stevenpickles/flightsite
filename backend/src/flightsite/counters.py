@@ -41,6 +41,12 @@ FEEDER_POLL_FAILURES: Final = "feeder_poll_failures"
 #: the statement and its parameters are recorded nowhere.
 QUERY_BUDGET_ABORTS: Final = "query_budget_aborts"
 
+#: ``/api/v1`` requests that found every read connection busy for their whole
+#: checkout bound and were answered with ``503 read_pool_exhausted`` (slice
+#: 123, ADR-0020 as amended). A rising value means the read pool is saturated;
+#: the warning log line names the method, path and wait.
+READ_POOL_EXHAUSTIONS: Final = "read_pool_exhaustions"
+
 KNOWN_COUNTERS: Final[tuple[str, ...]] = (
     "ingestion_failures",
     "db_errors",
@@ -49,6 +55,7 @@ KNOWN_COUNTERS: Final[tuple[str, ...]] = (
     LIVE_EVENTS_DROPPED,
     FEEDER_POLL_FAILURES,
     QUERY_BUDGET_ABORTS,
+    READ_POOL_EXHAUSTIONS,
 )
 
 
