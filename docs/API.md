@@ -121,7 +121,7 @@ Non-2xx responses use a single shape:
 
 `code` is a stable machine-readable slug (`bad_request`, `not_found`,
 `validation_error`, `conflict`, `unavailable`, `internal_error`,
-`query_budget_exceeded`). Validation errors put field details in `detail`. Secrets
+`query_budget_exceeded`, `read_pool_exhausted`). Validation errors put field details in `detail`. Secrets
 never appear in error output.
 
 **`503 query_budget_exceeded`** (slice 122, [ADR-0020](adr/0020-read-statement-budget.md)).
@@ -146,6 +146,28 @@ history fails the same way. Change the request instead (a shorter window, an ind
 sort such as `started_at`, a narrower `q`). Read `code`; the `message` is fixed human
 text and may be reworded. Each abort is counted in `counters.query_budget_aborts` (§3.1,
 §3.11). No other endpoint is budgeted.
+
+**`503 read_pool_exhausted`** (slice 123, [ADR-0020](adr/0020-read-statement-budget.md)
+as amended). Every `/api/v1` HTTP endpoint that reads the database shares a small pool of
+read connections with FlightSite's background work. A request waits at most 5 s for a
+free one; if every connection stays busy that long, it is answered with:
+
+```json
+{
+  "error": {
+    "code": "read_pool_exhausted",
+    "message": "The server is busy reading the database. Try again in a few seconds.",
+    "detail": null
+  }
+}
+```
+
+and a `Retry-After: 5` header. Unlike `query_budget_exceeded` it is transient: the same
+request succeeds once a connection is free, so clients keep their normal retry. Read
+`code`; the `message` may be reworded. Each one is counted in
+`counters.read_pool_exhaustions` (§3.1, §3.11). The WebSocket (§4) and background work
+are not bounded this way; they wait for a connection as long as the pool allows. Before
+slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
 
 ### 2.6 Provenance representation
 
@@ -266,7 +288,8 @@ schema. Delivered incrementally starting with slice 010.
     "ws_disconnects": 0,
     "live_events_dropped": 0,
     "feeder_poll_failures": 0,
-    "query_budget_aborts": 0
+    "query_budget_aborts": 0,
+    "read_pool_exhaustions": 0
   },
   "demo": false
 }
@@ -1179,6 +1202,10 @@ Two contract details worth knowing:
   `503 query_budget_exceeded` (§2.5). It is a count only: which list and sort was slow
   is in the warning log line (endpoint, sort key, elapsed time), and the statement and
   its parameters are recorded nowhere.
+- `counters.read_pool_exhaustions` (slice 123) counts the `/api/v1` requests answered
+  `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for the
+  request's 5 s checkout bound. A rising value means the read pool is saturated; the
+  warning log line names the method, the path (never the query string) and the wait.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 
