@@ -3645,7 +3645,7 @@ slices:
     title: "Alerts: data migration removing the false rarity matches recorded by #360"
     phase: 9
     branch: "126-purge-false-rarity-matches"
-    status: planned
+    status: merged
     depends_on: ["125"]
     objective: "Remove, by Alembic data migration rev 0021, every rare_aircraft alert match bug #360 recorded for an airframe already seen at least max_sightings times, with the sighting events, activity events, sightings.max_alert_severity and analytics rollups derived from them."
     scope:
