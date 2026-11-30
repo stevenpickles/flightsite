@@ -4077,7 +4077,7 @@ slices:
     title: "Type count on a newly heard type stays live in the detail view"
     phase: 9
     branch: "142-live-type-count-display"
-    status: in_progress
+    status: merged
     depends_on: ["128"]
     objective: "Issue #380, follow-up to slice 128: the display type count was a snapshot frozen into the metadata cache's view when it was installed, so a type first heard since the last metadata load read 0 until the next reload. Resolve the count at read time from the live per-type map instead, and serve it on the aircraft detail."
     scope:
