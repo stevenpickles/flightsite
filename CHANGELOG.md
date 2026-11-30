@@ -5,6 +5,103 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.18.0] — 2026-11-30
+
+Metadata that keeps itself current, and feeder status you can believe after a restart.
+FlightSite now runs "Update Aircraft Metadata" on its own every 30 days (an owner
+amendment to SPEC §27). ADS-B Exchange and AeroDataBox no longer show as offline after a
+backend restart because of a routine readsb warning. "Locally rare type" rules stop
+matching every airframe of a newly heard type. Every way of selecting an aircraft on the
+Live Map now brings it into view, and a full read pool answers with a clear, retryable 503
+instead of a 500. No database migration.
+
+### Added
+- **Scheduled metadata updates** (SPEC §27 owner amendment, 2026-11-30; ADR-0021): each
+  metadata source is updated automatically once its last successful update is older than
+  `metadata.auto_update_days` (new optional setting; default 30, `0` turns it off, otherwise
+  7–365; applies without a restart).
+  - Sources that fall due within a day of each other are updated together in one run, so a
+    source may be updated up to 24 h before the date shown for it.
+  - The first import of each source stays manual, so a fresh or offline install never
+    starts a download nobody asked for.
+  - A failed source is retried after 24 h, then weekly once it has been overdue a week.
+  - Nothing starts in the first 30 minutes after the backend starts.
+  - A run is skipped, with one Activity entry a day, when the data directory has less than
+    2 GiB free.
+  - Never in demo mode.
+  - Settings shows the next automatic update, overall and for each source. Activity marks
+    automatic and skipped runs. A manual update and an automatic one never run at once.
+- **`read_pool_exhausted`** (roadmap 123; ADR-0020 amended): when every read connection is
+  busy, an `/api/v1` request now waits at most 5 s for each read and then answers `503` with
+  error code `read_pool_exhausted` and `Retry-After: 5`, instead of failing after 30 s with
+  an unmapped 500. The pages retry it as before. Background work keeps the long wait.
+  Events are counted as `read_pool_exhaustions` in `/api/v1/health` and diagnostics.
+
+### Fixed
+- **ADS-B Exchange and AeroDataBox shown as offline after a restart** (#369): readsb's
+  periodic "Bad connection, dropping data (connection lost N% of data)" warning was read as
+  a disconnect, so after a restart those feeds showed down, Health went Degraded and two
+  "Feed offline" self-alerts were raised, until readsb next reconnected.
+  - Only readsb's real connect and disconnect lines now decide whether a Beast output is
+    connected; the wording is taken from readsb's own source.
+  - The warning can only mark a feed degraded: when it is under 15 minutes old and reports
+    at least 1.0% lost. It never marks a feed down. readsb counts that figure over the
+    connection's whole life, so the message says "N% lost since it connected".
+  - An unrecognised readsb line keeps the previous status and is logged once as a warning.
+- **"Locally rare type" rules matched every airframe of a newly heard type** (#364): the
+  per-type airframe count was refreshed only at start-up and after a metadata import.
+  - The count for a type is now re-read whenever a new airframe of that type is saved, and
+    the rule waits until the count includes it.
+  - This runs only while an enabled rule has a rare-type condition, so installs without one
+    pay nothing.
+  - No rule on the reference install uses a rare-type condition, so no data clean-up is
+    needed.
+- **Selecting an aircraft did not always bring it into view** (#362): picking one from the
+  Interesting list, cycling with the keyboard, or opening a `?selected=` link now moves the
+  map to it. Interesting-list rows and keyboard cycling move the map only when the aircraft
+  is off screen; on a phone, the area under the bottom sheet counts as off screen.
+  Clicking a marker still only selects it.
+  - A `?selected=` link opened on a fresh page load is no longer pulled back to the
+    receiver when the configuration arrives.
+- `/api/v1/receiver` and the "Since T0" views answer `read_pool_exhausted` instead of
+  waiting twice or showing T0 as unknown when the read pool is full.
+
+### Documentation
+- **Upgrade check** (#366): `docs/INSTALL.md` §8.1's backend-first upgrade waits on
+  `/api/v1/health`, then checks `/api/v1/ready` once. It starts the frontend only when that
+  answers 200, and says what to do after a failed migration or a failed integrity check.
+- `docs/DEVELOPMENT.md` explains when a data-only Alembic revision is atomic and asks each
+  one to carry a rollback test.
+- ADR-0017 and the Feeders page design note how Beast-output lines are now read.
+  `docs/DATA_MODEL.md` records that `aircraft` rows are never deleted.
+
+### Upgrade notes
+- No migration; a plain `docker compose pull && docker compose up -d` is enough. Taking a
+  backup first is still recommended.
+- **Automatic metadata updates are on by default** (every 30 days) for sources you have
+  imported at least once.
+  - An install whose metadata is older than that starts its first automatic update 30–90
+    minutes after the upgrade. It runs the same import as the Settings button, so expect
+    the same download size and run time.
+  - Set `metadata.auto_update_days: 0` to keep updates manual; for example, on an offline
+    install.
+- `read_pool_exhaustions` is a new counter in `/api/v1/health` and diagnostics.
+
+### Known issues
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #374: on desktop, an aircraft hidden under the detail or Interesting panel counts as in
+  view, so keyboard cycling does not move the map to it.
+- #375: the Beast-output loss figure covers the connection's whole life, not a current
+  rate.
+- #376: readsb's DNS-failure lines are not matched, and "Ignoring this DNS reply" warns at
+  every retry.
+- #377: diagnostics reports a busy read pool as "database unreachable".
+- #380: the type count on a newly heard type reads 0 until the next metadata load.
+- #381: the automatic-update interval can be changed only in `config.yaml`.
+- #382: the Mictronics and routes downloads are held in memory while they are imported.
+- #383: Firefox intermittently crashes during the end-to-end accessibility scans of the
+  Receiver and Health pages (CI only).
+
 ## [0.17.0] — 2026-11-29
 
 Alerts you can trust again, and list queries that cannot run away. The "First-ever
