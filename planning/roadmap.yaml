@@ -4079,8 +4079,8 @@ slices:
     phase: 9
     branch: "137-metadata-skeleton-status"
     status: merged
-    depends_on: ["134"]
-    objective: "The metadata sources loading skeleton carried an aria-label on a role-less div, which ARIA prohibits (axe aria-prohibited-attr), so the Settings accessibility scan failed intermittently whenever it landed before the status request resolved. Give the skeleton role=status so the name is exposed and the loading state is announced."
+    depends_on: []
+    objective: "The metadata sources loading skeleton carried an aria-label on a role-less div, which ARIA prohibits (axe aria-prohibited-attr), so the Settings accessibility scan failed intermittently whenever it landed before the status request resolved. Give the skeleton role=status so the skeleton is a named status region and the violation goes away (the skeleton children are aria-hidden, so most screen readers will not announce it)."
     scope:
       - "frontend/src/features/settings/sections/MetadataSection.tsx: role=status on the pending skeleton grid"
       - "MetadataSection.test.tsx: assert the skeleton by role and name"

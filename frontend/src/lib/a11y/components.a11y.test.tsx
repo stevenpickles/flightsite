@@ -10,17 +10,17 @@
  * ARIA or labelling regression fails fast in the unit suite rather than
  * waiting on a Docker stack.
  */
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "vitest-axe";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ShortcutSheet } from "@/components/shell/ShortcutSheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { PresetSelector } from "@/features/analytics/components/PresetSelector";
 import { BasemapSwitcher } from "@/features/map/BasemapSwitcher";
 import { ClosureReasonTooltip } from "@/features/sightings/components/ClosureReasonTooltip";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { ConfirmDangerDialog } from "@/features/settings/components/ConfirmDangerDialog";
 import { RestartRequiredBadge } from "@/features/settings/components/RestartRequiredBadge";
 import { SectionSaveBar } from "@/features/settings/components/SectionSaveBar";
@@ -58,6 +58,10 @@ async function expectNoViolations(container: HTMLElement): Promise<void> {
 }
 
 describe("component accessibility", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it(
     "the analytics preset selector is a well-formed radiogroup",
     async () => {
@@ -229,7 +233,6 @@ describe("component accessibility", () => {
         screen.getByRole("status", { name: "Loading metadata sources" }),
       ).toBeInTheDocument();
       await expectNoViolations(container);
-      vi.unstubAllGlobals();
     },
     AXE_TIMEOUT,
   );
