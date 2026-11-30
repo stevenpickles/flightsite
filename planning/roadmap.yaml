@@ -3587,6 +3587,33 @@ slices:
     risk_level: medium
     notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
 
+  - id: "121"
+    title: "Starlette TestClient on httpx2; 422 constant rename"
+    phase: 9
+    branch: "121-starlette-httpx2"
+    status: planned
+    depends_on: ["119"]
+    objective: "Move the Starlette TestClient off the deprecated httpx fallback by adding httpx2 as a backend dev dependency, make StarletteDeprecationWarning an error in pytest, and replace the deprecated HTTP_422_UNPROCESSABLE_ENTITY constant."
+    scope:
+      - "backend/pyproject.toml: httpx2 in the dev dependency group; pytest filterwarnings error::starlette.exceptions.StarletteDeprecationWarning; backend/uv.lock regenerated"
+      - "api/alert_rules.py and api/internal.py: HTTP_422_UNPROCESSABLE_ENTITY -> HTTP_422_UNPROCESSABLE_CONTENT"
+      - "docs/DEVELOPMENT.md: note why httpx2 is a dev dependency"
+    out_of_scope:
+      - "removing the runtime httpx dependency"
+    acceptance_criteria:
+      - "no StarletteDeprecationWarning is raised by the targeted TestClient, alert_rules and internal API tests"
+      - "ruff and mypy are clean"
+    required_tests: [targeted backend tests under the new warning filter]
+    expected_artifacts:
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - backend/src/flightsite/api/alert_rules.py
+      - backend/src/flightsite/api/internal.py
+      - docs/DEVELOPMENT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #348."
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

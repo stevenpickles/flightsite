@@ -175,7 +175,7 @@ async def create_alert_rule(
             enabled=body.enabled,
         )
     except AlertRuleValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     return _rule_payload(record)
 
 
@@ -199,7 +199,7 @@ async def update_alert_rule(
             enabled=body.enabled,
         )
     except AlertRuleValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except AlertRuleNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return _rule_payload(record)

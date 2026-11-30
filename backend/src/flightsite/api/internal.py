@@ -170,9 +170,9 @@ async def put_config(
     try:
         settings = store.apply_update(patch)
     except ConfigError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except ValidationError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=_safe_errors(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=_safe_errors(exc)) from exc
 
     request.app.state.settings = settings
     # Log the changed key paths only — never the values, which may include a
@@ -610,7 +610,7 @@ async def create_watchlist(
             name=body.name, description=body.description
         )
     except WatchlistValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except DuplicateWatchlistNameError as exc:
         raise HTTPException(status.HTTP_409_CONFLICT, detail=str(exc)) from exc
     return _watchlist_payload(record, ())
@@ -627,7 +627,7 @@ async def update_watchlist(
             watchlist_id, name=body.name, description=body.description
         )
     except WatchlistValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except WatchlistNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DuplicateWatchlistNameError as exc:
@@ -669,7 +669,7 @@ async def add_watchlist_entry(
             watchlist_id, kind=body.kind, value=body.value, note=body.note
         )
     except WatchlistValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
     except WatchlistNotFoundError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     except DuplicateEntryError as exc:
@@ -721,7 +721,7 @@ def _require_confirm_phrase(body: dict[str, Any], expected: str) -> None:
     """
     if body.get("confirm") != expected:
         raise HTTPException(
-            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail=f"confirm must be exactly {expected!r} to perform this action",
         )
 
