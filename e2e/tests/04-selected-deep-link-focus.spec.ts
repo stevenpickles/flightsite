@@ -14,8 +14,8 @@
 
 import {
   browserHasWebGl,
+  type CurrentAircraft,
   fetchPositionedAircraft,
-  pickStableAircraft,
   waitForAircraftLayer,
   waitForLiveAircraft,
 } from "./support/liveMap";
@@ -23,12 +23,35 @@ import { expect, test } from "./support/fixtures";
 
 const CENTRE_TOLERANCE_PX = 120;
 
+/** The live, positioned aircraft farthest from the traffic's centroid, so the
+ * map's opening view (centred on the receiver) is unlikely to have it near
+ * the centre already and the test proves a move rather than a coincidence. */
+function pickOutlier(items: CurrentAircraft[]): CurrentAircraft {
+  const positioned = items.filter(
+    (item) => item.position !== null && item.state === "live",
+  );
+  if (positioned.length === 0) {
+    throw new Error("no positioned, live aircraft available to select");
+  }
+  const lat =
+    positioned.reduce((sum, item) => sum + item.position!.lat, 0) /
+    positioned.length;
+  const lon =
+    positioned.reduce((sum, item) => sum + item.position!.lon, 0) /
+    positioned.length;
+  const distance = (item: CurrentAircraft) =>
+    Math.hypot(item.position!.lat - lat, item.position!.lon - lon);
+  return positioned.reduce((far, item) =>
+    distance(item) > distance(far) ? item : far,
+  );
+}
+
 test.describe("?selected= deep link", () => {
   test("selects the aircraft and eases the map to it", async ({
     page,
     request,
   }) => {
-    const aircraft = pickStableAircraft(await fetchPositionedAircraft(request));
+    const aircraft = pickOutlier(await fetchPositionedAircraft(request));
 
     await page.goto(`/?selected=${aircraft.icao}`);
     test.skip(
@@ -50,7 +73,9 @@ test.describe("?selected= deep link", () => {
             (item) => item.icao === aircraft.icao,
           );
           if (!current?.position) {
-            return Number.POSITIVE_INFINITY;
+            throw new Error(
+              `aircraft ${aircraft.icao} dropped out of the positioned set while waiting for the map to centre on it`,
+            );
           }
           return page.evaluate(
             ({ lat, lon }) => {

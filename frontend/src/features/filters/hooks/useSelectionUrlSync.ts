@@ -12,11 +12,11 @@
  * Two edges, each one-way, mirroring `useFilterUrlSync`'s own split:
  *
  * - **URL -> store, mount only.** A `?selected=` present at mount selects
- *   that ICAO and asks the map to bring it into view (issue #362; the focus
- *   request waits for the map, the record and a position) — restoring a
- *   bookmarked or shared link. If the aircraft is
- *   not (yet) in the live set, the selection is still made: the store holds
- *   the intent, `AircraftDetailPanel` opens and reads `null` from
+ *   that ICAO and asks the map to bring it into view (issue #362; the
+ *   focus request waits for the map, the record and a position) —
+ *   restoring a bookmarked or shared link. If the aircraft is not (yet) in
+ *   the live set, the selection is still made: the store
+ *   holds the intent, `AircraftDetailPanel` opens and reads `null` from
  *   `state.aircraft[selectedIcao]`, rendering "No live data for this
  *   aircraft" until a snapshot or delta actually supplies a record — at
  *   which point the same reactive read picks it up with no extra

@@ -143,6 +143,73 @@ describe("MapLibreMap", () => {
     });
   });
 
+  describe("a camera that moved before the real config arrived (issue #362)", () => {
+    const realConfig = {
+      ...config,
+      receiver: { lat: 47.6205, lon: -122.3493, label: "Rooftop Pi" },
+    };
+
+    it("yields the one-time recentre when the camera already left the construction centre", () => {
+      // Order A: the first snapshot wins the race, the deep link's focus
+      // eases the camera away, then the real config arrives.
+      const { rerender } = render(
+        <MapLibreMap config={config} basemap={basemap} />,
+      );
+      const map = getLastMockMap();
+      map.center = [-100, 40];
+
+      act(() => {
+        rerender(<MapLibreMap config={realConfig} basemap={basemap} />);
+      });
+
+      expect(map.jumpTo).not.toHaveBeenCalled();
+
+      // ...and it is spent: a later config edit does not recentre either.
+      map.center = null;
+      act(() => {
+        rerender(
+          <MapLibreMap
+            config={{
+              ...realConfig,
+              receiver: { ...realConfig.receiver, lat: 10, lon: 10 },
+            }}
+            basemap={basemap}
+          />,
+        );
+      });
+      expect(map.jumpTo).not.toHaveBeenCalled();
+    });
+
+    it("yields while a camera move is in flight", () => {
+      const { rerender } = render(
+        <MapLibreMap config={config} basemap={basemap} />,
+      );
+      const map = getLastMockMap();
+      map.moving = true;
+
+      act(() => {
+        rerender(<MapLibreMap config={realConfig} basemap={basemap} />);
+      });
+
+      expect(map.jumpTo).not.toHaveBeenCalled();
+    });
+
+    it("still recentres when the config wins the race (camera untouched)", () => {
+      // Order B: the config arrives first; the recentre jumps, and a focus
+      // request made afterwards is not undone by anything.
+      const { rerender } = render(
+        <MapLibreMap config={config} basemap={basemap} />,
+      );
+      const map = getLastMockMap();
+
+      act(() => {
+        rerender(<MapLibreMap config={realConfig} basemap={basemap} />);
+      });
+
+      expect(map.jumpTo).toHaveBeenCalledTimes(1);
+    });
+  });
+
   it("never recenters a second time (a later config edit must not fight the user's pan/zoom)", () => {
     const { rerender } = render(
       <MapLibreMap config={config} basemap={basemap} />,

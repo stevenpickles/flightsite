@@ -144,7 +144,13 @@ export function useFocusSelectedAircraft(): void {
         useMapFocusRequestStore.getState().onlyIfOffscreen;
       endRequest();
       const center: [number, number] = [target.lon, target.lat];
-      if (onlyIfOffscreen && isInView(map, center, isMobileRef.current)) {
+      // An in-flight move counts as not in view: the aircraft may project
+      // inside the current transform yet be carried off screen by the ease.
+      if (
+        onlyIfOffscreen &&
+        !map.isMoving() &&
+        isInView(map, center, isMobileRef.current)
+      ) {
         return;
       }
       if (isMobileRef.current) {

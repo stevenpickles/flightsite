@@ -3830,6 +3830,7 @@ slices:
       - "opening a ?selected=<icao> link selects the aircraft and eases the map to it once the map, its record and a position are available"
     required_tests:
       - "vitest: useFocusSelectedAircraft onlyIfOffscreen (in view, off screen, phone sheet), InterestingPanel, useKeyboardShortcuts cycling, useSelectionUrlSync"
+      - "vitest: MapLibreMap yields its one-time receiver recentre when the camera already moved or is moving (both arrival orders); onlyIfOffscreen does not skip during an in-flight move"
       - "e2e (demo data): a ?selected= deep link centres the map on the aircraft"
     expected_artifacts:
       - frontend/src/features/map/store/useMapFocusRequestStore.ts

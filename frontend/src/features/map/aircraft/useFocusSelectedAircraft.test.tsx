@@ -203,6 +203,17 @@ describe("useFocusSelectedAircraft: onlyIfOffscreen (issue #362)", () => {
     });
   });
 
+  it("does not skip while a camera move is in flight", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    map.moving = true;
+    act(() => snapshot(IN_VIEW));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+  });
+
   it("always moves for a plain request, even to an aircraft in view", () => {
     const { map } = renderLayer();
     map.containerHeight = 800;

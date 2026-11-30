@@ -78,6 +78,23 @@ export class MapLibreMockMap {
     this.emit("style.load");
   });
   jumpTo = vi.fn();
+  /** `isMoving()`'s value: true while a camera transition is in flight.
+   * Tests set it to simulate one (issue #362). */
+  moving = false;
+
+  isMoving(): boolean {
+    return this.moving;
+  }
+
+  /** `getCenter()`'s value, seeded from the construction options; tests
+   * assign `center` to simulate the camera having moved (issue #362). */
+  center: [number, number] | null = null;
+
+  getCenter(): { lng: number; lat: number } {
+    const [lng, lat] = this.center ??
+      (this.options.center as [number, number] | undefined) ?? [0, 0];
+    return { lng, lat };
+  }
   fitBounds = vi.fn();
   /** `RecenterButton` (roadmap slice 082's `H` shortcut) calls this on a
    * recentre request. */
