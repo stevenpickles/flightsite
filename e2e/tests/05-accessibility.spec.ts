@@ -20,6 +20,12 @@
 import AxeBuilder from "@axe-core/playwright";
 import type { Page } from "@playwright/test";
 
+import {
+  A11Y_RULE_NAME,
+  createInertRule,
+  deleteRule,
+  findAddableTemplateName,
+} from "./support/alerts";
 import { expect, test } from "./support/fixtures";
 import { waitForLiveAircraft } from "./support/liveMap";
 
@@ -222,6 +228,56 @@ for (const theme of THEMES) {
         await expectNoViolations(page, `${flow.name} not sending (${theme})`);
       });
     }
+  });
+}
+
+/**
+ * Alert states the plain `/alerts` sweep never reaches (issue #351): the
+ * Templates tab and a rule card with its editor open. Both carry buttons whose
+ * accessible names have to follow their visible text (WCAG 2.5.3, axe
+ * `label-content-name-mismatch`). Each asserts its target first, so the scan
+ * cannot pass over an empty page.
+ */
+for (const theme of THEMES) {
+  test.describe(`accessibility of Alerts states (${theme} theme)`, () => {
+    test("Templates tab has no automatically detectable violations", async ({
+      page,
+      request,
+    }) => {
+      const templateName = await findAddableTemplateName(request);
+      await useTheme(page, theme);
+      await page.goto("/alerts");
+      await page.getByRole("tab", { name: "Templates" }).click();
+      await expect(
+        page.getByRole("button", {
+          name: `Add rule: ${templateName} template`,
+        }),
+      ).toBeVisible();
+      await expectNoViolations(page, `Alerts Templates (${theme})`);
+    });
+
+    test("a rule card with its editor open has no automatically detectable violations", async ({
+      page,
+      request,
+    }) => {
+      const ruleId = await createInertRule(request);
+      try {
+        await useTheme(page, theme);
+        await page.goto("/alerts");
+        await page.getByRole("tab", { name: "Rules" }).click();
+        await page
+          .getByRole("button", { name: `Edit ${A11Y_RULE_NAME}` })
+          .click();
+        await expect(
+          page.getByRole("button", {
+            name: `Close ${A11Y_RULE_NAME} editor`,
+          }),
+        ).toBeVisible();
+        await expectNoViolations(page, `Alerts rule editor (${theme})`);
+      } finally {
+        await deleteRule(request, ruleId);
+      }
+    });
   });
 }
 

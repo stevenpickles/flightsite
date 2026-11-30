@@ -33,6 +33,9 @@ function TemplateCard({
   onAdd,
 }: TemplateCardProps) {
   const headingId = useId();
+  // One variable feeds both the visible text and the accessible name, so the
+  // name always contains the label (WCAG 2.5.3, issue #351).
+  const label = isPending ? "Adding…" : "Add rule";
 
   return (
     <article
@@ -70,10 +73,10 @@ function TemplateCard({
             type="button"
             size="sm"
             disabled={isPending}
-            aria-label={`Add a rule from the ${template.name} template`}
+            aria-label={`${label}: ${template.name} template`}
             onClick={onAdd}
           >
-            {isPending ? "Adding…" : "Add rule"}
+            {label}
           </Button>
         )}
       </div>
