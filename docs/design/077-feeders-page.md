@@ -26,6 +26,12 @@ identities and never shown.
 | FlightRadar24 | `:8754/monitor.json` (all strings) | `feed_status`, `feed_status_message`, `feed_current_server`, `feed_last_ac_sent_time/_num`, `feed_last_connected_time`, `rx_connected`, `num_messages`, `timing_source`, `time_update_utc`, `build_version` | `fr24key`, `feed_alias`, `feed_legacy_id`, `local_ips`; never link `/settings.html` |
 | OpenSky | logs only, Statistics block every 10 min | `currently online|offline`, `N [P%] seconds online (overall)`, `disconnections`, `bytes sent (rate)` | timestamps local TZ |
 
+Amended 2026-11-30 (slice 127, issue #369): for ADS-B out, only `Connection established`
+and readsb's real close/failure lines are state (the newest decides). readsb's "Bad
+connection, dropping data (connection lost N% of data)" warning is on an open
+connection and only overlays the state as `degraded`; see ADR-0017's amendment of the
+same date and `feeders/ultrafeeder.py`.
+
 Local pages (200 on fermi and via `adsb.lonpix.com`): tar1090 `:8080/`, `:8080/graphs1090/`,
 SkyAware `:8081/`, FR24 `:8754/`. piaware status is at `:8081/status.json`, outside the
 `/skyaware/` proxy path. FR24 runs `MLAT=no` deliberately. No `aerodatabox-feed` container
