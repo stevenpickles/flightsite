@@ -96,6 +96,10 @@ export function RuleCard({ rule, templateName, onShowMatches }: RuleCardProps) {
   // delete that also removes every alert this rule has recorded.
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const headingId = useId();
+  const editorId = useId();
+  // The visible text and the accessible name derive from one variable so
+  // they cannot drift (WCAG 2.5.3 Label in Name, issue #351).
+  const editLabel = editing ? "Close" : "Edit";
 
   const updateMutation = useUpdateAlertRuleMutation();
   const deleteMutation = useDeleteAlertRuleMutation();
@@ -200,12 +204,17 @@ export function RuleCard({ rule, templateName, onShowMatches }: RuleCardProps) {
             variant="ghost"
             size="sm"
             aria-expanded={editing}
-            aria-label={`Edit ${rule.name}`}
+            aria-controls={editing ? editorId : undefined}
+            aria-label={
+              editing
+                ? `${editLabel} ${rule.name} editor`
+                : `${editLabel} ${rule.name}`
+            }
             onClick={() => {
               setEditing((current) => !current);
             }}
           >
-            {editing ? "Close" : "Edit"}
+            {editLabel}
           </Button>
           <Button
             type="button"
@@ -245,16 +254,18 @@ export function RuleCard({ rule, templateName, onShowMatches }: RuleCardProps) {
       )}
 
       {editing && (
-        <RuleBuilderForm
-          rule={rule}
-          submitLabel="Save changes"
-          isPending={updateMutation.isPending}
-          serverError={errorMessage(updateMutation.error)}
-          onSubmit={handleSave}
-          onCancel={() => {
-            setEditing(false);
-          }}
-        />
+        <div id={editorId}>
+          <RuleBuilderForm
+            rule={rule}
+            submitLabel="Save changes"
+            isPending={updateMutation.isPending}
+            serverError={errorMessage(updateMutation.error)}
+            onSubmit={handleSave}
+            onCancel={() => {
+              setEditing(false);
+            }}
+          />
+        </div>
       )}
 
       <ConfirmDangerDialog
