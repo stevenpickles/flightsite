@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
+from sqlalchemy import text
 
 from flightsite.db import Database
 from flightsite.live import LiveStore
 from flightsite.metadata import MetadataImporter, MetadataService, SourceRegistry
 from flightsite.metadata.cache import MetadataCache
 from flightsite.metadata.registry import ImportPhase
+from flightsite.metadata.repository import MetadataRepository, TypeCount
 from tests.metadata.conftest import appear, record, seed_aircraft, settle
 from tests.metadata.provider import InMemoryMetadataProvider
 
@@ -286,6 +290,210 @@ async def test_an_unseen_type_counts_zero(populated: None, cache: MetadataCache)
         assert cache.type_count("CONC") == 0
     finally:
         await cache.stop()
+
+
+# ------------------------------------------- type counts between imports (#364)
+
+#: FLEET plus two airframes the metadata knows but the receiver has not heard
+#: yet: one of a type nobody here has heard (C172), one of a known type (B738).
+LATER_FLEET = [
+    *FLEET,
+    record("a00004", registration="N4DD", type_code="C172"),
+    record("a00005", registration="N5EE", type_code="B738"),
+]
+
+
+@pytest.fixture
+async def later(importer: MetadataImporter, registry: SourceRegistry, database: Database) -> None:
+    """:data:`LATER_FLEET` imported; only FLEET's three airframes heard."""
+    registry.register("mictronics", InMemoryMetadataProvider(LATER_FLEET))
+    await importer.run()
+    await seed_aircraft(database, {"a00001": 42, "a00002": 1, "a00003": 7})
+
+
+async def hear_airframe(database: Database, icao24: str, aircraft_id: int) -> None:
+    """Insert the ``aircraft`` row the persistence worker writes for a new airframe."""
+    async with database.writer_session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO aircraft (id, icao24, first_seen_ms, last_seen_ms, "
+                "sighting_count, total_observed_ms) VALUES (:id, :icao24, 0, 0, 1, 0)"
+            ),
+            {"id": aircraft_id, "icao24": icao24},
+        )
+
+
+async def test_type_counts_are_unknown_until_the_map_has_loaded(
+    later: None, cache: MetadataCache
+) -> None:
+    """Before the first load, a type count is unknown, never zero."""
+    assert cache.type_count("B738") is None
+    assert cache.type_count_including("B738", 1) is None
+    cache.request_type_count("B738")  # not started: a no-op, not a crash
+    await cache.start()
+    try:
+        assert cache.type_count("B738") == 2
+        assert cache.type_count_including("B738", 1) == 2
+        assert cache.type_count_including("B738", 2) == 2
+    finally:
+        await cache.stop()
+
+
+async def test_a_type_first_heard_after_the_load_is_counted_once_re_read(
+    later: None, cache: MetadataCache, database: Database
+) -> None:
+    """Issue #364: a type heard since the last load is unknown for the new
+    airframe until re-read, then includes it, and a second airframe of it is
+    the second, not another first."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        assert cache.type_count("C172") == 0
+        assert cache.type_count_including("C172", 4) is None
+
+        cache.request_type_count("C172")
+        await settle(cache)
+
+        assert cache.type_count_including("C172", 4) == 1
+        assert cache.type_counts()["C172"] == 1
+
+        await hear_airframe(database, "a00005", 5)
+        assert cache.type_count_including("B738", 5) is None
+        # Airframes the map already covered still answer from it.
+        assert cache.type_count_including("B738", 2) == 2
+        cache.request_type_count("B738")
+        await settle(cache)
+        assert cache.type_count_including("B738", 5) == 3
+    finally:
+        await cache.stop()
+
+
+async def test_a_re_read_is_idempotent(
+    later: None, cache: MetadataCache, database: Database
+) -> None:
+    """Re-reading is a count, never a ``+1``: asking twice, or asking for a
+    type that is already current, cannot inflate it."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        cache.request_type_count("C172")
+        cache.request_type_count("C172")
+        await settle(cache)
+        cache.request_type_count("C172")
+        cache.request_type_count("B738")
+        await settle(cache)
+
+        assert cache.type_counts() == {"B738": 2, "A320": 1, "C172": 1}
+    finally:
+        await cache.stop()
+
+
+async def test_a_re_read_agrees_with_a_reload(
+    later: None, cache: MetadataCache, database: Database, live: LiveStore
+) -> None:
+    """Restart consistency: the counts a re-read reaches are exactly what a
+    fresh cache over the same database loads."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        await hear_airframe(database, "a00005", 5)
+        cache.request_type_count("C172")
+        cache.request_type_count("B738")
+        await settle(cache)
+        refreshed = dict(cache.type_counts())
+    finally:
+        await cache.stop()
+
+    restarted = MetadataCache(database=database, live=live)
+    await restarted.start()
+    try:
+        assert restarted.type_counts() == refreshed == {"B738": 3, "A320": 1, "C172": 1}
+        assert restarted.type_count_including("C172", 4) == 1
+        assert restarted.type_count_including("B738", 5) == 3
+    finally:
+        await restarted.stop()
+
+
+class GatedTypeCount:
+    """Holds :meth:`MetadataRepository.load_type_count` open until released.
+
+    The re-read runs under the population lock, so while it is held open a
+    population that took an event is parked on that lock: exactly the
+    interleaving the idle flag has to survive.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.entered = asyncio.Event()
+        self.release = asyncio.Event()
+        original = MetadataRepository.load_type_count
+
+        async def gated(repository: MetadataRepository, type_code: str) -> TypeCount | None:
+            found = await original(repository, type_code)
+            self.entered.set()
+            await self.release.wait()
+            return found
+
+        monkeypatch.setattr(MetadataRepository, "load_type_count", gated)
+
+
+async def test_idle_waits_for_a_population_parked_behind_a_re_read(
+    later: None,
+    cache: MetadataCache,
+    database: Database,
+    live: LiveStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A re-read finishing must not report the cache idle while the
+    population task holds an event it has not resolved yet."""
+    gate = GatedTypeCount(monkeypatch)
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        cache.request_type_count("C172")
+        await gate.entered.wait()
+
+        appear(live, "a00001")
+        for _ in range(10):  # let the population task take the event
+            await asyncio.sleep(0)
+        gate.release.set()
+        await cache.wait_idle()
+
+        assert cache.get("a00001") is not None
+        assert cache.type_count_including("C172", 4) == 1
+    finally:
+        await cache.stop()
+
+
+async def test_a_repeated_re_read_failure_warns_once_per_interval(
+    later: None, cache: MetadataCache, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The engine asks again every cycle while an airframe waits; a database
+    that keeps failing must not turn that into a warning per second."""
+    warnings: list[dict[str, object]] = []
+
+    class Recorder:
+        def warning(self, event: str, **fields: object) -> None:
+            warnings.append({"event": event, **fields})
+
+        def info(self, event: str, **fields: object) -> None:
+            pass
+
+    async def failing(repository: MetadataRepository, type_code: str) -> TypeCount | None:
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr("flightsite.metadata.cache.logger", Recorder())
+    monkeypatch.setattr(MetadataRepository, "load_type_count", failing)
+    await cache.start()
+    try:
+        for _ in range(3):
+            cache.request_type_count("C172")
+            await settle(cache)
+    finally:
+        await cache.stop()
+
+    assert [entry["event"] for entry in warnings] == ["metadata_cache_type_count_error"]
+    assert warnings[0]["failures"] == 1
+    assert cache.type_count("C172") == 0
 
 
 # ------------------------------------------------------------ invalidation

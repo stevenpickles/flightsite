@@ -9,6 +9,7 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { useSelectionUrlSync } from "@/features/filters/hooks/useSelectionUrlSync";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 
 function TestHost() {
   useSelectionUrlSync();
@@ -26,12 +27,27 @@ function renderHost(initialPath = "/") {
 
 beforeEach(() => {
   useLiveAircraftStore.getState().reset();
+  useMapFocusRequestStore.getState().clearFocus();
 });
 
 describe("useSelectionUrlSync", () => {
   it("selects the aircraft named in the URL on mount", () => {
     renderHost("/?selected=aaaaaa");
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
+  });
+
+  it("asks the map to bring the URL's aircraft into view, always (issue #362)", () => {
+    renderHost("/?selected=aaaaaa");
+    expect(useMapFocusRequestStore.getState()).toMatchObject({
+      icao: "aaaaaa",
+      onlyIfOffscreen: false,
+    });
+  });
+
+  it("makes no focus request for what is already selected", () => {
+    useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    renderHost("/?selected=aaaaaa");
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
   });
 
   it("keeps the selection when the aircraft is not (yet) in the live set", () => {

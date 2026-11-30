@@ -26,6 +26,7 @@ from sqlalchemy import text
 
 from flightsite.activity.facts import AlertMatchFact
 from flightsite.alerts.engine import AlertEngine, subject_for
+from flightsite.alerts.evaluator import evaluate
 from flightsite.alerts.model import (
     ClassificationCondition,
     CompiledRule,
@@ -34,12 +35,14 @@ from flightsite.alerts.model import (
 )
 from flightsite.alerts.repository import AlertRepository
 from flightsite.alerts.vocabulary import AlertSeverity
+from flightsite.analytics import AnalyticsQueries, AnalyticsRepository, Window
 from flightsite.counters import counters
 from flightsite.db import Database
 from flightsite.db.startup import DB_ERRORS_COUNTER
 from flightsite.ingest import AircraftStateUpdate, Position
 from flightsite.live import LiveStore
 from flightsite.metadata import MetadataService, SourceRegistry
+from flightsite.metadata.repository import MetadataRepository, TypeCount
 from flightsite.sightings import PersistenceWorker
 from flightsite.sightings.vocabulary import SightingEventType
 from flightsite.watchlists import WatchlistEntryKind, WatchlistService
@@ -754,6 +757,262 @@ async def test_a_count_read_between_commit_and_id_assignment_is_repaired(
     assert repaired.recorded == 1
     assert (await engine.process_pending()).recorded == 0
     assert len(await stored_matches(database)) == 1
+
+
+# ------------------------------------------- rare_type between imports (#364)
+
+RARE_TYPE_ONCE = RuleConditions(rare_type=RarityCondition(max_sightings=1))
+
+
+def type_rarity(
+    icao: str,
+    *,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+) -> int | None:
+    """``type_aircraft_here`` as the engine would compute it right now."""
+    built = subject_for(
+        icao,
+        live=live,
+        metadata=metadata.cache,
+        watchlists=watchlists.matcher,
+        persistence=persistence,
+        now_ms=NOW_MS,
+    )
+    assert built is not None
+    return built.type_aircraft_here
+
+
+async def test_a_type_count_is_unknown_until_this_airframes_row_is_counted(
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Issue #364: the type map was loaded before this airframe was heard, so
+    until its row is committed *and* the type re-read, how many airframes of
+    the type are here is unknown, not zero and not floored to one."""
+    await seed_resolved_metadata(database, "ae1463", type_code="C172")
+    observe(live)
+    await settle(metadata)
+
+    def probe(icao: str) -> int | None:
+        return type_rarity(
+            icao, live=live, metadata=metadata, watchlists=watchlists, persistence=persistence
+        )
+
+    assert probe("ae1463") is None  # no aircraft row yet
+
+    await commit_sighting(persistence)
+    assert probe("ae1463") is None  # row newer than the map
+
+    active = persistence.sighting_for("ae1463")
+    assert active is not None and active.aircraft_id is not None
+    metadata.cache.request_type_count("C172")
+    await settle(metadata)
+    assert probe("ae1463") == 1
+
+
+async def test_a_type_first_heard_after_the_load_matches_its_first_airframe_only(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Issue #364, reproduced: a type first heard since the map was loaded
+    read zero, was floored to one, and *every* airframe of it matched a
+    ``rare_type`` rule. Now the first airframe matches once the count
+    includes it, and the second, with the count at two, does not."""
+    await seed_resolved_metadata(database, "ae1463", type_code="C172")
+    await seed_resolved_metadata(database, "ae1464", type_code="C172")
+    await use(engine, database, rule(RARE_TYPE_ONCE))
+
+    def probe(icao: str) -> int | None:
+        return type_rarity(
+            icao, live=live, metadata=metadata, watchlists=watchlists, persistence=persistence
+        )
+
+    observe(live, "ae1463")
+    await settle(metadata)
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).recorded == 0  # count unknown, re-read asked
+    await settle(metadata)
+    repaired = await engine.process_pending()  # no event: the repair pass
+    assert repaired.events == 0
+    assert repaired.recorded == 1
+    assert probe("ae1463") == 1
+
+    observe(live, "ae1464", second=1)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).recorded == 0
+    await settle(metadata)
+    assert (await engine.process_pending()).recorded == 0
+    assert probe("ae1464") == 2
+    assert engine.interesting("ae1464") is None
+
+    # Nothing is owed any more: both airframes have left the repair set.
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).evaluated == 0
+    matches = await stored_matches(database)
+    assert len(matches) == 1
+
+
+async def test_rare_type_agrees_with_analytics_rarity_after_a_rollup_pass(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """The condition and ``GET /api/v1/analytics/rarity`` count the same
+    airframes with the same inequality. The endpoint reads ``type_stats``,
+    re-derived once per analytics rollup pass, so it trails a newly persisted
+    airframe by one pass; after ``refresh_type_stats`` the two agree."""
+    for icao in ("ae1463", "ae1464"):
+        await seed_resolved_metadata(database, icao, type_code="C172")
+    await use(engine, database, rule(RARE_TYPE_ONCE))
+    for second, icao in enumerate(("ae1463", "ae1464")):
+        observe(live, icao, second=second)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    await engine.process_pending()
+    await settle(metadata)
+
+    def probe(icao: str) -> int | None:
+        return type_rarity(
+            icao, live=live, metadata=metadata, watchlists=watchlists, persistence=persistence
+        )
+
+    here = probe("ae1463")
+    assert here == probe("ae1464") == 2
+
+    queries = AnalyticsQueries(database)
+    window = Window(
+        start_ms=0, end_ms=NOW_MS + 86_400_000, first_day="1970-01-01", last_day="2100-01-01"
+    )
+    trailing = await queries.rarity(window, max_type_aircraft=1000)
+    assert [row.type_code for row in trailing.rare_types] == []  # before the pass
+
+    repository = AnalyticsRepository(database)
+    await repository.replace_type_stats(await repository.derive_type_stats())
+
+    for threshold in (1, 2, 3):
+        rarity = await queries.rarity(window, max_type_aircraft=threshold)
+        listed = {row.type_code: row.unique_aircraft for row in rarity.rare_types}
+        subject = subject_for(
+            "ae1463",
+            live=live,
+            metadata=metadata.cache,
+            watchlists=watchlists.matcher,
+            persistence=persistence,
+            now_ms=NOW_MS,
+        )
+        assert subject is not None
+        matched = bool(
+            evaluate(
+                subject,
+                [rule(RuleConditions(rare_type=RarityCondition(max_sightings=threshold)))],
+                alert_radius_nm=None,
+            )
+        )
+        assert matched == ("C172" in listed)
+        if matched:
+            assert listed["C172"] == here
+
+
+async def test_an_airframe_committed_during_a_re_read_is_asked_for_again(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    database: Database,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A second airframe of the type commits while the first one's re-read
+    is in flight: its own request is dropped as a duplicate, the re-read
+    that lands predates its row, and the next engine cycle asks again."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    original = MetadataRepository.load_type_count
+
+    async def gated(repository: MetadataRepository, type_code: str) -> TypeCount | None:
+        found = await original(repository, type_code)
+        if not release.is_set():
+            entered.set()
+            await release.wait()
+        return found
+
+    monkeypatch.setattr(MetadataRepository, "load_type_count", gated)
+    for icao in ("ae1463", "ae1464"):
+        await seed_resolved_metadata(database, icao, type_code="C172")
+    await use(engine, database, rule(RARE_TYPE_ONCE))
+
+    def probe(icao: str) -> int | None:
+        return type_rarity(
+            icao, live=live, metadata=metadata, watchlists=watchlists, persistence=persistence
+        )
+
+    observe(live, "ae1463")
+    for _ in range(10):
+        await asyncio.sleep(0)
+    await metadata.cache.wait_idle()
+    await commit_sighting(persistence)
+    await engine.process_pending()  # asks for C172
+    await entered.wait()  # read taken: one airframe
+
+    observe(live, "ae1464", second=1)
+    await commit_sighting(persistence)  # resolution waits on the lock; the row commits
+    await engine.process_pending()  # ae1464's request is a duplicate
+    release.set()
+    await settle(metadata)
+
+    assert probe("ae1463") == 1
+    assert probe("ae1464") is None  # the read that landed predates its row
+    await engine.process_pending()  # ae1463 matches; ae1464 asks again
+    await settle(metadata)
+    await engine.process_pending()
+
+    assert probe("ae1463") == probe("ae1464") == 2
+    assert engine.interesting("ae1464") is None
+    assert len(await stored_matches(database)) == 1
+
+
+async def test_without_a_rare_type_rule_no_type_count_is_awaited(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Nothing reads the count unless an enabled rule has ``rare_type``, so
+    nothing waits for it or re-reads it; once such a rule arrives, every
+    live aircraft gets one repair pass, which asks for the count it needs."""
+    await seed_resolved_metadata(database, "ae1463", type_code="C172")
+    await use(engine, database, rule(NEAR, rule_id=2))
+    observe(live)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    await engine.process_pending()
+    await settle(metadata)
+
+    assert metadata.cache.type_count("C172") == 0  # never re-read
+    assert (await engine.process_pending()).evaluated == 0
+
+    await use(engine, database, rule(NEAR, rule_id=2), rule(RARE_TYPE_ONCE))
+    repaired = await engine.process_pending()
+    assert repaired.events == 0
+    assert repaired.evaluated == 1
+    await settle(metadata)
+    assert (await engine.process_pending()).recorded == 1
+    assert metadata.cache.type_count("C172") == 1
 
 
 async def test_ground_traffic_is_excluded_from_a_rule_but_not_from_an_emergency(

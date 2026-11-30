@@ -1,7 +1,9 @@
 # ADR-0020: Read-statement budget for list queries
 
 **Status:** Accepted (2026-11-29; decision by Fable on issue
-[#321](https://github.com/stevenpickles/flightsite/issues/321), implemented in slice 122.)
+[#321](https://github.com/stevenpickles/flightsite/issues/321), implemented in slice 122;
+amended 2026-11-30 with decision 9, read-pool checkout, implemented in slice 123, by
+Fable's ruling on the v0.18.0 plan.)
 
 ## Context
 
@@ -89,13 +91,49 @@ key kept on `aircraft`.
    slow response whatever its elapsed time: auto-refresh pauses until the request
    changes or a manual refresh answers in time. They show an inline message chosen from
    `error.code`, never from the message text.
+9. **Read-pool checkout** (*amended 2026-11-30, slice 123*). The budget bounds how long
+   a request *holds* a read connection; this bounds how long one *waits* for it.
+   - **API requests only.** An ASGI middleware opens `bounded_read_checkout(5 s)` around
+     every HTTP request under `/api/v1/`. It is a context variable, so every
+     `read_session` the request opens, at any depth, sees it without a parameter at
+     about a hundred call sites. Such a session checks its connection out at once under
+     `asyncio.timeout`, and past the bound raises the domain `ReadPoolExhausted`
+     (bound and wait only, chained `from None`). A cancelled wait on the pool's
+     `asyncio.Queue` gives its place up without losing a connection. The bound is per
+   read session, not per request: each read a request makes waits at most 5 s.
+   A broad `except` on an `/api/v1` read path must let `ReadPoolExhausted` through
+   (as `LiveApiContext._t0` does), or the request waits a second bound or answers
+   `200` uncounted. `/api/v1/diagnostics` still reports a busy pool as unreachable
+   ([#377](https://github.com/stevenpickles/flightsite/issues/377)).
+   - **Background readers keep the long wait.** About a hundred background readers
+     share the pool (rollups, maintenance, metadata, alerts), and a bound shorter than
+     `query_budget_s` would fail them when waiting would succeed, with no client to tell.
+     So there is no engine-wide short `pool_timeout`: everything outside an `/api/v1`
+     HTTP request, the WebSocket and `/api/internal` included, keeps SQLAlchemy's 30 s.
+   - **Why 5 s.** A read normally checks out in well under a millisecond, so any wait
+     means saturation. The longest hold is a budgeted list query (default 10 s); half
+     that keeps a waiting read from outliving a running one by much (worst case for a
+     budgeted list about 5 s of waiting plus the budget), rides out a burst, and answers well before
+     SQLAlchemy's 30 s. It is a constant, not a setting: it follows the budget and the
+     pool size, and nothing measured says it should differ.
+   - **The answer.** The app's first exception handler maps `ReadPoolExhausted` to
+     `503` with the §2.5 envelope, code `read_pool_exhausted`, a fixed message and
+     `Retry-After: 5`. It is distinct from `query_budget_exceeded`: exhaustion is
+     transient, so clients keep their default retry and the pages need no special UI.
+     The handler increments `read_pool_exhaustions` (published by `/api/v1/health` and
+     `/api/v1/diagnostics`) and logs one `warning` with the method, the path (never the
+     query string) and the wait. Every `/api/v1` operation declares the `503` in
+     OpenAPI.
 
 ## Consequences
 
 - No single list request can hold a read connection for more than about the budget.
-  Five concurrent worst-case requests still fill the pool for that long; the pool's
-  checkout behaviour (`max_overflow=0`, SQLAlchemy's 30 s `pool_timeout`, exhaustion
-  surfacing as an unmapped 500) is a separate roadmap item (slice 123).
+  Five concurrent worst-case requests still fill the pool (`READ_POOL_SIZE`,
+  `max_overflow=0`) for that long. Since slice 123 (decision 9) each read of an
+  `/api/v1` request that arrives then waits at most 5 s, and the request is answered
+  `503 read_pool_exhausted`, a counted, transient error, rather than hanging for 30 s
+  and surfacing as an unmapped `500`. Background readers still wait the pool's 30 s and are never failed by the API's
+  bound. The pool size is unchanged; changing it needs a measurement.
 - On fermi today (Pi 5, ~379k sightings) the slowest budgeted request measures 2.6 s,
   well inside the default. The budget is the bound for larger histories and slower
   hardware. No Pi 4 was measured; the budget bounds the worst case on any hardware.

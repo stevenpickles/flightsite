@@ -78,6 +78,23 @@ export class MapLibreMockMap {
     this.emit("style.load");
   });
   jumpTo = vi.fn();
+  /** `isMoving()`'s value: true while a camera transition is in flight.
+   * Tests set it to simulate one (issue #362). */
+  moving = false;
+
+  isMoving(): boolean {
+    return this.moving;
+  }
+
+  /** `getCenter()`'s value, seeded from the construction options; tests
+   * assign `center` to simulate the camera having moved (issue #362). */
+  center: [number, number] | null = null;
+
+  getCenter(): { lng: number; lat: number } {
+    const [lng, lat] = this.center ??
+      (this.options.center as [number, number] | undefined) ?? [0, 0];
+    return { lng, lat };
+  }
   fitBounds = vi.fn();
   /** `RecenterButton` (roadmap slice 082's `H` shortcut) calls this on a
    * recentre request. */
@@ -229,8 +246,25 @@ export class MapLibreMockMap {
    * out, so tests that care set this directly. */
   containerHeight = 0;
 
-  getContainer(): { clientHeight: number } {
-    return { clientHeight: this.containerHeight };
+  /** `getContainer().clientWidth`'s value (issue #362's visibility test). */
+  containerWidth = 1000;
+
+  getContainer(): { clientHeight: number; clientWidth: number } {
+    return {
+      clientHeight: this.containerHeight,
+      clientWidth: this.containerWidth,
+    };
+  }
+
+  /** `project([lon, lat])`: a linear map of `bounds` onto the container, y
+   * growing southwards like real screen pixels (issue #362's visibility
+   * test). Good enough for in/out-of-view decisions. */
+  project(lngLat: [number, number]): { x: number; y: number } {
+    const { west, south, east, north } = this.bounds;
+    return {
+      x: ((lngLat[0] - west) / (east - west)) * this.containerWidth,
+      y: ((north - lngLat[1]) / (north - south)) * this.containerHeight,
+    };
   }
 
   isStyleLoaded(): boolean {

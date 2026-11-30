@@ -121,7 +121,7 @@ Non-2xx responses use a single shape:
 
 `code` is a stable machine-readable slug (`bad_request`, `not_found`,
 `validation_error`, `conflict`, `unavailable`, `internal_error`,
-`query_budget_exceeded`). Validation errors put field details in `detail`. Secrets
+`query_budget_exceeded`, `read_pool_exhausted`). Validation errors put field details in `detail`. Secrets
 never appear in error output.
 
 **`503 query_budget_exceeded`** (slice 122, [ADR-0020](adr/0020-read-statement-budget.md)).
@@ -146,6 +146,34 @@ history fails the same way. Change the request instead (a shorter window, an ind
 sort such as `started_at`, a narrower `q`). Read `code`; the `message` is fixed human
 text and may be reworded. Each abort is counted in `counters.query_budget_aborts` (§3.1,
 §3.11). No other endpoint is budgeted.
+
+**`503 read_pool_exhausted`** (slice 123, [ADR-0020](adr/0020-read-statement-budget.md)
+as amended). Every `/api/v1` HTTP endpoint that reads the database shares a small pool of
+read connections with FlightSite's background work. Each read a request makes waits at
+most 5 s for a free connection; if every connection stays busy that long, the request is
+answered with:
+
+```json
+{
+  "error": {
+    "code": "read_pool_exhausted",
+    "message": "The server is busy reading the database. Try again in a few seconds.",
+    "detail": null
+  }
+}
+```
+
+and a `Retry-After: 5` header. Unlike `query_budget_exceeded` it is transient: the same
+request succeeds once a connection is free, so clients keep their normal retry. Read
+`code`; the `message` may be reworded. Each one is counted in
+`counters.read_pool_exhaustions` (§3.1, §3.11). The WebSocket (§4) and background work
+are not bounded this way; they wait for a connection as long as the pool allows. Before
+slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
+
+One exception for now: `GET /api/v1/diagnostics` (§3.11) catches every failure of its
+database probe, so a busy pool shows there as `database_reachable: false` with a `200`
+rather than as this `503`, until issue
+[#377](https://github.com/stevenpickles/flightsite/issues/377) is resolved.
 
 ### 2.6 Provenance representation
 
@@ -266,7 +294,8 @@ schema. Delivered incrementally starting with slice 010.
     "ws_disconnects": 0,
     "live_events_dropped": 0,
     "feeder_poll_failures": 0,
-    "query_budget_aborts": 0
+    "query_budget_aborts": 0,
+    "read_pool_exhaustions": 0
   },
   "demo": false
 }
@@ -1179,6 +1208,10 @@ Two contract details worth knowing:
   `503 query_budget_exceeded` (§2.5). It is a count only: which list and sort was slow
   is in the warning log line (endpoint, sort key, elapsed time), and the statement and
   its parameters are recorded nowhere.
+- `counters.read_pool_exhaustions` (slice 123) counts the `/api/v1` requests answered
+  `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for one
+  of the request's reads for its whole 5 s checkout bound. A rising value means the read pool is saturated; the
+  warning log line names the method, the path (never the query string) and the wait.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 
@@ -1443,6 +1476,19 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   (slice 101 — a months-old "disconnected" or "established" line is not the state when
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
+  Only readsb's "Connection established" and its real close/failure lines (remote
+  disconnect, send error or timeout, failed or timed-out connect) set `connected` and
+  `since`; any other matched line leaves them as they were. readsb's periodic
+  "Bad connection, dropping data (connection lost N% of data)" warning is on an open
+  connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
+  since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
+  feeder reads `degraded` ("ADS-B output dropping data (N% lost since it connected)")
+  while such a line is at most 15 minutes old and `N` is at least 1.0. `N` is a
+  lifetime share of the connection, not a current rate: on a long-lived connection a
+  fresh, severe episode may never reach 1.0% and reads `up` (ten minutes of half-drop
+  on a two-day connection is about 0.2%); a connection that lost data early reads
+  `degraded` for 15 minutes on any later two-second hiccup; a young connection
+  overstates its loss.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.
@@ -1634,7 +1680,7 @@ match (an inverted window). Every error's `loc` names the field.
 | `classification` | `{military, government, law_enforcement: bool, mission?}` | every required claim is asserted | v1 |
 | `type_code` / `model` | string | exact type designator / model substring, ignoring case | v1 |
 | `watchlist_id` / `watchlist_any` | int / bool | on that watchlist / on any | v1 |
-| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here | v1 |
+| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here, this one included (unknown, so unmatched, until counted: [DATA_MODEL.md](DATA_MODEL.md) §6.5) | v1 |
 | `min_distance_nm`, `max_distance_nm` | number, nm (0..10000) | inclusive window | v1 |
 | `min_alt_ft`, `max_alt_ft` | number, ft (-2000..100000) | inclusive window, barometric | v1 |
 | `squawk_in` | array of 1–16 `"[0-7]{4}"` strings | live squawk is one of them | v2 |

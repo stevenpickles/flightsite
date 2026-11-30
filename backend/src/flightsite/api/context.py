@@ -86,7 +86,14 @@ from flightsite.api.serializers import (
 )
 from flightsite.api.sightings import SightingsRepository
 from flightsite.config import Settings
-from flightsite.db import Database, MetaRepository, from_epoch_ms, to_epoch_ms, utc_now_ms
+from flightsite.db import (
+    Database,
+    MetaRepository,
+    ReadPoolExhausted,
+    from_epoch_ms,
+    to_epoch_ms,
+    utc_now_ms,
+)
 from flightsite.live import LiveAircraft, LiveStore
 from flightsite.metadata import MetadataCache, MetadataService
 from flightsite.receiver_metrics import MetricsRepository, ReceiverMetricsService
@@ -569,10 +576,17 @@ class LiveApiContext:
         payload is pure configuration, and the live picture behind it is fine.
         An unreadable T0 is therefore reported as "unknown" (§2.7) rather than
         as a 500, with the reason logged once per read.
+
+        A busy read pool is not an unreadable T0: :exc:`ReadPoolExhausted`
+        propagates, so the request answers ``503 read_pool_exhausted`` and is
+        counted, instead of waiting a second bound for its next read or
+        answering 200 with T0 silently unknown (slice 123).
         """
         database: Database = self._app.state.database
         try:
             t0_ms = await MetaRepository(database).get_t0()
+        except ReadPoolExhausted:
+            raise
         except Exception as exc:
             logger.warning("t0_unavailable", error=str(exc), error_type=type(exc).__name__)
             return None

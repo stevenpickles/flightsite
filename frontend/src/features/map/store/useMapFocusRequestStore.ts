@@ -26,17 +26,33 @@ import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircr
 interface MapFocusRequestState {
   /** The ICAO the map should bring into view, or `null` for no request. */
   icao: string | null;
-  requestFocus: (icao: string) => void;
+  /**
+   * `true` for a request that should only move the camera when the aircraft
+   * is outside the visible map (issue #362): keyboard cycling and the
+   * Interesting list, where an always-recentre would lurch the map on every
+   * keypress or click even for an aircraft already in plain view.
+   */
+  onlyIfOffscreen: boolean;
+  requestFocus: (icao: string, options?: FocusRequestOptions) => void;
   clearFocus: () => void;
+}
+
+export interface FocusRequestOptions {
+  /** Move the camera only if the aircraft is not already in view. */
+  onlyIfOffscreen?: boolean;
 }
 
 export const useMapFocusRequestStore = create<MapFocusRequestState>((set) => ({
   icao: null,
-  requestFocus: (icao) => set({ icao }),
+  onlyIfOffscreen: false,
+  requestFocus: (icao, options) =>
+    set({ icao, onlyIfOffscreen: options?.onlyIfOffscreen === true }),
   // Returning `state` when there is nothing to clear keeps the map's
   // subscription from re-running for a no-op.
   clearFocus: () =>
-    set((state) => (state.icao === null ? state : { icao: null })),
+    set((state) =>
+      state.icao === null ? state : { icao: null, onlyIfOffscreen: false },
+    ),
 }));
 
 /**
@@ -46,7 +62,10 @@ export const useMapFocusRequestStore = create<MapFocusRequestState>((set) => ({
  * anything but the current selection (that is how a request made stale by a
  * later click is discarded), so the opposite order would discard this one.
  */
-export function focusAircraftOnMap(icao: string): void {
+export function focusAircraftOnMap(
+  icao: string,
+  options?: FocusRequestOptions,
+): void {
   useLiveAircraftStore.getState().selectAircraft(icao);
-  useMapFocusRequestStore.getState().requestFocus(icao);
+  useMapFocusRequestStore.getState().requestFocus(icao, options);
 }

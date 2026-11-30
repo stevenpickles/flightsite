@@ -3691,7 +3691,7 @@ slices:
     title: "Read-pool checkout timeout and exhaustion mapping"
     phase: 9
     branch: "123-read-pool-exhaustion"
-    status: planned
+    status: merged
     depends_on: ["122"]
     objective: "Decide what happens when every read connection is busy. The read pool is five connections with max_overflow=0 and SQLAlchemy's default 30 s pool_timeout, and exhaustion surfaces as an unmapped 500 (sqlalchemy.exc.TimeoutError). Slice 122 bounds each list request, but five concurrent worst-case requests still fill the pool."
     scope:
@@ -3704,10 +3704,14 @@ slices:
     required_tests: [backend unit and API tests for pool exhaustion]
     expected_artifacts:
       - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/read_pool.py
       - backend/src/flightsite/api/v1.py
+      - backend/src/flightsite/app.py
+      - backend/src/flightsite/counters.py
+      - docs/adr/0020-read-statement-budget.md
     preferred_agent: opus
     risk_level: medium
-    notes: "Discovered in slice 122 (#321). Not started."
+    notes: "Discovered in slice 122 (#321). Per Fable's v0.18.0 plan rulings 12-15: new code read_pool_exhausted (503, Retry-After, transient), a 5 s checkout bound for /api/v1 HTTP requests only via a context variable read by read_session; background readers keep the pool's 30 s wait; the app's first exception handler; counter read_pool_exhaustions; ADR-0020 amended (decision 9)."
 
   - id: "124"
     title: "Notification click: fly to the selected aircraft, last known position when it has none"
@@ -3809,6 +3813,70 @@ slices:
     preferred_agent: opus
     risk_level: high
     notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
+  - id: "127"
+    title: "Feeders: Beast-output verdict from readsb log lines"
+    phase: 9
+    branch: "127-beast-output-lossy-lines"
+    status: merged
+    depends_on: []
+    objective: "Stop readsb's periodic 'Bad connection, dropping data (connection lost N% of data)' warning, logged on an open Beast output, from marking an ultrafeeder feed down (#369): only established and real close/failure lines set the state; a recent lossy line with N >= 1.0% degrades the feed, never downs it."
+    scope:
+      - "feeders/ultrafeeder.py: classify_beast_line sorts matched lines into established / closed / lossy / unrecognised, using readsb's own wording (net_io.c at wiedehopf/readsb bc57f2dd, cited in the code and the fixture)"
+      - "only established and closed lines set adsb_out.connected and since; a first read with no such line in the tail leaves connected unknown"
+      - "lossy overlay: N (cumulative since the connection opened) in detail.adsb_out_loss_pct while connected; degraded with 'ADS-B output dropping data (N% lost)' when the newest lossy line of the current connection is at most 15 min old and N >= 1.0%; a loss figure is dropped when its connection closes"
+      - "an unrecognised matched line keeps the verdict and is logged once at warning (deduplicated on text and time across the read overlap); the feeder_adsb_out_transition evidence log carries the kind"
+      - "docs: the module docstring and docs/API.md feeder states"
+    out_of_scope:
+      - "the silent-log rule of slice 101 (#276), unchanged"
+      - "any change to the AdsbOutStatus API shape or the stored metrics"
+    acceptance_criteria:
+      - "the reference install's log at the v0.17.0 upgrade (established, then a 0.0% lossy warning) reads up on a first read, before and after a restart, and raises no Feed offline"
+      - "a recent lossy line at or above 1.0% reads degraded with the loss in the message and detail, and up again once it is older than 15 minutes"
+      - "every readsb close/failure wording reads disconnected; an unrecognised line never flips the state"
+    required_tests: [tests/feeders/test_vendors.py, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - backend/tests/feeders/fixtures/ultrafeeder.log
+      - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/design/077-feeders-page.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issue #369. Fable plan review rulings 1-4 (v0.18.0 plan) applied."
+
+  - id: "129"
+    title: "Live Map: every selection path brings the aircraft into view"
+    phase: 9
+    branch: "129-focus-every-selection-path"
+    status: merged
+    depends_on: ["124"]
+    objective: "Make the remaining ways of selecting an aircraft (an Interesting-panel row, keyboard cycling, a ?selected= deep link) bring it into view on the Live Map through slice 124's one-shot focus request, without lurching the camera for an aircraft already in plain view."
+    scope:
+      - "useMapFocusRequestStore: requestFocus/focusAircraftOnMap take an onlyIfOffscreen option; useFocusSelectedAircraft spends such a request without moving when the aircraft projects inside the visible map (the part above the half-open sheet on the phone layout)"
+      - "keyboard cycling ([ and ]) and Interesting-panel rows request focus onlyIfOffscreen; the ?selected= mount effect in useSelectionUrlSync requests a plain focus, skipNextWrite untouched"
+      - "a plain click on a map marker stays select-only"
+    out_of_scope:
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "any change to how slice 124's phone offset or reduced-motion behaviour work"
+    acceptance_criteria:
+      - "selecting an off-screen aircraft from the Interesting list or by keyboard cycling eases the map to it; selecting one already in view does not move the map"
+      - "opening a ?selected=<icao> link selects the aircraft and eases the map to it once the map, its record and a position are available"
+    required_tests:
+      - "vitest: useFocusSelectedAircraft onlyIfOffscreen (in view, off screen, phone sheet), InterestingPanel, useKeyboardShortcuts cycling, useSelectionUrlSync"
+      - "vitest: MapLibreMap yields its one-time receiver recentre when the camera already moved or is moving (both arrival orders); onlyIfOffscreen does not skip during an in-flight move"
+      - "e2e (demo data): a ?selected= deep link centres the map on the aircraft"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/interesting/InterestingPanel.tsx
+      - frontend/src/lib/shortcuts/useKeyboardShortcuts.ts
+      - frontend/src/features/filters/hooks/useSelectionUrlSync.ts
+      - e2e/tests/04-selected-deep-link-focus.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #362. Follow-up to slice 124 (#358)."
 
   - id: "130"
     title: "Docs: data-revision atomicity; the upgrade waits on /ready"
@@ -3879,6 +3947,38 @@ slices:
     preferred_agent: opus
     risk_level: medium
     notes: "Fable plan review rulings 17-24 (there numbered 132). Ruling 21 (never auto-run a source that has never succeeded) confirmed by the owner on 2026-11-30: \"The first import being manual is OK.\" The swap's writer-lock duration on fermi is to be measured after the v0.18.0 upgrade."
+
+
+  - id: "128"
+    title: "Rare-type counts stay current between imports"
+    phase: 9
+    branch: "128-rare-type-live-counts"
+    status: merged
+    depends_on: ["125"]
+    objective: "Stop a rare_type rule matching every airframe of a type first heard since the last metadata import: the alert engine reads a per-type airframe count that includes the airframe being evaluated, re-read for that one type when a new airframe of it is persisted, and treats the count as unknown until then."
+    scope:
+      - "metadata repository: load_type_counts carries each type's highest aircraft.id (TypeCount); load_type_count re-reads one type with the same GROUP BY"
+      - "metadata cache: type counts unknown until the first load; type_count_including(type, aircraft_id) answers only when the count's mark covers the airframe; request_type_count re-reads one type on the cache's own task under the population lock"
+      - "alerts engine: type_aircraft_here is None until the airframe's row has ids and the cache's count includes it; the max(1, ...) floor is removed; awaiting_type_count joins the repair pass and asks the cache for the re-read, only while an enabled rule has a rare_type condition"
+      - "docs: DATA_MODEL §6.5 (one definition, two readers; type_stats trails by one rollup pass), ARCHITECTURE §3.3, API rule-condition table"
+    out_of_scope:
+      - "a data migration (the production instance has no rare_type rule)"
+      - "making GET /api/v1/analytics/rarity read the live map (it keeps reading type_stats)"
+    acceptance_criteria:
+      - "a type first heard after the map was loaded: the first airframe matches a rare_type max 1 rule once, the second does not"
+      - "the condition and GET /api/v1/analytics/rarity agree after a type_stats refresh"
+      - "a re-read is idempotent and agrees with a fresh load after a restart"
+    required_tests: [targeted pytest for tests/alerts and tests/metadata, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/repository.py
+      - backend/tests/alerts/test_engine.py
+      - backend/tests/metadata/test_cache.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #364. Found in the review of slice 125."
 
 
 

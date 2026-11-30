@@ -153,7 +153,9 @@ QUERY_BUDGET_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
         "description": (
             "The request ran past its read-statement budget (`history.query_budget_s`) "
             "and was stopped: `query_budget_exceeded` in the §2.5 envelope. Not "
-            "transient; retrying the same request will fail the same way."
+            "transient; retrying the same request will fail the same way. Like every "
+            "/api/v1 route, it can also answer `read_pool_exhausted` (transient, with "
+            "`Retry-After`) when no read connection is free."
         ),
         "content": {
             "application/json": {
@@ -225,6 +227,9 @@ def _bound_ms(moment: datetime | None) -> int | None:
 @router.get("/health", tags=["service"])
 async def health(request: Request) -> dict[str, Any]:
     """Liveness endpoint: always 200 once the app is answering requests."""
+    # Must not read the database. This is the Docker healthcheck's target and
+    # sits inside the /api/v1 read-checkout bound (slice 123): a read here
+    # would turn a busy read pool into a failed liveness probe.
     start_time: float = request.app.state.start_time
     uptime_s = time.monotonic() - start_time
     return {
