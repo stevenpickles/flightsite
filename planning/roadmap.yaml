@@ -3587,6 +3587,60 @@ slices:
     risk_level: medium
     notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
 
+  - id: "120"
+    title: "Alerts: accessible names contain the visible text (WCAG 2.5.3)"
+    phase: 9
+    branch: "120-alerts-label-in-name"
+    status: merged
+    depends_on: ["119"]
+    objective: "Fix the two Alerts buttons that fail axe 4.14 label-content-name-mismatch (the Templates tab 'Add rule' button and the rule card Edit/Close button) and extend the e2e accessibility spec so both states are scanned."
+    scope:
+      - "TemplateGallery: the accessible name is derived from the visible label ('Add rule: X template', 'Adding…: X template')"
+      - "RuleCard: the accessible name follows the visible Edit/Close text ('Edit X', 'Close X editor'); aria-controls points at the editor wrapper while it is open"
+      - "e2e 05-accessibility: scan the Alerts Templates tab and a rule card with its editor open, in both themes, asserting the target buttons are present first"
+      - "sweep the frontend for other aria-label values that do not contain their visible text"
+    out_of_scope:
+      - "fixing label-in-name mismatches found outside Alerts (reported separately)"
+    acceptance_criteria:
+      - "no Alerts button has an accessible name that omits its visible text"
+      - "the e2e accessibility spec scans the Templates tab and an open rule editor in both themes and CI is green"
+    required_tests: [targeted vitest for alerts, e2e typecheck, e2e accessibility spec in CI]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/TemplateGallery.tsx
+      - frontend/src/features/alerts/components/RuleCard.tsx
+      - e2e/tests/05-accessibility.spec.ts
+      - e2e/tests/support/alerts.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #351."
+
+  - id: "121"
+    title: "Starlette TestClient on httpx2; 422 constant rename"
+    phase: 9
+    branch: "121-starlette-httpx2"
+    status: merged
+    depends_on: ["119"]
+    objective: "Move the Starlette TestClient off the deprecated httpx fallback by adding httpx2 as a backend dev dependency, make StarletteDeprecationWarning an error in pytest, and replace the deprecated HTTP_422_UNPROCESSABLE_ENTITY constant."
+    scope:
+      - "backend/pyproject.toml: httpx2 in the dev dependency group; pytest filterwarnings error::starlette.exceptions.StarletteDeprecationWarning; backend/uv.lock regenerated"
+      - "api/alert_rules.py and api/internal.py: HTTP_422_UNPROCESSABLE_ENTITY -> HTTP_422_UNPROCESSABLE_CONTENT"
+      - "docs/DEVELOPMENT.md: note why httpx2 is a dev dependency"
+    out_of_scope:
+      - "removing the runtime httpx dependency"
+    acceptance_criteria:
+      - "no StarletteDeprecationWarning is raised by the targeted TestClient, alert_rules and internal API tests"
+      - "ruff and mypy are clean"
+    required_tests: [targeted backend tests under the new warning filter]
+    expected_artifacts:
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - backend/src/flightsite/api/alert_rules.py
+      - backend/src/flightsite/api/internal.py
+      - docs/DEVELOPMENT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #348."
+
   - id: "122"
     title: "Read-statement budget for the slow list queries"
     phase: 9
@@ -3647,6 +3701,7 @@ slices:
     preferred_agent: opus
     risk_level: medium
     notes: "Discovered in slice 122 (#321). Not started."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

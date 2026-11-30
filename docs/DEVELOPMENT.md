@@ -29,6 +29,8 @@ compose.yaml Docker Compose deployment                      — arrives in slice
 | E2E | Playwright (Chromium, Firefox, WebKit where practical) |
 | CI/CD | GitHub Actions; GHCR for images (`linux/arm64` + `linux/amd64`) |
 
+`httpx2` is a backend **dev** dependency only: Starlette's `TestClient` imports `httpx2` first and warns (`StarletteDeprecationWarning`) when it has to fall back to `httpx`. The runtime `httpx` dependency stays; ingest, feeders, metadata, enrichment and webhook code use it directly. pytest turns `StarletteDeprecationWarning` into an error (it subclasses `UserWarning`, so a `DeprecationWarning` filter does not catch it).
+
 ## Local development quickstart
 
 ```bash
