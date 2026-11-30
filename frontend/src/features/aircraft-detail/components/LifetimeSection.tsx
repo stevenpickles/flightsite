@@ -21,12 +21,20 @@ export interface LifetimeSectionProps {
   lifetime: LifetimeRecord;
   units: UnitSystem;
   timezone: string;
+  /** The airframe's resolved type designator; the type-count row is shown
+   * only when there is a type to count. */
+  aircraftType?: string | null;
+  /** Unique airframes of `aircraftType` this receiver has recorded (SPEC §44),
+   * or `null` while the server does not know it yet (issue #380). */
+  typeCount?: number | null;
 }
 
 export function LifetimeSection({
   lifetime,
   units,
   timezone,
+  aircraftType = null,
+  typeCount = null,
 }: LifetimeSectionProps) {
   return (
     <DetailSection title="History">
@@ -42,6 +50,16 @@ export function LifetimeSection({
         label="Sighting count"
         value={String(lifetime.sighting_count)}
       />
+      {/* `null` is "not counted yet" (the server re-reads the type in the
+       * background and the next refresh has it), so it renders Unknown,
+       * never a false 0 (issue #380). */}
+      {aircraftType !== null && (
+        <FieldRow
+          label={`${aircraftType} airframes seen here`}
+          value={typeCount === null ? null : String(typeCount)}
+          provenanceSource="derived"
+        />
+      )}
       {/* The total now includes a sighting still in progress, so it no
        * longer reads `0s` for an aircraft that has been overhead for
        * sixteen minutes (review R2-02). When part of it is still accruing,

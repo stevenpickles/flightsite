@@ -265,7 +265,7 @@ async def test_sighting_count_of_an_aircraft_that_is_not_live_is_none(
 
 
 async def test_type_counts_are_resident_and_match_the_fixture_history(
-    populated: None, cache: MetadataCache, live: LiveStore
+    populated: None, cache: MetadataCache
 ) -> None:
     """Two B738 airframes and one A320 in the seeded history."""
     await cache.start()
@@ -273,12 +273,8 @@ async def test_type_counts_are_resident_and_match_the_fixture_history(
         assert cache.type_counts() == {"B738": 2, "A320": 1}
         assert cache.type_count("B738") == 2
         assert cache.type_count_size == 2
-
-        appear(live, "a00001")
-        await settle(cache)
-        view = cache.get("a00001")
-        assert view is not None
-        assert view.type_count == 2
+        # The display reads the same live map, when asked (issue #380).
+        assert cache.display_type_count("B738", 1) == 2
     finally:
         await cache.stop()
 
@@ -364,6 +360,26 @@ async def test_a_type_first_heard_after_the_load_is_counted_once_re_read(
         cache.request_type_count("B738")
         await settle(cache)
         assert cache.type_count_including("B738", 5) == 3
+    finally:
+        await cache.stop()
+
+
+async def test_the_display_count_is_unknown_then_re_read_never_a_false_zero(
+    later: None, cache: MetadataCache, database: Database
+) -> None:
+    """Issue #380: asking for the display count of an airframe the map does not
+    cover yet answers ``None`` (not the map's ``0``) and starts the re-read
+    itself, with no alert engine or ``rare_type`` rule involved; the next ask
+    includes the airframe."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        assert cache.type_count("C172") == 0
+        assert cache.display_type_count("C172", 4) is None
+
+        await settle(cache)
+
+        assert cache.display_type_count("C172", 4) == 1
     finally:
         await cache.stop()
 
@@ -615,7 +631,6 @@ async def test_an_aircraft_that_is_not_live_is_looked_up_from_the_database(
     assert view is not None
     assert view.type_code == "A320"
     assert view.sighting_count == 7
-    assert view.type_count == 1
     assert view.provenance()["registration"] == "mictronics"
 
 

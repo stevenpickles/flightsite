@@ -182,7 +182,6 @@ class MetadataService:
         if lookup is None or (lookup.metadata is None and lookup.sighting_count is None):
             return None
         metadata = lookup.metadata
-        type_code = None if metadata is None else metadata.type_code
         # No callsign: this path answers about an airframe that is not live, so
         # there is no transmission to read one from. The classification is the
         # metadata-only one, which is the same one the import wrote.
@@ -192,7 +191,6 @@ class MetadataService:
             metadata=metadata,
             sighting_count=lookup.sighting_count,
             latest_sighting_id=lookup.latest_sighting_id,
-            type_count=None if type_code is None else self._cache.type_count(type_code),
             operator_group=lookup.operator_group,
             evidence=evidence,
             classification=classify(evidence),

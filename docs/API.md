@@ -477,6 +477,17 @@ emitter category the airframe transmitted (`A0`–`D7`, §3.3 lists them), or `n
 it never sent one. It is decoder-reported, so it has no `provenance` entry, and it
 answers "what is this" for an airframe no metadata registry describes.
 
+The detail also carries `type_count` (slice 142, issue #380): how many unique airframes
+of its `aircraft_type` this receiver has recorded, this one included (SPEC §44 type
+rarity). It is read from the metadata cache's live per-type map when the request is
+served, never from a figure frozen when the aircraft was resolved, so a type first heard
+since the last metadata load does not read `0`. It is `null` when the type is unknown,
+and for the short while the map does not yet count this airframe: that request starts
+a background re-read of the type, and a later request (the page's own refresh) has the
+count. It is the same count a `rare_type` alert condition uses; `GET /analytics/rarity`
+reads `type_stats`, which trails a newly heard airframe by one rollup pass
+(`docs/DATA_MODEL.md` §6.5).
+
 **Search: `q`** (slice 083). Finds airframes whose **ICAO address, registration, any
 callsign it has flown, ICAO type designator or operator name** starts with `q`:
 

@@ -750,3 +750,58 @@ async def test_the_list_and_detail_carry_the_last_emitter_category(
     AircraftHistoryRow.model_validate(listed["ae1463"])
     # Decoder-reported, so there is nothing to attribute.
     assert "emitter_category" not in detail["provenance"]
+
+
+# ---------------------------------------------------------- type count (#380)
+
+
+async def test_a_type_first_heard_since_the_load_reads_null_then_its_count(
+    live_app: LiveApp, rest: AsyncClient
+) -> None:
+    """Issue #380: the metadata cache loaded its per-type map at start, before
+    this airframe (of a type nobody here had heard) was recorded. The detail
+    resolves the count when asked: ``null`` (unknown, never a false ``0``)
+    until the background re-read the request started lands, then a count
+    that includes the airframe. No ``rare_type`` rule exists and the alert
+    engine is paused, so the re-read can only have come from the request."""
+    cache = live_app.app.state.metadata.cache
+    assert cache.type_count("C172") == 0  # the map predates the airframe
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+
+    first = (await rest.get("/api/v1/aircraft/ae1463")).json()
+    assert first["aircraft_type"] == "C172"
+    assert first["type_count"] is None
+    AircraftDetail.model_validate(first)
+
+    await cache.wait_idle()
+    second = (await rest.get("/api/v1/aircraft/ae1463")).json()
+    assert second["type_count"] == 1
+
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="bbbbbb", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+    # The first airframe is still covered by the map; the second is not yet.
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 1
+    assert (await rest.get("/api/v1/aircraft/bbbbbb")).json()["type_count"] is None
+    await cache.wait_idle()
+    assert (await rest.get("/api/v1/aircraft/bbbbbb")).json()["type_count"] == 2
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 2
+
+
+async def test_an_airframe_with_no_known_type_has_a_null_type_count(
+    live_app: LiveApp, rest: AsyncClient
+) -> None:
+    await seed(live_app, SeedAircraft(icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS))
+
+    body = (await rest.get("/api/v1/aircraft/ae1463")).json()
+
+    assert body["aircraft_type"] is None
+    assert body["type_count"] is None

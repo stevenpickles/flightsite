@@ -499,10 +499,14 @@ class AircraftHistoryRepository:
 
         Carries ``open_sighting_started_ms`` beyond the shared join's columns
         — see :data:`_OPEN_SIGHTING_STARTED_MS` and the module docstring for
-        why the list query does not.
+        why the list query does not — and ``aircraft_id``, which the metadata
+        cache needs to tell whether its type count already includes this
+        airframe (issue #380).
         """
         query = (
-            _joined_query().add_columns(_OPEN_SIGHTING_STARTED_MS).where(Aircraft.icao24 == icao24)
+            _joined_query()
+            .add_columns(_OPEN_SIGHTING_STARTED_MS, Aircraft.id.label("aircraft_id"))
+            .where(Aircraft.icao24 == icao24)
         )
         async with self._database.read_session() as session:
             return (await session.execute(query)).mappings().first()

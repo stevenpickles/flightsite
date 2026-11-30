@@ -4073,6 +4073,40 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "142"
+    title: "Type count on a newly heard type stays live in the detail view"
+    phase: 9
+    branch: "142-live-type-count-display"
+    status: in_progress
+    depends_on: ["128"]
+    objective: "Issue #380, follow-up to slice 128: the display type count was a snapshot frozen into the metadata cache's view when it was installed, so a type first heard since the last metadata load read 0 until the next reload. Resolve the count at read time from the live per-type map instead, and serve it on the aircraft detail."
+    scope:
+      - "metadata/cache.py: drop AircraftMetadataView.type_count (no frozen display snapshot); add display_type_count(type, aircraft_id): type_count_including when the map covers the airframe, otherwise None plus request_type_count, never a false 0 and never a database read on the caller's task"
+      - "metadata/service.py lookup: no type count copied into the view"
+      - "GET /api/v1/aircraft/{icao}: new nullable type_count resolved per request (history detail query also selects aircraft.id); docs/API.md §3.5"
+      - "frontend Aircraft page History section: '<TYPE> airframes seen here' row, null rendered as Unknown"
+    out_of_scope:
+      - "the live detail panel and the WebSocket aircraft payload (no type count there)"
+      - "/analytics/rarity semantics (still type_stats)"
+      - "rule gating of the alert engine's re-reads (unchanged)"
+    acceptance_criteria:
+      - "with no rare_type rule, a type first heard since the load reads null on the detail, then at least 1 after the re-read the request started"
+      - "a second airframe of the type reads null, then 2, while the first stays covered"
+      - "the frontend renders a null type count as Unknown, never 0"
+    required_tests: ["pytest (tests/api/test_aircraft_history_api.py, tests/metadata/test_cache.py)", "vitest (AircraftDetailPage)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/src/flightsite/api/context.py
+      - backend/src/flightsite/api/serializers.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/api/history.py
+      - frontend/src/features/aircraft-detail/components/LifetimeSection.tsx
+      - docs/API.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #380. Before this slice no API served the view's type_count, so the field is new on the detail rather than a changed value. A detail request for an uncovered airframe starts at most one re-read per type at a time (deduplicated in the cache); once the type's mark covers the airframe the answer is pure memory."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
