@@ -1,0 +1,78 @@
+name: tmp-firefox-axe-repro
+
+# TEMPORARY (issue #383): reproduce the Firefox "Page crashed" axe scans in
+# CI across Playwright/axe versions. Removed before the slice's final commit.
+
+on:
+  push:
+    branches: [132-firefox-axe-crash]
+
+permissions:
+  contents: read
+
+jobs:
+  repro:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [pinned-1.64.1]
+    env:
+      BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flightsite-backend
+      FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flightsite-frontend
+      FLIGHTSITE_E2E_PROJECT: firefox
+      CI: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: backend
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.BACKEND_IMAGE }}:latest
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: frontend
+          platforms: linux/amd64
+          push: false
+          load: true
+          tags: ${{ env.FRONTEND_IMAGE }}:latest
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+      - name: Install deps
+        working-directory: e2e
+        run: |
+          npm ci
+          case "${{ matrix.variant }}" in
+            old-playwright) npm install --no-save @playwright/test@1.62.1 playwright@1.62.1 playwright-core@1.62.1 ;;
+            old-axe) npm install --no-save @axe-core/playwright@4.13.0 axe-core@4.13.0 ;;
+          esac
+          npm ls @playwright/test playwright-core @axe-core/playwright axe-core || true
+          npx playwright install --with-deps firefox
+      - name: Repro
+        working-directory: e2e
+        run: |
+          free -m; df -h /dev/shm
+          node scripts/stack.mjs up
+          npx playwright test --project=firefox tests/01-first-run-setup.spec.ts
+          set +e
+          DEBUG=pw:browser npx playwright test --project=firefox tests/05-accessibility.spec.ts \
+            --repeat-each=10 --retries=0 --reporter=line > repro.log 2>&1
+          status=$?
+          set -e
+          grep -nE "Page crashed|crash|MOZ_|Assertion|SIGSEGV|SIGKILL|OOM|signal" repro.log | head -80 || true
+          tail -40 repro.log
+          echo "crashes: $(grep -c 'Error: frame.evaluate: Page crashed' repro.log)"
+          free -m
+          sudo dmesg | tail -40 || true
+          node scripts/stack.mjs down
+          exit $status
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: repro-${{ matrix.variant }}
+          path: e2e/repro.log
+          retention-days: 3
