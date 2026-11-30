@@ -180,7 +180,9 @@ Asyncio tasks in one process:
   for the live aircraft set, plus resident rarity counters (per-live-aircraft sighting
   counts and the full type-count table). Populated asynchronously on aircraft-appear
   events (off the hot path), incremented in memory as sightings open, and invalidated
-  + repopulated when a metadata import completes. Memory bound: live set
+  + repopulated when a metadata import completes. Between imports one type's count is
+  re-read on the cache's own task when a newly persisted airframe of it is not yet
+  counted (slice 128; [DATA_MODEL.md](DATA_MODEL.md) §6.5). Memory bound: live set
   (≤ ~1,000 aircraft × ~1 KB) plus a few thousand type-stat rows — well inside the
   <1 GB budget. This cache is what preserves the "no live request or decoder poll
   ever waits on SQLite" invariant for metadata joins and rule/rarity evaluation;

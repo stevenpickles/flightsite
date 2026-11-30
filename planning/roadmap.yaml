@@ -3811,6 +3811,37 @@ slices:
     risk_level: high
     notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
 
+  - id: "128"
+    title: "Rare-type counts stay current between imports"
+    phase: 9
+    branch: "128-rare-type-live-counts"
+    status: in_progress
+    depends_on: ["125"]
+    objective: "Stop a rare_type rule matching every airframe of a type first heard since the last metadata import: the alert engine reads a per-type airframe count that includes the airframe being evaluated, re-read for that one type when a new airframe of it is persisted, and treats the count as unknown until then."
+    scope:
+      - "metadata repository: load_type_counts carries each type's highest aircraft.id (TypeCount); load_type_count re-reads one type with the same GROUP BY"
+      - "metadata cache: type counts unknown until the first load; type_count_including(type, aircraft_id) answers only when the count's mark covers the airframe; request_type_count re-reads one type on the cache's own task under the population lock"
+      - "alerts engine: type_aircraft_here is None until the airframe's row has ids and the cache's count includes it; the max(1, ...) floor is removed; awaiting_type_count joins the repair pass and asks the cache for the re-read"
+      - "docs: DATA_MODEL §6.5 (one definition, two readers; type_stats trails by one rollup pass), ARCHITECTURE §3.3, API rule-condition table"
+    out_of_scope:
+      - "a data migration (the production instance has no rare_type rule)"
+      - "making GET /api/v1/analytics/rarity read the live map (it keeps reading type_stats)"
+    acceptance_criteria:
+      - "a type first heard after the map was loaded: the first airframe matches a rare_type max 1 rule once, the second does not"
+      - "the condition and GET /api/v1/analytics/rarity agree after a type_stats refresh"
+      - "a re-read is idempotent and agrees with a fresh load after a restart"
+    required_tests: [targeted pytest for tests/alerts and tests/metadata, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/repository.py
+      - backend/tests/alerts/test_engine.py
+      - backend/tests/metadata/test_cache.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #364. Found in the review of slice 125."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

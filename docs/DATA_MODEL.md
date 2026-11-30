@@ -878,6 +878,27 @@ CREATE TABLE type_stats (                  -- since-T0 per type; rarity + first-
 ) WITHOUT ROWID;
 ```
 
+**Rare-type counts: one definition, two readers** (slice 128, issue #364).
+`type_stats.unique_aircraft` is `count(aircraft)` joined to
+`aircraft_metadata_resolved` by `icao24`, grouped by the resolved `type_code`. A
+`rare_type {max_sightings}` alert condition counts the same airframes with the same
+inequality (`unique_aircraft <= max_sightings`), so the condition and
+`GET /analytics/rarity`'s `rare_types` answer alike, but they read it at different
+times:
+
+- `type_stats` is re-derived on each analytics rollup pass that rebuilt a day, and a
+  sighting opening dirties its day, so the endpoint **trails a newly persisted
+  airframe by one pass** (at most the 30 s flush interval).
+- The alert engine reads the metadata cache's in-memory per-type map: the same
+  `GROUP BY`, loaded whole at start and after each metadata import, with each entry
+  also holding the highest `aircraft.id` it covers. A type changes only on import, so
+  between imports the one thing that moves a count is a new `aircraft` row. When the
+  engine evaluates an airframe whose id is above its type's mark, the count is
+  *unknown*: the condition fails, the cache re-reads that one type, and the engine
+  re-evaluates the airframe until the count includes it. A count is also unknown
+  before the airframe's row has committed and before the map's first load. There is
+  no `max(1, …)` floor any more: a count that includes the airframe is at least one.
+
 "Most frequently seen aircraft" over a window is deliberately **not** rolled up per
 (day, aircraft): it is a `GROUP BY aircraft_id` over `ix_sightings_started` (≤ ~45k
 rows for a 30-day window on a busy receiver — measured budget in slice 031); the

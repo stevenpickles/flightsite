@@ -1634,7 +1634,7 @@ match (an inverted window). Every error's `loc` names the field.
 | `classification` | `{military, government, law_enforcement: bool, mission?}` | every required claim is asserted | v1 |
 | `type_code` / `model` | string | exact type designator / model substring, ignoring case | v1 |
 | `watchlist_id` / `watchlist_any` | int / bool | on that watchlist / on any | v1 |
-| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here | v1 |
+| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here, this one included (unknown, so unmatched, until counted: [DATA_MODEL.md](DATA_MODEL.md) §6.5) | v1 |
 | `min_distance_nm`, `max_distance_nm` | number, nm (0..10000) | inclusive window | v1 |
 | `min_alt_ft`, `max_alt_ft` | number, ft (-2000..100000) | inclusive window, barometric | v1 |
 | `squawk_in` | array of 1–16 `"[0-7]{4}"` strings | live squawk is one of them | v2 |
