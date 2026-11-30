@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import pytest
+from sqlalchemy import text
 
 from flightsite.db import Database
 from flightsite.live import LiveStore
@@ -286,6 +287,128 @@ async def test_an_unseen_type_counts_zero(populated: None, cache: MetadataCache)
         assert cache.type_count("CONC") == 0
     finally:
         await cache.stop()
+
+
+# ------------------------------------------- type counts between imports (#364)
+
+#: FLEET plus two airframes the metadata knows but the receiver has not heard
+#: yet: one of a type nobody here has heard (C172), one of a known type (B738).
+LATER_FLEET = [
+    *FLEET,
+    record("a00004", registration="N4DD", type_code="C172"),
+    record("a00005", registration="N5EE", type_code="B738"),
+]
+
+
+@pytest.fixture
+async def later(importer: MetadataImporter, registry: SourceRegistry, database: Database) -> None:
+    """:data:`LATER_FLEET` imported; only FLEET's three airframes heard."""
+    registry.register("mictronics", InMemoryMetadataProvider(LATER_FLEET))
+    await importer.run()
+    await seed_aircraft(database, {"a00001": 42, "a00002": 1, "a00003": 7})
+
+
+async def hear_airframe(database: Database, icao24: str, aircraft_id: int) -> None:
+    """Insert the ``aircraft`` row the persistence worker writes for a new airframe."""
+    async with database.writer_session() as session:
+        await session.execute(
+            text(
+                "INSERT INTO aircraft (id, icao24, first_seen_ms, last_seen_ms, "
+                "sighting_count, total_observed_ms) VALUES (:id, :icao24, 0, 0, 1, 0)"
+            ),
+            {"id": aircraft_id, "icao24": icao24},
+        )
+
+
+async def test_type_counts_are_unknown_until_the_map_has_loaded(
+    later: None, cache: MetadataCache
+) -> None:
+    """Before the first load, a type count is unknown, never zero."""
+    assert cache.type_count("B738") is None
+    assert cache.type_count_including("B738", 1) is None
+    cache.request_type_count("B738")  # not started: a no-op, not a crash
+    await cache.start()
+    try:
+        assert cache.type_count("B738") == 2
+        assert cache.type_count_including("B738", 1) == 2
+        assert cache.type_count_including("B738", 2) == 2
+    finally:
+        await cache.stop()
+
+
+async def test_a_type_first_heard_after_the_load_is_counted_once_re_read(
+    later: None, cache: MetadataCache, database: Database
+) -> None:
+    """Issue #364: a type heard since the last load is unknown for the new
+    airframe until re-read, then includes it, and a second airframe of it is
+    the second, not another first."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        assert cache.type_count("C172") == 0
+        assert cache.type_count_including("C172", 4) is None
+
+        cache.request_type_count("C172")
+        await settle(cache)
+
+        assert cache.type_count_including("C172", 4) == 1
+        assert cache.type_counts()["C172"] == 1
+
+        await hear_airframe(database, "a00005", 5)
+        assert cache.type_count_including("B738", 5) is None
+        # Airframes the map already covered still answer from it.
+        assert cache.type_count_including("B738", 2) == 2
+        cache.request_type_count("B738")
+        await settle(cache)
+        assert cache.type_count_including("B738", 5) == 3
+    finally:
+        await cache.stop()
+
+
+async def test_a_re_read_is_idempotent(
+    later: None, cache: MetadataCache, database: Database
+) -> None:
+    """Re-reading is a count, never a ``+1``: asking twice, or asking for a
+    type that is already current, cannot inflate it."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        cache.request_type_count("C172")
+        cache.request_type_count("C172")
+        await settle(cache)
+        cache.request_type_count("C172")
+        cache.request_type_count("B738")
+        await settle(cache)
+
+        assert cache.type_counts() == {"B738": 2, "A320": 1, "C172": 1}
+    finally:
+        await cache.stop()
+
+
+async def test_a_re_read_agrees_with_a_reload(
+    later: None, cache: MetadataCache, database: Database, live: LiveStore
+) -> None:
+    """Restart consistency: the counts a re-read reaches are exactly what a
+    fresh cache over the same database loads."""
+    await cache.start()
+    try:
+        await hear_airframe(database, "a00004", 4)
+        await hear_airframe(database, "a00005", 5)
+        cache.request_type_count("C172")
+        cache.request_type_count("B738")
+        await settle(cache)
+        refreshed = dict(cache.type_counts())
+    finally:
+        await cache.stop()
+
+    restarted = MetadataCache(database=database, live=live)
+    await restarted.start()
+    try:
+        assert restarted.type_counts() == refreshed == {"B738": 3, "A320": 1, "C172": 1}
+        assert restarted.type_count_including("C172", 4) == 1
+        assert restarted.type_count_including("B738", 5) == 3
+    finally:
+        await restarted.stop()
 
 
 # ------------------------------------------------------------ invalidation

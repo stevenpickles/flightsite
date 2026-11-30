@@ -208,6 +208,23 @@ class AircraftLookup:
 
 
 @dataclass(frozen=True, slots=True)
+class TypeCount:
+    """One type's unique-airframe count, and the newest airframe it covers.
+
+    ``through_aircraft_id`` is the highest ``aircraft.id`` of the type at the
+    time of the read. ``aircraft`` rows are never deleted and the single
+    writer assigns ids in commit order, so a read whose mark is at least an
+    airframe's id was taken after that airframe's row committed: the count
+    includes it. That is what lets the alert engine tell a count that already
+    includes the airframe in front of it from one that predates its row
+    (issue #364), without counting anything twice.
+    """
+
+    airframes: int
+    through_aircraft_id: int
+
+
+@dataclass(frozen=True, slots=True)
 class MetadataClearCounts:
     """Rows removed by :meth:`MetadataRepository.clear_all` (SPEC §73)."""
 
@@ -712,25 +729,62 @@ class MetadataRepository:
                     )
         return found
 
-    async def load_type_counts(self) -> dict[str, int]:
+    async def load_type_counts(self) -> dict[str, TypeCount]:
         """Unique airframes ever recorded, per resolved ICAO type designator.
 
-        ``docs/DATA_MODEL.md`` §6.5 gives this figure a table of its own
-        (``type_stats``) — but that table lands with the analytics rollups in
-        slice 031, so until then the same number is computed from ``aircraft``
-        joined to the resolved types. One row per airframe in ``aircraft``
-        makes the count a unique-airframe count by construction.
+        The same definition as ``type_stats.unique_aircraft``
+        (:meth:`flightsite.analytics.repository.AnalyticsRepository.derive_type_stats`,
+        ``docs/DATA_MODEL.md`` §6.5): ``aircraft`` joined to the resolved
+        types, one row per airframe, so the count is a unique-airframe count by
+        construction. Computed here rather than read from ``type_stats``
+        because that table is refreshed per analytics rollup pass and trails
+        a newly persisted airframe; the alert engine needs the figure as of
+        now (issue #364).
         """
         async with self._database.read_session() as session:
             rows = (
                 await session.execute(
-                    select(AircraftMetadataResolved.type_code, func.count())
+                    select(
+                        AircraftMetadataResolved.type_code,
+                        func.count(Aircraft.id),
+                        func.max(Aircraft.id),
+                    )
                     .join(Aircraft, Aircraft.icao24 == AircraftMetadataResolved.icao24)
                     .where(AircraftMetadataResolved.type_code.is_not(None))
                     .group_by(AircraftMetadataResolved.type_code)
                 )
             ).all()
-            return {str(type_code): int(count) for type_code, count in rows}
+            return {
+                str(type_code): TypeCount(airframes=int(count), through_aircraft_id=int(mark))
+                for type_code, count, mark in rows
+            }
+
+    async def load_type_count(self, type_code: str) -> TypeCount | None:
+        """One type's :class:`TypeCount`, or ``None`` when no airframe has it.
+
+        The single-type form of :meth:`load_type_counts`, re-read when a new
+        airframe of the type is persisted between metadata imports (issue
+        #364), at most once per new airframe. Both joined sides are read from
+        covering indexes: without statistics SQLite seeks ``ix_amr_type`` and
+        probes ``aircraft``'s ``icao24`` index per row; after ``ANALYZE`` (the
+        maintenance task's ``PRAGMA optimize``) it may instead walk ``aircraft``'s
+        ``icao24`` index and probe ``ix_amr_type`` on ``(type_code, icao24)``.
+        Either way the cost is bounded by the smaller of the type's resolved
+        rows and the airframes heard here, never a table scan.
+        """
+        async with self._database.read_session() as session:
+            row = (
+                await session.execute(
+                    select(func.count(Aircraft.id), func.max(Aircraft.id))
+                    .select_from(AircraftMetadataResolved)
+                    .join(Aircraft, Aircraft.icao24 == AircraftMetadataResolved.icao24)
+                    .where(AircraftMetadataResolved.type_code == type_code)
+                )
+            ).one()
+            count, mark = row
+            if not count or mark is None:
+                return None
+            return TypeCount(airframes=int(count), through_aircraft_id=int(mark))
 
     # ------------------------------------------------------------- reset
 
@@ -1082,4 +1136,5 @@ __all__ = [
     "MetadataClearCounts",
     "MetadataRepository",
     "ResolutionBuild",
+    "TypeCount",
 ]

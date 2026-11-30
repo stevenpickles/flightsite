@@ -131,8 +131,10 @@ def _rarity_holds(conditions: RuleConditions, subject: AlertSubject) -> bool:
     rare_type = conditions.rare_type
     if rare_type is None:
         return True
-    # No resolved type means the question has no answer, and an unanswered
-    # requirement fails — the same rule every other condition follows.
+    # No resolved type, or a count not yet known to include this airframe
+    # (issue #364), means the question has no answer, and an unanswered
+    # requirement fails — the same rule every other condition follows. The
+    # engine re-evaluates once the cache's count includes the airframe.
     here = subject.type_aircraft_here
     return here is not None and here <= rare_type.max_sightings
 

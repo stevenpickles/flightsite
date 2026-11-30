@@ -33,9 +33,13 @@ What it holds, and why that is bounded
   same function, so the two cannot disagree.
 * **A rarity counter per live aircraft** — ``aircraft.sighting_count``, the
   lifetime figure of ``docs/DATA_MODEL.md`` §2.2 — loaded in the same batch.
-* **The full type-count map**, a few thousand entries, refreshed with the rest
-  on import completion. Small enough to hold whole, and holding it whole is
-  what makes "how rare is this type?" a dict lookup.
+* **The full type-count map**, a few thousand entries, reloaded whole at start
+  and on import completion. Small enough to hold whole, and holding it whole is
+  what makes "how rare is this type?" a dict lookup. Each entry also records
+  the newest airframe it covers, and between imports one type is re-read when
+  an airframe newer than that is persisted
+  (:meth:`MetadataCache.request_type_count`, issue #364) — see "Type counts
+  between imports" below.
 
 Population is *batched*, and the batching is free. ``LiveStore.apply`` runs a
 whole decoder poll synchronously without awaiting, so by the time this task is
@@ -82,6 +86,28 @@ everything and repopulates from the current live set
 (:meth:`MetadataCache.invalidate`). Repopulating the *live set* rather than
 lazily per aircraft matters: the live set is what the WebSocket is about to
 send, and a lazy refill would show every live aircraft as unknown for one poll.
+
+Type counts between imports
+---------------------------
+
+An airframe's type comes only from ``aircraft_metadata_resolved``, which only
+an import writes, and an import ends in :meth:`MetadataCache.invalidate`. So
+the one thing that moves a type's count between imports is a new ``aircraft``
+row, written by the persistence worker when it opens a never-seen airframe's
+first sighting. Until slice 128 the map ignored that: a type first heard since
+the last reload read zero, the engine floored it to one, and every airframe of
+the type looked like the only one (issue #364).
+
+The fix is a targeted, idempotent re-read rather than a blind ``+1``. Each
+entry is a :class:`~flightsite.metadata.repository.TypeCount` whose
+``through_aircraft_id`` is the newest ``aircraft.id`` of the type at the read.
+:meth:`MetadataCache.type_count_including` answers only when that mark reaches
+the asking airframe's id (the count was read after its row committed) and
+``None`` otherwise; the alert engine then calls
+:meth:`MetadataCache.request_type_count`, which re-reads that one type on a
+task of its own, under the population lock so it cannot interleave with an
+import's reload. A re-read can never double count: it is the full load's
+query restricted to one type.
 """
 
 from __future__ import annotations
@@ -106,7 +132,7 @@ from flightsite.live.events import (
 )
 from flightsite.live.store import LiveStore
 from flightsite.metadata.precedence import ResolvedMetadata
-from flightsite.metadata.repository import AircraftLookup, MetadataRepository
+from flightsite.metadata.repository import AircraftLookup, MetadataRepository, TypeCount
 
 logger = structlog.get_logger(__name__)
 
@@ -154,7 +180,11 @@ class AircraftMetadataView:
     #: set inside its closure gap), and then the trailing-by-one note above
     #: does not hold (issue #360).
     latest_sighting_id: int | None = None
-    #: Unique airframes ever recorded of this aircraft's resolved type.
+    #: Unique airframes ever recorded of this aircraft's resolved type, **as of
+    #: the moment this view was built**: a snapshot for display, frozen until
+    #: the aircraft is next resolved. The alert engine does not read it; it
+    #: asks :meth:`MetadataCache.type_count_including`, which follows the live
+    #: map (issue #364).
     type_count: int | None = None
     #: Display name of the curated operator group (SPEC §38), or ``None`` when
     #: the exact operator matched no group. The exact operator is on
@@ -219,6 +249,8 @@ class MetadataCache:
         "_subscription",
         "_task",
         "_type_counts",
+        "_type_counts_loaded",
+        "_type_refreshes",
     )
 
     def __init__(
@@ -235,7 +267,13 @@ class MetadataCache:
         self._on_resolved = on_resolved
 
         self._entries: dict[str, AircraftMetadataView] = {}
-        self._type_counts: dict[str, int] = {}
+        self._type_counts: dict[str, TypeCount] = {}
+        # False until the first full load: before it, every type count is
+        # unknown rather than zero (issue #364).
+        self._type_counts_loaded = False
+        # One-type re-reads in flight, keyed by type so a type is never read
+        # twice at once however many airframes ask.
+        self._type_refreshes: dict[str, asyncio.Task[None]] = {}
         self._subscription: EventSubscription | None = None
         self._task: asyncio.Task[None] | None = None
         self._populations = 0
@@ -295,18 +333,57 @@ class MetadataCache:
         entry = self._entries.get(icao)
         return None if entry is None else entry.sighting_count
 
-    def type_count(self, type_code: str) -> int:
-        """Unique airframes ever recorded of ``type_code``.
+    def type_count(self, type_code: str) -> int | None:
+        """Unique airframes ever recorded of ``type_code``, as the map holds it.
 
-        Zero for an unseen type, which is the truthful answer: the map holds
-        every type the receiver has ever recorded, so absence is a count of
-        none rather than a missing entry.
+        Zero for a type absent from the map: the map holds every type the
+        receiver had recorded when it was read, so absence is a count of none
+        rather than a missing entry. ``None`` before the map's first load,
+        when nothing is known yet. A display figure; the alert engine asks
+        :meth:`type_count_including` instead.
         """
-        return self._type_counts.get(type_code, 0)
+        if not self._type_counts_loaded:
+            return None
+        entry = self._type_counts.get(type_code)
+        return 0 if entry is None else entry.airframes
 
     def type_counts(self) -> Mapping[str, int]:
         """A snapshot of the resident type-count map."""
-        return dict(self._type_counts)
+        return {code: entry.airframes for code, entry in self._type_counts.items()}
+
+    def type_count_including(self, type_code: str, aircraft_id: int) -> int | None:
+        """``type_code``'s airframe count, if it already includes ``aircraft_id``.
+
+        ``None`` (unknown) before the map's first load, and whenever the
+        type's entry was read before that airframe's ``aircraft`` row
+        committed, i.e. its mark is below the id. The caller then calls
+        :meth:`request_type_count`, and the answer after the re-read includes
+        the airframe. Pure memory, like every other lookup here. See the
+        module docstring's "Type counts between imports".
+        """
+        if not self._type_counts_loaded:
+            return None
+        entry = self._type_counts.get(type_code)
+        if entry is None or entry.through_aircraft_id < aircraft_id:
+            return None
+        return entry.airframes
+
+    def request_type_count(self, type_code: str) -> None:
+        """Re-read ``type_code``'s count soon, on a task of the cache's own.
+
+        Never awaits and never touches SQLite on the caller's task, so the
+        alert engine can ask from its evaluation pass. A request while the
+        type is already being re-read, or before the cache has started and
+        made its first full load (which covers it anyway), is a no-op.
+        """
+        if not self.running or not self._type_counts_loaded:
+            return
+        if type_code in self._type_refreshes:
+            return
+        self._idle.clear()
+        self._type_refreshes[type_code] = asyncio.create_task(
+            self._refresh_type_count(type_code), name="flightsite-metadata-type-count"
+        )
 
     # -------------------------------------------------------------- lifecycle
 
@@ -335,6 +412,13 @@ class MetadataCache:
 
     async def stop(self) -> None:
         """Stop the population task and release the subscription. Idempotent."""
+        refreshes = list(self._type_refreshes.values())
+        self._type_refreshes.clear()
+        for refresh in refreshes:
+            refresh.cancel()
+        for refresh in refreshes:
+            with contextlib.suppress(asyncio.CancelledError):
+                await refresh
         task, self._task = self._task, None
         if task is not None and not task.done():
             task.cancel()
@@ -355,9 +439,12 @@ class MetadataCache:
         (:func:`tests.metadata.conftest.settle` is what does that). Tests wait
         on this rather than sleeping, which is what makes the latency
         measurement measure the cache rather than a polling interval
-        (``docs/TEST_STRATEGY.md`` §3).
+        (``docs/TEST_STRATEGY.md`` §3). A type-count re-read
+        (:meth:`request_type_count`) counts as work too.
         """
         await self._idle.wait()
+        while self._type_refreshes:
+            await asyncio.gather(*self._type_refreshes.values(), return_exceptions=True)
 
     # ------------------------------------------------------------ invalidation
 
@@ -407,7 +494,7 @@ class MetadataCache:
                     error_type=type(exc).__name__,
                 )
             finally:
-                if subscription.pending == 0:
+                if subscription.pending == 0 and not self._type_refreshes:
                     self._idle.set()
 
     def _collect(self, first: LiveEvent, subscription: EventSubscription) -> list[str]:
@@ -535,6 +622,36 @@ class MetadataCache:
 
     async def _reload_type_counts(self) -> None:
         self._type_counts = await self._repository.load_type_counts()
+        self._type_counts_loaded = True
+
+    async def _refresh_type_count(self, type_code: str) -> None:
+        """Re-read one type's count and mark (issue #364).
+
+        Under the population lock, so a re-read cannot land between an
+        import's clear and its reload carrying a pre-import figure, nor after
+        the reload carrying a stale one.
+        """
+        try:
+            async with self._lock:
+                entry = await self._repository.load_type_count(type_code)
+                if entry is None:
+                    self._type_counts.pop(type_code, None)
+                else:
+                    self._type_counts[type_code] = entry
+        except Exception as exc:
+            # A failed re-read leaves the count unknown for the airframe that
+            # asked; its next evaluation asks again.
+            logger.warning(
+                "metadata_cache_type_count_error",
+                type_code=type_code,
+                error=str(exc),
+                error_type=type(exc).__name__,
+            )
+        finally:
+            self._type_refreshes.pop(type_code, None)
+            subscription = self._subscription
+            if not self._type_refreshes and (subscription is None or subscription.pending == 0):
+                self._idle.set()
 
 
 __all__ = [

@@ -43,8 +43,9 @@ live set. That is still bounded by the live set, and it stays inside the
 ≤50 ms/500-aircraft budget above, which is measured on a full live set.
 
 The re-evaluation set is the aircraft whose metadata the cache had not resolved,
-or whose sighting the persistence worker had not given ids yet, when they were
-last looked at. Every condition is a requirement and an unknown input fails
+whose sighting the persistence worker had not given ids yet, or whose resolved
+type the cache had not yet counted them in (issue #364), when they were last
+looked at. Every condition is a requirement and an unknown input fails
 it (:mod:`flightsite.alerts.evaluator`), so a military aircraft must not be
 decided against on the half-second before its classification arrives. Keeping
 the set explicit rather than re-scanning the live set is what keeps "no full
@@ -210,6 +211,13 @@ class AircraftAlertState:
     #: comes out one high — and an aircraft that then never updates again must
     #: still get its rarity answered with the right figure (issue #360).
     awaiting_sighting: bool = True
+    #: True while this airframe has a resolved type but the cache's count of
+    #: that type did not yet include it at the last evaluation — its
+    #: ``aircraft`` row is newer than the type's last read (issue #364). A
+    #: re-evaluation reason like the two above: the cache re-reads the type on
+    #: request, and an aircraft that never updates again must still have its
+    #: ``rare_type`` question answered once the count includes it.
+    awaiting_type_count: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -272,10 +280,15 @@ def subject_for(
       it, and adding one would count it twice.
 
     ``type_aircraft_here`` is distinct airframes of this type ever recorded,
-    floored at one because *this* aircraft is one of them: the resident type
-    map is rebuilt when a metadata import completes rather than continuously,
-    so a type first heard since the last import legitimately reads zero, and a
-    floor of one is the truthful minimum rather than a guess.
+    **including this one** (:func:`_type_aircraft_here`): ``None`` until the
+    worker has committed this airframe's ``aircraft`` row *and* the cache's
+    count of the type has been read since. Before slice 128 the type map was
+    re-read only at start and on import, so a type first heard since then read
+    zero, was floored to one, and every airframe of it matched a ``rare_type``
+    rule (issue #364). Now an unknown count fails the condition, the engine
+    asks the cache to re-read the type, and the airframe stays in the
+    re-evaluation set until the answer includes it. No floor is needed: a
+    count that includes this airframe is at least one by construction.
     """
     record = live.get(icao)
     if record is None:
@@ -283,7 +296,7 @@ def subject_for(
     view = metadata.get(icao)
     resolved = None if view is None else view.metadata
     active = persistence.sighting_for(icao)
-    type_count = None if view is None else view.type_count
+    type_code = None if resolved is None else resolved.type_code
     position = record.position
     return AlertSubject(
         icao=icao,
@@ -302,12 +315,12 @@ def subject_for(
         longitude=None if position is None else position.longitude,
         callsign=record.callsign,
         classification=view.classification if view is not None else _UNKNOWN_CLASSIFICATION,
-        type_code=None if resolved is None else resolved.type_code,
+        type_code=type_code,
         model=None if resolved is None else resolved.model,
         registration=None if resolved is None else resolved.registration,
         watchlists=watchlists.matches(icao),
         sightings_here=_sightings_here(view, active),
-        type_aircraft_here=None if type_count is None else max(1, type_count),
+        type_aircraft_here=_type_aircraft_here(metadata, type_code, active),
         metadata_resolved=view is not None,
     )
 
@@ -326,6 +339,20 @@ def _sightings_here(view: AircraftMetadataView | None, active: ActiveSighting | 
         and active.sighting_id == view.latest_sighting_id
     )
     return max(count, 1) if counted else count + 1
+
+
+def _type_aircraft_here(
+    metadata: MetadataCache, type_code: str | None, active: ActiveSighting | None
+) -> int | None:
+    """Airframes of ``type_code`` recorded here including this one, or ``None``.
+
+    ``None`` without a resolved type, before the worker has committed this
+    airframe's row (no ``aircraft_id`` yet), and while the cache's count of the
+    type predates that row. See :func:`subject_for`.
+    """
+    if type_code is None or active is None or active.aircraft_id is None:
+        return None
+    return metadata.type_count_including(type_code, active.aircraft_id)
 
 
 class AlertEngine:
@@ -659,11 +686,16 @@ class AlertEngine:
                 continue
             else:
                 wanted[event.icao] = None
-        # The repair pass: aircraft whose metadata was still unresolved, or
-        # whose sighting had no ids yet, when they were last looked at. See
-        # the module docstring.
+        # The repair pass: aircraft whose metadata was still unresolved, whose
+        # sighting had no ids yet, or whose type count did not include them
+        # yet, when they were last looked at. See the module docstring.
         for icao, state in self._states.items():
-            if state.awaiting_metadata or state.awaiting_sighting or state.pending:
+            if (
+                state.awaiting_metadata
+                or state.awaiting_sighting
+                or state.awaiting_type_count
+                or state.pending
+            ):
                 wanted.setdefault(icao, None)
         return list(wanted)
 
@@ -742,6 +774,18 @@ class AlertEngine:
             state.sighting_id = sighting_id
         state.awaiting_metadata = not subject.metadata_resolved
         state.awaiting_sighting = sighting_id is None
+        # A resolved type whose count does not include this airframe yet
+        # (issue #364). Once the row has ids, ask the cache to re-read the
+        # type; before that, `awaiting_sighting` already brings it back.
+        state.awaiting_type_count = (
+            subject.type_code is not None and subject.type_aircraft_here is None
+        )
+        if (
+            state.awaiting_type_count
+            and subject.type_code is not None
+            and subject.aircraft_id is not None
+        ):
+            self._metadata.request_type_count(subject.type_code)
         return state
 
     # --------------------------------------------------------- the write leg
