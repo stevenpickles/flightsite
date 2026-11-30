@@ -264,7 +264,9 @@ schema. Delivered incrementally starting with slice 010.
     "db_errors": 0,
     "enrichment_failures": 0,
     "ws_disconnects": 0,
-    "live_events_dropped": 0
+    "live_events_dropped": 0,
+    "feeder_poll_failures": 0,
+    "query_budget_aborts": 0
   },
   "demo": false
 }

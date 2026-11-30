@@ -15,8 +15,11 @@ Slice 110 (`docs/design/110-sightings-query-cost.md`) made most list sorts sub-s
 it could not make the text sorts cheap. `tail`, `aircraft_type` and `operator` on
 `/api/v1/sightings` look up every sighting in range in `aircraft` and
 `aircraft_metadata_resolved`, and no index on `sightings` can serve a key that lives in
-another table. At fermi's rate (~4M sightings in three years) a Since T0 `tail` sort is
-about 11.6 s on a Pi 5 and an estimated 23–35 s on a Pi 4. A long window is worse, not
+another table. At fermi's rate (~4M sightings in three years), slice 110 estimated a Since T0
+`tail` sort at about 11.6 s on a Pi 5 and 23–35 s on a Pi 4. Those figures scale the
+*desktop* measurement (design doc §3). Extrapolating slice 122's *fermi* measurement
+instead gives about 6 s on the Pi 5 (design doc §5). Both are estimates; neither is a
+Pi 4 measurement. A long window is worse, not
 better: the lookups arrive in time order. Page 1 polls every 30 s, so one open tab could
 keep a read connection busy most of every minute. Slice 110 shipped a client-side pause
 (auto-refresh stops after a response slower than 2 s). That does not protect the server
@@ -49,10 +52,13 @@ key kept on `aircraft`.
 2. **One deadline per request.** The deadline is fixed when the session starts and spans
    every statement it runs, so `/aircraft`'s count query gets no fresh allowance after its
    page query.
-3. **Clearing.** On exit the holder is neutralised synchronously first
+3. **Clearing.** The arming call itself sits inside the `try` whose `finally` clears it.
+   If the request is cancelled while `set_progress_handler(handler, …)` is in flight,
+   aiosqlite's thread may still install the handler, and the `finally` must still
+   neutralise it. On exit the holder is neutralised synchronously first
    (`deadline = None`), then the handler is removed best-effort
-   (`set_progress_handler(None, 0)`). If that removal is cancelled or fails, the pooled
-   connection keeps an inert handler that never interrupts, and the next budgeted
+   (`set_progress_handler(None, 0)`). If arming or removal is cancelled or fails, the
+   pooled connection keeps an inert handler that never interrupts, and the next budgeted
    session on that connection overwrites it. An interrupted read leaves the connection
    usable: SQLite resets the statement and the connection goes back to the pool.
 4. **Detection by error code.** The session catches `sqlalchemy.exc.OperationalError`
@@ -93,6 +99,11 @@ key kept on `aircraft`.
 - On fermi today (Pi 5, ~379k sightings) the slowest budgeted request measures 2.6 s,
   well inside the default. The budget is the bound for larger histories and slower
   hardware. No Pi 4 was measured; the budget bounds the worst case on any hardware.
+- At fermi's rate, the year-window text sorts on `/sightings` (`tail`, `aircraft_type`,
+  `operator`) reach the 10 s default at about a year of history: extrapolated from
+  fermi's measurement, ~9 s at 1.3M sightings in the window. From then on those
+  requests may answer 503 on fermi itself, and the page will say to narrow the window
+  or sort by time.
 - A Since T0 text sort on a large enough history on a Pi 4 will now answer 503 where it
   used to answer slowly. That is the intended trade: the page says to narrow the window
   or change the sort, and the pool stays free for everyone else.

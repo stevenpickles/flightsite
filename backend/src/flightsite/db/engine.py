@@ -180,8 +180,11 @@ async def _statement_budget(session: AsyncSession, budget_s: float) -> AsyncIter
     def handler() -> int:
         return 1 if deadline.passed() else 0
 
-    await driver.set_progress_handler(handler, PROGRESS_HANDLER_OPCODES)
     try:
+        # Inside the `try`: if this await is cancelled, aiosqlite's thread may
+        # still install the handler, and only the `finally` below can make it
+        # inert again.
+        await driver.set_progress_handler(handler, PROGRESS_HANDLER_OPCODES)
         yield
     except OperationalError as exc:
         if _is_interrupt(exc) and deadline.passed():

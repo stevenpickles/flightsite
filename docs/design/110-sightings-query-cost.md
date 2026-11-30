@@ -178,7 +178,8 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
   the cost:
   - **Volume.** fermi's real rate is ~4M sightings in three years, not Scenario A's
     1.64M. A Since T0 `tail` sort is then ≈ 11.6 s on a Pi 5 and an estimated 23–35 s on
-    a Pi 4.
+    a Pi 4. Both figures are desktop-derived estimates; §5 has the fermi measurement and
+    its extrapolation (≈ 6 s).
   - **A long window is no better.** A one-year two-sided window is *worse* than Since T0
     for the text keys: 3.4–3.6 s on the desktop (3.49.1). The lookups arrive in time
     order rather than airframe order (§3).
@@ -306,9 +307,13 @@ of fermi's history.
   Since T0 for every `/sightings` text key, as §3 predicted from the desktop. The lookups
   arrive in time order rather than airframe order.
 - **Headroom.** The slowest request is 2.6 s, about a quarter of the 10 s default.
-  Scaling linearly in sightings (§3's reading), a full year at fermi's rate (~1.3M
-  sightings) puts the year-window text sorts near 9 s, just inside the budget. Since T0
-  at three years (~4M) comes out near 6 s.
+  The following are *fermi extrapolations*, scaling this measurement linearly in
+  sightings. A full year at fermi's rate (~1.3M sightings) puts the year-window text
+  sorts near 9 s, so they reach the 10 s default at about a year of history. Since T0
+  at three years (~4M) comes out near 6 s on the Pi 5. §3's "≈ 11.6 s on a Pi 5" for
+  the same Since T0 case is the *desktop-derived* estimate. fermi's SQLite 3.40.1 ran
+  the Since T0 text sorts faster than the desktop's 3.49/3.54 did (§3, "SQLite 3.40.1"),
+  which accounts for most of the gap.
 - **The seen lists.** `/analytics/aircraft` is grouped per airframe and stays near
   110 ms. `/analytics/types` costs 1.7 s at any window here, because it groups every
   airframe's metadata.

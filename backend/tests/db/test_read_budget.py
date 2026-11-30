@@ -10,6 +10,7 @@ and nothing was raised) instead of hanging it.
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import AsyncIterator
 from pathlib import Path
@@ -162,3 +163,32 @@ async def test_a_handler_left_behind_is_inert(
     async with single_reader.read_session() as session:
         assert await session.scalar(text(_count_to(MEDIUM_ROWS))) == MEDIUM_ROWS
     assert time.monotonic() - started > TINY_BUDGET_S
+
+
+async def test_a_cancellation_while_arming_leaves_the_handler_inert(
+    single_reader: Database, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Cancelled on the arming await, after aiosqlite installed the handler.
+
+    The deadline must still be neutralised, or the pooled connection would
+    later interrupt unbudgeted statements with a raw ``SQLITE_INTERRUPT``.
+    """
+    async with single_reader.read_session() as session:
+        driver = (await (await session.connection()).get_raw_connection()).driver_connection
+    assert driver is not None
+    real = driver.set_progress_handler
+
+    async def arm_then_cancel(handler: object, n: int) -> None:
+        await real(handler, n)
+        if handler is not None:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(driver, "set_progress_handler", arm_then_cancel)
+    with pytest.raises(asyncio.CancelledError):
+        async with single_reader.read_session(budget_s=TINY_BUDGET_S) as session:
+            await session.scalar(text("SELECT 1"))
+    monkeypatch.undo()
+
+    # Well past the tiny budget, on the same (only) connection, unbudgeted.
+    async with single_reader.read_session() as session:
+        assert await session.scalar(text(_count_to(MEDIUM_ROWS))) == MEDIUM_ROWS
