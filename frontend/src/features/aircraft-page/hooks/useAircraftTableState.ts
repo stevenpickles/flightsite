@@ -1,7 +1,7 @@
 /**
  * The Aircraft page's sort/order/page state, backed directly by the URL
  * (roadmap slice 029: "URL-persisted sort/page"). Unlike the live filters
- * (`useFilterUrlSync`), there is no separate store to keep in sync — the URL
+ * (`useLiveMapUrlSync`), there is no separate store to keep in sync — the URL
  * *is* the state, read fresh on every render and written with `replace` so
  * paging/sorting never grows the browser history stack.
  */

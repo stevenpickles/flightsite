@@ -38,7 +38,7 @@ export interface FilterState {
   setHideStale: (value: boolean) => void;
   setLiveSetQuery: (query: string) => void;
   /** Wholesale replacement — used to restore filters parsed from the URL
-   * on load (`hooks/useFilterUrlSync.ts`). */
+   * on load (`hooks/useLiveMapUrlSync.ts`). */
   replaceFilters: (filters: LiveFilters) => void;
   clearAll: () => void;
 }

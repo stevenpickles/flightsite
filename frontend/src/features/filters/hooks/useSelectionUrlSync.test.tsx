@@ -7,12 +7,12 @@ import {
 } from "react-router-dom";
 import { beforeEach, describe, expect, it } from "vitest";
 
-import { useSelectionUrlSync } from "@/features/filters/hooks/useSelectionUrlSync";
+import { useLiveMapUrlSync } from "@/features/filters/hooks/useLiveMapUrlSync";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 
 function TestHost() {
-  useSelectionUrlSync();
+  useLiveMapUrlSync();
   const [searchParams] = useSearchParams();
   return <div data-testid="query">{searchParams.toString()}</div>;
 }
@@ -30,7 +30,7 @@ beforeEach(() => {
   useMapFocusRequestStore.getState().clearFocus();
 });
 
-describe("useSelectionUrlSync", () => {
+describe("useLiveMapUrlSync", () => {
   it("selects the aircraft named in the URL on mount", () => {
     renderHost("/?selected=aaaaaa");
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");

@@ -4073,6 +4073,31 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "138"
+    title: "A notification click from another page leaves ?selected= in the Live Map URL"
+    phase: 9
+    branch: "138-selected-url-after-notification"
+    status: merged
+    depends_on: ["133"]
+    objective: "After a notification click from another route the Live Map selected and focused the aircraft but the URL stayed at / without ?selected=<icao>, so a reload or shared link lost the selection (#392). Make the URL carry the selection."
+    scope:
+      - "frontend/src/features/filters/hooks/useLiveMapUrlSync.ts: one combined store-to-URL write replaces useFilterUrlSync and useSelectionUrlSync; the root cause was two functional setSearchParams updaters in the same tick starting from the same stale query string, the last winning (not a race with navigateTo)"
+      - "LiveMapPage mounts the single hook; hook, selection and filter tests retargeted; module docs corrected"
+    out_of_scope:
+      - "useFocusSelectedAircraft.ts and the camera behaviour (slice 139)"
+      - "any change to the notification click path in dispatch.ts"
+    acceptance_criteria:
+      - "after a notification click from /analytics the Live Map URL is /?selected=<icao>"
+      - "filter and selection URL round-tripping, replace-not-push and unrelated-param preservation are unchanged"
+    required_tests: ["vitest (filters hooks, LiveMapPage)"]
+    expected_artifacts:
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.ts
+      - frontend/src/features/filters/hooks/selectionUrlAfterNavigation.test.tsx
+      - frontend/src/pages/LiveMapPage.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Follows #391 (slice 133). Reproduced first with a createMemoryRouter test that failed before the fix."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
