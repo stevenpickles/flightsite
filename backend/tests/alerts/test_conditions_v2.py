@@ -121,7 +121,7 @@ def v1_reference(conditions: dict[str, Any], s: AlertSubject) -> bool:
     if conditions.get("watchlist_any") and not s.watchlists:
         return False
     rare = conditions.get("rare_aircraft")
-    if rare is not None and s.sightings_here > rare["max_sightings"]:
+    if rare is not None and (s.sightings_here is None or s.sightings_here > rare["max_sightings"]):
         return False
     rare_type = conditions.get("rare_type")
     if rare_type is not None and (

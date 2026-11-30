@@ -3740,6 +3740,40 @@ slices:
     risk_level: low
     notes: "Closes #358."
 
+  - id: "125"
+    title: "Rarity alerts: an unresolved airframe is not first-ever"
+    phase: 9
+    branch: "125-rarity-alert-false-matches"
+    status: merged
+    depends_on: ["121"]
+    objective: "Stop the First-ever and Locally rare rules matching airframes already recorded here: a rarity count the metadata cache has not resolved yet is unknown and fails the condition, and the deferred evaluation then uses the real count, firing once per sighting."
+    scope:
+      - "alerts/engine.py: sightings_here is None while the cache has not resolved the airframe; once resolved it is the cache's count plus one, or the count itself when the cache read it after the worker opened this sighting"
+      - "alerts/evaluator.py and model.py: a rare_aircraft condition fails on an unknown count"
+      - "metadata repository/cache/service: carry the airframe's latest sighting id beside sighting_count so the engine can tell whether the count already includes the open sighting"
+      - "alerts/engine.py: an aircraft whose sighting has no ids yet stays in the re-evaluation set, so a count read between the worker's commit and its id assignment is re-answered"
+      - "regression tests for the appear-before-resolution ordering, exactly-once firing, locally_rare thresholds, a cache resolved after the sighting opened, a return inside the closure gap, a restart-recovered sighting and the commit-to-id window"
+    out_of_scope:
+      - "rewriting or deleting historical alert_matches (a clean-up is proposed in the PR only)"
+      - "re-validating pending proposals of non-rarity rules"
+    acceptance_criteria:
+      - "an airframe with earlier sightings never matches max_sightings=1, whether it is evaluated before or after the cache resolves"
+      - "a genuinely new airframe matches First-ever exactly once per sighting; locally_rare thresholds hold at and around the boundary"
+      - "GET /api/v1/analytics/rarity and the alert condition count the same sightings"
+    required_tests: [targeted pytest for tests/alerts and tests/metadata, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/alerts/evaluator.py
+      - backend/src/flightsite/alerts/model.py
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/repository.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/tests/alerts/test_engine.py
+      - backend/tests/alerts/test_evaluator.py
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #360."
+
 
 
 
