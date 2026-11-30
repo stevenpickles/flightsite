@@ -3641,6 +3641,35 @@ slices:
     risk_level: low
     notes: "Closes #348."
 
+  - id: "126"
+    title: "Alerts: data migration removing the false rarity matches recorded by #360"
+    phase: 9
+    branch: "126-purge-false-rarity-matches"
+    status: planned
+    depends_on: ["125"]
+    objective: "Remove, by Alembic data migration rev 0021, every rare_aircraft alert match bug #360 recorded for an airframe already seen at least max_sightings times, with the sighting events, activity events, sightings.max_alert_severity and analytics rollups derived from them."
+    scope:
+      - "rev 0021 (down_revision 0020): select rule matches whose rule has $.rare_aircraft.max_sightings and whose airframe's sightings strictly earlier (started_ms, id) number at least it; built-in matches never touched"
+      - "per affected sighting, in bounded batches: delete the matches' alert_triggered activity events (dedupe key + match_id), reconcile the alert_matched/alert_severity_upgraded sighting events to what the engine would have written for the surviving matches, recompute max_alert_severity, delete the matches"
+      - "drop the analytics rollup watermark when anything was purged, so the startup repair rebuilds daily_stats.interesting from the corrected sightings"
+      - "downgrade is a documented no-op; caveats (edited thresholds, deleted rules, VACUUM, backup first) in docs/DATA_MODEL.md and docs/INSTALL.md"
+      - "migration tests in the tests/db style; timing and counts on a copy of the production database"
+    out_of_scope:
+      - "the engine fix (slice 125)"
+      - "browser notifications or webhooks already delivered"
+    acceptance_criteria:
+      - "exactly the false rarity matches and their derived rows are gone; true First-ever/Locally rare, built-in and other-rule matches are untouched"
+      - "the migration is resumable and idempotent, and memory-bounded on a Pi"
+    required_tests: [tests/db/test_migration_0021_purge_false_rarity_matches.py, tests/db/test_migrations.py, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/db/migrations/versions/rev_0021_purge_false_rarity_matches.py
+      - backend/tests/db/test_migration_0021_purge_false_rarity_matches.py
+      - docs/DATA_MODEL.md
+      - docs/INSTALL.md
+    preferred_agent: opus
+    risk_level: high
+    notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
