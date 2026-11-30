@@ -4073,6 +4073,27 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "136"
+    title: "WebKit wheel timeout in 08-history-scroll on the Live Map"
+    phase: 9
+    branch: "136-webkit-wheel-flake"
+    status: planned
+    depends_on: ["134"]
+    objective: "Issue #394: tests/08-history-scroll.spec.ts '/ scrolls inside <main>, never the document' intermittently times out in WebKit inside mouse.wheel. On '/', <main> is the full-height map with nothing to scroll, so 40 wheel notches zoom the MapLibre canvas 40 times under software GL. Fix the test structurally."
+    scope:
+      - "e2e/tests/08-history-scroll.spec.ts: the 'a page has one scrollbar' block scrolls <main> to its end through the scroll API instead of the mouse wheel"
+    out_of_scope:
+      - "any app change; the 'long pages scroll to their end' wheel tests are unchanged"
+    acceptance_criteria:
+      - "the block still asserts the document never overflows, before and after <main> is scrolled to its end"
+      - "no mouse.wheel on the Live Map in that block"
+      - "08-history-scroll.spec.ts passes on WebKit under --repeat-each 60 in CI"
+    required_tests: ["e2e (08-history-scroll, WebKit repeat run in CI)"]
+    expected_artifacts:
+      - e2e/tests/08-history-scroll.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #394."
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
