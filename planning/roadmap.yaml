@@ -3591,7 +3591,7 @@ slices:
     title: "Read-statement budget for the slow list queries"
     phase: 9
     branch: "122-read-statement-budget"
-    status: planned
+    status: merged
     depends_on: ["110"]
     objective: "Bound what one list request can cost the read pool: a per-request SQLite progress-handler budget on /sightings, /aircraft and the two seen lists, answered as 503 query_budget_exceeded, with the Sightings and Aircraft pages saying what to change and pausing auto-refresh (issue #321, ADR-0020)."
     scope:
