@@ -20,7 +20,7 @@
  * Since roadmap slice 082, the header also carries `ShareControls` — Copy
  * link, `navigator.share`, and a QR popover — reading the current address
  * bar URL (`useCurrentUrl`), which already carries this selection as
- * `?selected=<icao>` via `useSelectionUrlSync`.
+ * `?selected=<icao>` via `useLiveMapUrlSync`.
  *
  * On a phone (`placement="docked"`, roadmap slice 084) the panel is a
  * draggable bottom sheet inside the Live Map's bottom dock rather than the
@@ -141,7 +141,7 @@ export function AircraftDetailPanel({
   const lastKnownOnMap =
     selectedIcao !== null && visibleIcaos.has(selectedIcao);
   const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
-  // The URL already carries `?selected=<icao>` via `useSelectionUrlSync`
+  // The URL already carries `?selected=<icao>` via `useLiveMapUrlSync`
   // (mounted once at `LiveMapPage`), so sharing this panel is just sharing
   // the address bar (roadmap slice 082).
   const shareUrl = useCurrentUrl();
