@@ -482,6 +482,30 @@ Database migrations run automatically at startup. Take a backup first if you are
 upgrading across more than a patch release —
 see [BACKUP.md](BACKUP.md#before-upgrading).
 
+### 8.1 The upgrade that removes the false rarity alerts (rev 0021)
+
+Builds before the fix for issue #360 recorded a "First-ever aircraft" and a "Locally
+rare aircraft" match for almost every sighting. The first start of a build that
+contains migration 0021 deletes those matches permanently, along with their
+activity-feed entries and sighting-timeline events, and recomputes each sighting's
+alert severity. [DATA_MODEL.md §4.3.1](DATA_MODEL.md#431-purge-of-the-false-rarity-matches-rev-0021-slice-126)
+says exactly what is deleted.
+
+- **Take a backup first.** The migration cannot be undone except from a backup:
+  `docker compose exec -T flightsite-backend flightsite-backup create`.
+- **Expect a slow first start.** On a database with months of history the migration
+  can take several minutes on a Pi, and the backend does not answer health checks
+  until it finishes. If `docker compose up -d` gives up waiting and reports the
+  backend unhealthy, wait for `docker compose logs flightsite-backend` to show the
+  `Purged ... false rarity alert matches` line, then run `docker compose up -d` again.
+  If the container is stopped part way, the next start finishes the job.
+- **The analytics rebuild.** Straight after the migration, the same start rebuilds
+  every day of the analytics rollups so that the "interesting" counts match. That
+  takes seconds: 90 days took 10 s on a desktop.
+- **Optional: get the space back.** Deleted rows leave free pages in the database
+  file. To return them to the filesystem, stop the stack and run `VACUUM` on the
+  database. This is optional; SQLite reuses the free pages either way.
+
 ---
 
 ## 9. Troubleshooting

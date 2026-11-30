@@ -602,6 +602,50 @@ Only that client can say so, so it is written by the frontend through
 `POST /api/internal/alerts/matches/{id}/notified` (`docs/API.md` §5) and never by the
 server on broadcast. The transition runs one way, `0` → `1`, and is idempotent.
 
+#### 4.3.1 Purge of the false rarity matches (rev 0021, slice 126)
+
+Until slice 125 (issue #360) the engine evaluated a sighting before the metadata cache
+had resolved its airframe, and read the missing rarity count as "never seen here".
+So every sighting matched every `rare_aircraft` rule, including the shipped
+"First-ever aircraft" (`max_sightings` 1) and "Locally rare aircraft" (2). Rev 0021
+deletes that history, with the owner's approval. It is data only, with no schema
+change:
+
+- **Selected:** a *rule* match whose rule has
+  `json_extract(conditions_json, '$.rare_aircraft.max_sightings')` and whose airframe
+  has at least that many sightings strictly earlier than the matched one, ordered by
+  `(started_ms, id)`. Conditions are ANDed, so this is enough whatever else the rule
+  checks. Built-in matches (`builtin_key`) are never selected.
+- **Deleted:** the match, and its `alert_triggered` activity event (dedupe key
+  `alert_triggered:{rule_id}:{sighting_id}`, with a payload `match_id` equal to the
+  match's id or absent, as on events from before issue #104).
+- **Reconciled:** the sighting's `alert_matched` / `alert_severity_upgraded` events
+  are made what `apply_alert_severity` would have written for the surviving matches.
+  Events are tied to matches by `(ts_ms, reason)`. A surviving upgrade that is now the
+  first alert event is retyped `alert_matched`. A surviving same-severity match that
+  wrote no event gets its `alert_matched`. An event with no match row (a deleted rule's)
+  stays, and its severity still counts.
+- **Recomputed:** `sightings.max_alert_severity`, the highest remaining severity by
+  rank, or `NULL`. The `analytics_rollup_through_day` watermark is deleted, so the next
+  startup rebuilds every `daily_stats` row, including `interesting`, from the corrected
+  sightings (§10). Nothing else stores a count of matches.
+
+Caveats:
+
+- A rule whose threshold was edited is judged at its **current** `max_sightings`.
+- A deleted rule's matches went with the rule. Its events are kept as above.
+- Notifications and webhooks already delivered cannot be recalled. A deleted match's
+  `notified` flag goes with its row.
+- The freed pages stay in the file. `VACUUM` (with the stack stopped) returns them to
+  the filesystem. It is optional.
+- The downgrade is a no-op. The history can be restored only from a backup, so take
+  one first ([BACKUP.md](BACKUP.md#before-upgrading)).
+
+The run is resumable and idempotent. Each batch deletes its matches last, so an
+interrupted run finds the same work left, and a second run selects nothing. On a copy
+of a production database (1.3 GB, 378,505 sightings, 678,318 false matches of 754,155)
+it took about a minute on a desktop x86-64 with NVMe.
+
 ---
 
 ## 5. Activity & milestones (slice 035)
@@ -1239,3 +1283,4 @@ field names; ingest normalizes before anything is persisted.
 | 083 | `ix_amr_registration_nocase`, `ix_amr_operator_nocase`, `ix_sightings_callsign`, `ix_sightings_callsign_first` (rev 0018 — four indexes for the list pages' `q` search, no data movement) |
 | 086 | `aircraft` gains `emitter_category` (rev 0019 — one nullable `TEXT` column by plain `ADD COLUMN`, no rebuild, no data movement; the downgrade drops it the same way) |
 | 087 | `range_by_bearing_band_daily` (rev 0020 — one new `WITHOUT ROWID` table, no backfill and no data movement; history starts on upgrade; §6.3.1) |
+| 126 | no table: rev 0021 is a data migration deleting the false rarity `alert_matches` of issue #360 with their activity and sighting events, recomputing `sightings.max_alert_severity` and marking the rollups for rebuild (§4.3.1) |
