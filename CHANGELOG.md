@@ -5,6 +5,86 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.17.0] — 2026-11-29
+
+Alerts you can trust again, and list queries that cannot run away. The "First-ever
+aircraft" and "Locally rare aircraft" rules had matched nearly every sighting since the
+first deployment; the engine now waits for an airframe's real sighting count, and an
+upgrade migration removes the false matches already recorded. Clicking an alert
+notification now brings the aircraft into view on the Live Map, and the four list
+queries behind the Sightings and Aircraft pages stop after a time budget instead of
+tying up the database. One data migration (revision 0021).
+
+### Added
+- **Read-statement budget for list queries** (#321; ADR-0020): `/api/v1/sightings`,
+  `/api/v1/aircraft`, `/api/v1/analytics/aircraft` and `/api/v1/analytics/types` stop a
+  query after `history.query_budget_s` seconds (new optional setting; default 10, range
+  1–120, read on every request, no restart needed) and answer `503` with error code
+  `query_budget_exceeded`. The Sightings and Aircraft pages say which change will help,
+  do not retry, and pause auto-refresh; the Aircraft page gains the slow-response pause
+  the Sightings page already had. Aborts are counted as `query_budget_aborts` in
+  `/api/v1/health` and diagnostics. Measured on the reference Pi 5 (378k sightings), the
+  slowest of these sorts take about 2.6 s; a Pi 4 has not been measured.
+- **Last known position on the Live Map** (#358): a selected aircraft whose live record
+  has no position yet shows a dimmed marker at the last point of its current sighting,
+  labelled with its age, and the detail panel shows a matching "Last known position" row
+  (or says the marker is hidden by the current filters).
+
+### Fixed
+- **Rarity alerts fired for aircraft seen many times before** (#360): an airframe whose
+  sighting count the rarity cache had not loaded yet was treated as never seen, so
+  "First-ever aircraft" and "Locally rare aircraft" matched almost every sighting (about
+  4,000 false matches a day on the reference install), flooding the Interesting list,
+  browser notifications, the webhook and the "interesting" counts. Rarity conditions now
+  wait for the real count and fire exactly once for a genuinely new airframe.
+- **Clicking an alert notification did not show the aircraft** (#358): the click now
+  moves the map to the aircraft (its current position, else its last known one, else as
+  soon as its first position arrives; panning or zooming cancels the wait). The
+  "Live now — view on map" link and rows in the non-positioned list do the same.
+- Two Alerts buttons now have accessible names that contain their visible text (#351;
+  WCAG 2.5.3): "Add rule: <template> template" and "Edit <rule>" / "Close <rule> editor".
+
+### Changed
+- **Removal of false rarity matches already recorded** (#360; migration 0021): deletes
+  "First-ever" and "Locally rare" matches for airframes that already had enough earlier
+  sightings, with their Activity entries and sighting alert events, recomputes each
+  sighting's alert level, and rebuilds the daily analytics. Genuine matches and every
+  other rule's matches are kept. On the reference install this removes about 678,000
+  matches; "interesting" sightings go from about 373,000 to about 48,000. A rule whose
+  threshold was edited is judged at its current threshold. This cannot be undone except
+  by restoring a backup.
+
+### Development
+- Backend tests use Starlette's test client on `httpx2` (a dev-only dependency), and any
+  Starlette deprecation warning now fails the suite (#348). The deprecated
+  `HTTP_422_UNPROCESSABLE_ENTITY` constant is replaced.
+- The accessibility suite scans the Alerts Templates tab and an open rule editor.
+
+### Upgrade notes
+- **Take a backup first** (`flightsite-backup create`) and have free disk space of about
+  the database's size: migration 0021 runs as one transaction, and SQLite's WAL holds
+  every changed page until it commits.
+- **Start the backend on its own first.** The migration takes several minutes on a
+  Raspberry Pi (about 3–5 minutes plus 30–60 s of analytics rebuild for a 1.3 GB
+  database), longer than the backend's health check waits, so a plain
+  `docker compose up -d` gives up and leaves the frontend stopped. Follow
+  `docs/INSTALL.md` §8.1: `docker compose pull`, `docker compose up -d
+  flightsite-backend`, wait for `/api/v1/health` (the log shows a `Purged …` line), then
+  `docker compose up -d`. An interrupted migration rolls back completely and runs again
+  on the next start.
+- `history.query_budget_s` is a new optional key; the default suits most installs.
+- The host SDR watchdog's version moves to 0.17.0 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
+- Optional afterwards: `VACUUM` to return the freed space to the file system.
+
+### Known issues
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #362: selecting an aircraft from the Interesting list, by keyboard or through a
+  `?selected=` link does not yet move the map to it.
+- #364: "Locally rare type" counts go stale between metadata imports.
+- Roadmap 123: when every read connection is busy, a request waits 30 s and then fails
+  with an unmapped 500.
+
 ## [0.16.0] — 2026-11-29
 
 Clean-up release: every open pull request and every actionable issue left after

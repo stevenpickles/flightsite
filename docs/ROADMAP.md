@@ -51,6 +51,7 @@ Releases are prepared on `release/vX.Y.Z` branches from qualified `dev`; the mer
 | v0.14.0 | 9 | SDR dongle re-enumeration hardening: ultrafeeder hot-plug configuration and an optional host watchdog (dead decoder, dongle reappearance / bias tee), plus certifi and frontend audit fixes (slices 103–104; no migration; recorded 2026-11-28) |
 | v0.15.0 | 9 | Outage follow-through: an optional alert webhook, feeders marked not sending while the decoder is down, a Health card and hardening for the host SDR watchdog, sightings query cost, faster parallel backend CI, frontend polish and a dependency refresh (slices 105–113; no migration; recorded 2026-11-29) |
 | v0.16.0 | 9 | Clean-up: aircraft search with a second filter, per-feeder local-decoder override, Health webhook card, transport-error wording, React 19 and two dependency waves (slices 114–119; no migration; recorded 2026-11-29) |
+| v0.17.0 | 9 | Trustworthy alerts and bounded list queries: rarity alerts wait for the real sighting count and migration 0021 removes the false matches already recorded, a notification click brings the aircraft into view, a read-statement budget for the slow list queries, Alerts label-in-name fixes and Starlette's test client on httpx2 (slices 120–122, 124–126; migration 0021; recorded 2026-11-29) |
 | v1.0.0 | 8 | Qualified stable release per SPEC §114 definition of done |
 
 ## Slices
