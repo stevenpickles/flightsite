@@ -18,13 +18,23 @@
  * simply waits.
  *
  * **When a held alert is dropped instead**, never to be shown: when its
- * aircraft leaves the live set (`removed` on the socket, or a snapshot that no
- * longer lists it — the sighting is ending, and it ended with no position);
- * and when its aircraft never appears in the live set at all within
- * {@link NEVER_SEEN_GRACE_MS}, which bounds the map against an event for an
- * airframe the client will never hear about. The alert itself is still
- * recorded — Interesting panel, Alerts history, activity feed — and a dropped
- * one is not reported as notified, because no notification existed.
+ * sighting has ended with no position. The client does not see sightings
+ * close, so it applies the backend's own rule: a sighting closes after
+ * `sighting.close_s` of silence (default 600 s), and silence long enough to
+ * close it is longer than the live set keeps an aircraft (`remove_s`, 60 s).
+ * So leaving the live set is *not* the end: a Mode S contact that goes quiet
+ * for a minute is removed, and may come back, with a position, in the same
+ * sighting (`backend/src/flightsite/live/store.py`). A held alert therefore
+ * survives an absence and is dropped only after its aircraft has been
+ * continuously absent from the live set for the close bound — by then the
+ * sighting has closed. The same bound covers an aircraft never seen at all,
+ * which keeps the map bounded. The alert itself is still recorded —
+ * Interesting panel, Alerts history, activity feed — and a dropped one is not
+ * reported as notified, because no notification existed.
+ *
+ * The bound is read from `useNotificationStore.sightingCloseS`, mirrored from
+ * `config.sighting.close_s` by `configSync.ts`; until the config has loaded it
+ * is the backend default.
  *
  * **Scope: one tab, one page load.** The map is module state, like the dedupe
  * set it sits in front of; a reload forgets what was held, so an aircraft that
@@ -34,25 +44,21 @@
  * a corner case.
  *
  * The live store is subscribed to only while something is held, so an idle
- * tab pays nothing per frame.
+ * tab pays nothing per frame. Absence is timed on those same store changes,
+ * which a connected tab sees about once a second.
  */
 
 import { focusTarget } from "@/features/map/aircraft/lastKnown";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
 import type { ActivityEvent } from "@/lib/api/activity";
-
-/** How long a held alert waits for its aircraft to appear in the live set at
- * all before it is dropped. Generous: the activity feed is flushed on its own
- * interval and normally arrives *after* the aircraft's first delta, so this
- * only ever fires for an event the client will never see an aircraft for. */
-export const NEVER_SEEN_GRACE_MS = 60_000;
 
 interface Held {
   event: ActivityEvent;
-  /** When it was held, for {@link NEVER_SEEN_GRACE_MS}. */
-  heldAt: number;
-  /** Whether the aircraft's live record has been seen since. */
-  seen: boolean;
+  /** When the aircraft was last found missing from the live set after being
+   * present (or since it was held, if it was never there); `null` while it is
+   * present. */
+  absentSince: number | null;
 }
 
 /** ICAO → event id → held alert. Keyed by id within an ICAO so a repeated
@@ -77,6 +83,12 @@ export function canShowOnMap(icao: string): boolean {
   );
 }
 
+/** How long, in milliseconds, an aircraft may be continuously absent from the
+ * live set before its sighting has closed and its held alerts are dropped. */
+function absenceBoundMs(): number {
+  return useNotificationStore.getState().sightingCloseS * 1000;
+}
+
 /**
  * Parks `event` until its aircraft (`icao`) can be shown on the map, then
  * hands it to `onReady` — once. `onReady` is the dispatcher itself, so the
@@ -96,11 +108,9 @@ export function holdUntilPositioned(
     held.set(icao, forIcao);
   }
   if (!forIcao.has(event.id)) {
-    forIcao.set(event.id, {
-      event,
-      heldAt: now,
-      seen: useLiveAircraftStore.getState().aircraft[icao] !== undefined,
-    });
+    const present =
+      useLiveAircraftStore.getState().aircraft[icao] !== undefined;
+    forIcao.set(event.id, { event, absentSince: present ? null : now });
   }
   if (unsubscribe === null) {
     unsubscribe = useLiveAircraftStore.subscribe(() => {
@@ -111,11 +121,12 @@ export function holdUntilPositioned(
 
 /**
  * Releases every held alert whose aircraft can now be shown, and drops the
- * ones whose aircraft has gone. Run on every live-store change while anything
- * is held; exported for tests.
+ * ones whose aircraft has been gone for the sighting-close bound. Run on
+ * every live-store change while anything is held; exported for tests.
  */
 export function recheckHeldNotifications(now: number = Date.now()): void {
   const aircraft = useLiveAircraftStore.getState().aircraft;
+  const bound = absenceBoundMs();
   const ready: ActivityEvent[] = [];
   for (const [icao, forIcao] of held) {
     const present = aircraft[icao] !== undefined;
@@ -128,8 +139,10 @@ export function recheckHeldNotifications(now: number = Date.now()): void {
     }
     for (const [id, entry] of forIcao) {
       if (present) {
-        entry.seen = true;
-      } else if (entry.seen || now - entry.heldAt > NEVER_SEEN_GRACE_MS) {
+        entry.absentSince = null;
+      } else if (entry.absentSince === null) {
+        entry.absentSince = now;
+      } else if (now - entry.absentSince >= bound) {
         forIcao.delete(id);
       }
     }

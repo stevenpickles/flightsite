@@ -469,13 +469,15 @@ reason); clicking should open/select the aircraft in FlightSite where practical.
 > "No position" panel. The owner chose **"Wait for a position"**: a browser
 > notification for an aircraft that has no position when its alert fires is held until
 > the aircraft's first position arrives, then shown, so the click lands on the aircraft.
-> If the sighting ends, or the aircraft leaves the live picture, with no position at
-> all, no browser notification is sent. The alert itself is recorded and listed exactly
-> as before (Interesting panel, activity feed, Alerts history), and the webhook above is
-> unaffected. **Critical** alerts (emergency squawks, §47) are shown at once, position
-> or not: being told promptly matters more than where the click lands. Receiver
-> self-alerts have no aircraft and are never held. A held notification lives in the
-> open tab only; reloading the page forgets it. Implemented in slice 133.
+> If the sighting ends with no position at all, no browser notification is sent. The
+> alert itself is recorded and listed exactly as before (Interesting panel, activity
+> feed, Alerts history), and the webhook above is unaffected. Receiver self-alerts have
+> no aircraft and are never held. A held notification lives in the open tab only;
+> reloading the page forgets it. Implemented in slice 133.
+>
+> **Fable ruling, pending owner confirmation (2026-11-30).** Critical-severity alerts
+> (such as emergency squawks, §47) are not held: they are shown at once, position or
+> not, because being told promptly matters more than where the click lands.
 
 # 49. Interesting Aircraft Panel
 

@@ -11,14 +11,16 @@ import { resetNotificationDedupe } from "@/features/notifications/lib/dedupe";
 import { dispatchAlertNotification } from "@/features/notifications/lib/dispatch";
 import {
   heldNotificationCount,
-  NEVER_SEEN_GRACE_MS,
   recheckHeldNotifications,
   resetHeldNotifications,
 } from "@/features/notifications/lib/pending";
 import type { ReceiverInfo } from "@/lib/api/live";
 import { makeAircraft } from "@/test/liveAircraftFixtures";
 import { registerNavigator } from "@/lib/navigation";
-import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
+import {
+  DEFAULT_SIGHTING_CLOSE_S,
+  useNotificationStore,
+} from "@/features/notifications/store/useNotificationStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 import {
@@ -493,9 +495,21 @@ describe("waiting for a position (slice 133)", () => {
           bearing_deg: null,
         }),
       ],
-      receiver: null,
+      // UTC, so the "Alert raised" clock time is deterministic.
+      receiver: { ...defaultReceiverInfo(), timezone: "UTC" },
     });
   }
+
+  function aircraftRemoved(): void {
+    useLiveAircraftStore.getState().applyDelta({
+      updated: [],
+      stale: [],
+      removed: ["ae1463"],
+    });
+  }
+
+  /** The default `sighting.close_s`, in milliseconds. */
+  const CLOSE_MS = DEFAULT_SIGHTING_CLOSE_S * 1000;
 
   function positionArrives(): void {
     useLiveAircraftStore.getState().applyDelta({
@@ -517,8 +531,9 @@ describe("waiting for a position (slice 133)", () => {
     positionArrives();
 
     expect(lastNotification()?.title).toBe("RCH485 · Rule: Military aircraft");
-    // Shown minutes after the alert, so it says when the alert was raised.
-    expect(lastNotification()?.options.body).toMatch(/\nAlert raised .+ ago$/);
+    // Shown minutes after the alert, so it says when the alert was raised —
+    // as a clock time in the receiver's timezone (the event is 14:03:22Z).
+    expect(lastNotification()?.options.body).toMatch(/\nAlert raised 14:03$/);
     expect(useNotificationStore.getState().delivered).toBe(1);
     expect(heldNotificationCount()).toBe(0);
 
@@ -541,17 +556,48 @@ describe("waiting for a position (slice 133)", () => {
     expect(useMapFocusRequestStore.getState().icao).toBe("ae1463");
   });
 
-  it("drops a held alert when the aircraft leaves the live set with no position", () => {
+  it("keeps holding through a removal: the sighting is still open", () => {
+    // The backend drops an aircraft from the live set after `remove_s` (60 s)
+    // of silence but keeps its sighting open until `close_s` (600 s), and a
+    // re-acquired aircraft rejoins the same sighting.
     installNotificationMock({ permission: "granted" });
     enableAll();
     seedModeSOnly();
     dispatchAlertNotification(alertTriggeredEvent());
 
-    useLiveAircraftStore.getState().applyDelta({
-      updated: [],
-      stale: [],
-      removed: ["ae1463"],
-    });
+    aircraftRemoved();
+    recheckHeldNotifications(Date.now() + CLOSE_MS / 2);
+
+    expect(heldNotificationCount()).toBe(1);
+    expect(lastNotification()).toBeUndefined();
+  });
+
+  it("shows a held alert once when a removed aircraft returns with a position within the bound", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    aircraftRemoved();
+    recheckHeldNotifications(Date.now() + CLOSE_MS - 1_000);
+    positionArrives();
+
+    expect(lastNotification()?.title).toBe("RCH485 · Rule: Military aircraft");
+    expect(useNotificationStore.getState().delivered).toBe(1);
+    expect(heldNotificationCount()).toBe(0);
+
+    positionArrives();
+    expect(useNotificationStore.getState().delivered).toBe(1);
+  });
+
+  it("drops a held alert once the aircraft has been absent past the sighting-close bound", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    aircraftRemoved();
+    recheckHeldNotifications(Date.now() + CLOSE_MS + 1_000);
 
     expect(heldNotificationCount()).toBe(0);
     expect(lastNotification()).toBeUndefined();
@@ -561,19 +607,35 @@ describe("waiting for a position (slice 133)", () => {
     expect(state.suppressed).toBe(0);
     expect(notifiedPosts()).toEqual([]);
 
-    // A position for a returning aircraft does not resurrect it.
+    // The sighting has closed: a position in a later one does not bring the
+    // old alert back.
     positionArrives();
     expect(lastNotification()).toBeUndefined();
   });
 
-  it("drops a held alert whose aircraft is never seen at all", () => {
+  it("measures the bound from the configured sighting.close_s", () => {
+    installNotificationMock({ permission: "granted" });
+    enableAll();
+    useNotificationStore.getState().setSightingCloseS(120);
+    seedModeSOnly();
+    dispatchAlertNotification(alertTriggeredEvent());
+
+    aircraftRemoved();
+    recheckHeldNotifications(Date.now() + 121_000);
+
+    expect(heldNotificationCount()).toBe(0);
+  });
+
+  it("drops a held alert whose aircraft is never seen at all, after the same bound", () => {
     installNotificationMock({ permission: "granted" });
     enableAll();
     useLiveAircraftStore.getState().reset();
 
     expect(dispatchAlertNotification(alertTriggeredEvent())).toBe("held");
-    recheckHeldNotifications(Date.now() + NEVER_SEEN_GRACE_MS + 1);
+    recheckHeldNotifications(Date.now() + CLOSE_MS / 2);
+    expect(heldNotificationCount()).toBe(1);
 
+    recheckHeldNotifications(Date.now() + CLOSE_MS + 1_000);
     expect(heldNotificationCount()).toBe(0);
   });
 

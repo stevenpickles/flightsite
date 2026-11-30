@@ -91,7 +91,7 @@ export function NotificationsSection({ config }: NotificationsSectionProps) {
     <SettingsSection
       id="settings-notifications"
       title="Notifications"
-      description="Browser notifications, per alert severity. An alert for an aircraft with no position yet waits for its first one, so clicking it shows the aircraft; critical alerts are shown at once."
+      description="Browser notifications, per alert severity."
     >
       <div className="flex max-w-lg flex-col gap-4">
         <label className="flex items-start gap-3 rounded-lg border border-border p-3">
@@ -108,7 +108,10 @@ export function NotificationsSection({ config }: NotificationsSectionProps) {
               Enable browser notifications
             </span>
             <span className="text-xs text-muted-foreground">
-              Once per sighting per matched alert rule (SPEC §48).
+              Once per sighting per matched alert rule (SPEC §48). An alert for
+              an aircraft with no position yet waits for its first one, so
+              clicking the notification shows the aircraft; critical alerts are
+              shown at once.
             </span>
           </span>
         </label>

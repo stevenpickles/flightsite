@@ -427,16 +427,23 @@ test.describe("interesting-aircraft alert", () => {
       const selected = new URL(page.url()).searchParams.get("selected") ?? "";
       expect(notifyProbe.icaos).toContain(selected);
       await expect(page.getByTestId("aircraft-detail-panel")).toBeVisible();
-      test.skip(
-        !(await browserHasWebGl(page)),
-        "browser has no WebGL — the camera cannot be checked; the focus request is unit-tested",
-      );
-      await expect
-        .poll(() => distanceFromMapCentrePx(page, api, selected), {
-          timeout: 15_000,
-          message: `the map never centred on ${selected} after the notification was clicked`,
-        })
-        .toBeLessThan(CENTRE_TOLERANCE_PX);
+      // Only the camera check needs WebGL. Without it the map cannot render,
+      // so that part is left out and noted, rather than skipping the test
+      // and discarding the notification assertions above, which passed.
+      if (await browserHasWebGl(page)) {
+        await expect
+          .poll(() => distanceFromMapCentrePx(page, api, selected), {
+            timeout: 15_000,
+            message: `the map never centred on ${selected} after the notification was clicked`,
+          })
+          .toBeLessThan(CENTRE_TOLERANCE_PX);
+      } else {
+        test.info().annotations.push({
+          type: "skipped-assertion",
+          description:
+            "browser has no WebGL — the map-centre check was not made; the focus request is unit-tested",
+        });
+      }
     } finally {
       await disarmAlertProbe(api, notifyProbe);
     }
