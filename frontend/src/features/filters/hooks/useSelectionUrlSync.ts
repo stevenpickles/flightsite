@@ -12,7 +12,9 @@
  * Two edges, each one-way, mirroring `useFilterUrlSync`'s own split:
  *
  * - **URL -> store, mount only.** A `?selected=` present at mount selects
- *   that ICAO — restoring a bookmarked or shared link. If the aircraft is
+ *   that ICAO and asks the map to bring it into view (issue #362; the focus
+ *   request waits for the map, the record and a position) — restoring a
+ *   bookmarked or shared link. If the aircraft is
  *   not (yet) in the live set, the selection is still made: the store holds
  *   the intent, `AircraftDetailPanel` opens and reads `null` from
  *   `state.aircraft[selectedIcao]`, rendering "No live data for this
@@ -50,11 +52,11 @@ import {
   withSelectedIcaoInSearchParams,
 } from "@/features/filters/lib/selectionUrlSync";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 
 export function useSelectionUrlSync(): void {
   const [searchParams, setSearchParams] = useSearchParams();
   const selectedIcao = useLiveAircraftStore((state) => state.selectedIcao);
-  const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
   const skipNextWrite = useRef(false);
 
   useEffect(() => {
@@ -64,7 +66,7 @@ export function useSelectionUrlSync(): void {
       icaoFromUrl !== useLiveAircraftStore.getState().selectedIcao
     ) {
       skipNextWrite.current = true;
-      selectAircraft(icaoFromUrl);
+      focusAircraftOnMap(icaoFromUrl);
     }
     // Deliberately mount-only — see the module doc comment.
     // eslint-disable-next-line react-hooks/exhaustive-deps

@@ -1,0 +1,88 @@
+/**
+ * Flow (d) follow-up — a `?selected=<icao>` deep link brings the aircraft
+ * into view (roadmap slice 129, issue #362). Before, the link selected the
+ * aircraft and opened its detail panel but left the camera where it was, so
+ * an aircraft outside the opening view stayed off screen. The mount effect
+ * now goes through `focusAircraftOnMap`, which eases the camera to the
+ * aircraft once the map, its record and a position are there.
+ *
+ * Asserted through the live MapLibre instance (`window.__flightsiteMap`, as
+ * `support/liveMap.ts` does): once the ease settles the aircraft projects
+ * near the centre of the map container. Demo aircraft keep moving, hence a
+ * generous tolerance rather than an exact centre.
+ */
+
+import {
+  browserHasWebGl,
+  fetchPositionedAircraft,
+  pickStableAircraft,
+  waitForAircraftLayer,
+  waitForLiveAircraft,
+} from "./support/liveMap";
+import { expect, test } from "./support/fixtures";
+
+const CENTRE_TOLERANCE_PX = 120;
+
+test.describe("?selected= deep link", () => {
+  test("selects the aircraft and eases the map to it", async ({
+    page,
+    request,
+  }) => {
+    const aircraft = pickStableAircraft(await fetchPositionedAircraft(request));
+
+    await page.goto(`/?selected=${aircraft.icao}`);
+    test.skip(
+      !(await browserHasWebGl(page)),
+      "browser has no WebGL — the map cannot render; the focus request is unit-tested",
+    );
+    await waitForLiveAircraft(page);
+    await waitForAircraftLayer(page);
+
+    await expect(page.getByTestId("aircraft-detail-panel")).toBeVisible();
+
+    // Distance, in pixels, from the aircraft's current projected position to
+    // the centre of the map container. Reads the aircraft's latest position
+    // from the API each poll, so its own movement does not skew the check.
+    await expect
+      .poll(
+        async () => {
+          const current = (await fetchPositionedAircraft(request)).find(
+            (item) => item.icao === aircraft.icao,
+          );
+          if (!current?.position) {
+            return Number.POSITIVE_INFINITY;
+          }
+          return page.evaluate(
+            ({ lat, lon }) => {
+              const map = (
+                window as unknown as {
+                  __flightsiteMap?: {
+                    project: (ll: [number, number]) => {
+                      x: number;
+                      y: number;
+                    };
+                    getContainer: () => {
+                      clientWidth: number;
+                      clientHeight: number;
+                    };
+                  };
+                }
+              ).__flightsiteMap;
+              if (!map) {
+                return Number.POSITIVE_INFINITY;
+              }
+              const point = map.project([lon, lat]);
+              const container = map.getContainer();
+              return Math.hypot(
+                point.x - container.clientWidth / 2,
+                point.y - container.clientHeight / 2,
+              );
+            },
+            { lat: current.position.lat, lon: current.position.lon },
+          );
+        },
+        { timeout: 15_000 },
+      )
+      .toBeLessThan(CENTRE_TOLERANCE_PX);
+  });
+});

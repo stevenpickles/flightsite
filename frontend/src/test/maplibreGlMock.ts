@@ -229,8 +229,25 @@ export class MapLibreMockMap {
    * out, so tests that care set this directly. */
   containerHeight = 0;
 
-  getContainer(): { clientHeight: number } {
-    return { clientHeight: this.containerHeight };
+  /** `getContainer().clientWidth`'s value (issue #362's visibility test). */
+  containerWidth = 1000;
+
+  getContainer(): { clientHeight: number; clientWidth: number } {
+    return {
+      clientHeight: this.containerHeight,
+      clientWidth: this.containerWidth,
+    };
+  }
+
+  /** `project([lon, lat])`: a linear map of `bounds` onto the container, y
+   * growing southwards like real screen pixels (issue #362's visibility
+   * test). Good enough for in/out-of-view decisions. */
+  project(lngLat: [number, number]): { x: number; y: number } {
+    const { west, south, east, north } = this.bounds;
+    return {
+      x: ((lngLat[0] - west) / (east - west)) * this.containerWidth,
+      y: ((north - lngLat[1]) / (north - south)) * this.containerHeight,
+    };
   }
 
   isStyleLoaded(): boolean {
