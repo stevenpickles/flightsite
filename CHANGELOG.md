@@ -80,11 +80,11 @@ instead of a 500. The end-to-end suite no longer crashes in Firefox. No database
 ### Development
 - New end-to-end spec `04-selected-deep-link-focus` checks that a `?selected=` link brings
   the aircraft into view.
-- The end-to-end suite's Playwright is pinned to 1.64.1 (#383, slice 132). Under Playwright 1.65,
-  Firefox crashes when an accessibility scan and Playwright both read an element's ARIA
-  references (Mozilla bug 2090055), which failed the Receiver and Health scans
-  intermittently. Playwright 1.64 does not read them that way, so it does not trigger the
-  crash. Dependabot skips 1.65.x; the fix arrives with Playwright 1.66.
+- The end-to-end suite's Playwright is pinned to 1.64.1 (#383, slice 132). Under
+  Playwright 1.65, Firefox crashes when an accessibility scan and Playwright both read an
+  element's ARIA references (Mozilla bug 2090055), which failed the Receiver and Health
+  scans intermittently. Playwright 1.64 does not read them that way, so it does not
+  trigger the crash. Dependabot skips 1.65.x; the fix arrives with Playwright 1.66.
 
 ### Upgrade notes
 - No migration; a plain `docker compose pull && docker compose up -d` is enough. Taking a
