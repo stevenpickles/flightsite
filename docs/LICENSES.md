@@ -37,7 +37,8 @@ the exact upstream license text/version has been verified and recorded.
 - Genuinely ambiguous licensing questions are escalated to the project owner rather
   than decided autonomously (SPEC §123).
 - Three postures exist, and a row must state which it takes. **Fetched** (compatible;
-  downloaded on demand when the user runs an update — Mictronics, FAA, OurAirports,
+  downloaded on demand when the user runs an update, and re-downloaded on the
+  `metadata.auto_update_days` schedule once imported — Mictronics, FAA, OurAirports,
   VRS standing data).
   **Rejected** (a clear license clearly forbids the use; no code path exists at all —
   openAIP, [ADR-0012](adr/0012-airspace-data-source.md)). **Opt-in** (the license is

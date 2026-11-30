@@ -177,6 +177,11 @@ to a user's primary history table unattended.
 Aircraft Metadata", which is SPEC §79's existing backlog item for scheduled metadata
 updates and not this slice's business.
 
+> *Superseded 2026-11-30* by the SPEC §27 owner amendment and
+> [ADR-0021](0021-scheduled-metadata-updates.md): the directory, like every source that
+> has been imported once, is now re-imported automatically every
+> `metadata.auto_update_days` (default 30). The manual action is unchanged.
+
 **"Enrichment is off" now means something narrower.** Before this decision, no API key
 meant no enrichment subsystem at all: no subscription, no task, no routes. That was the
 right shape while a provider was the only source and the wrong one the moment the

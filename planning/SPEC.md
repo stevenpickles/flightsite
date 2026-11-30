@@ -273,6 +273,14 @@ updates transactionally; preserves the previous working dataset if an import fai
 reports status separately for each source; records last successful update timestamps.
 No scheduled metadata updating in v1.
 
+> **Owner amendment, 2026-11-30.** "I want metadata sources to be automatically updated
+> every 30 days." FlightSite runs the same **Update Aircraft Metadata** import
+> automatically for each source whose last successful update is older than the
+> configured interval (`metadata.auto_update_days`, default 30 days; `0` turns it off).
+> The manual action stays, and a failed automatic update keeps the previous dataset
+> exactly as a manual one does. The sentence above is superseded; the design is
+> [ADR-0021](../docs/adr/0021-scheduled-metadata-updates.md).
+
 # 28. Online Route Enrichment
 
 The core application must function without internet enrichment. v1 supports one

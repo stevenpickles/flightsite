@@ -1617,7 +1617,7 @@ config/domain models the backend uses.
 | Watchlists | `GET/POST /watchlists`, `PUT/DELETE /watchlists/{id}`, entries CRUD | 037 |
 | Alert rules | `GET/POST /alert-rules`, `PUT/DELETE /alert-rules/{id}`, `GET /alert-templates`, `POST /alert-templates/{key}/rules` (instantiates a shipped template as a rule carrying its `template_key`; empty body — the conditions come from the catalogue, never from the caller; `404` unknown key, `409` built-in or already instantiated) | 038/041 |
 | Alert matches | `POST /alerts/matches/{id}/notified` (records that a browser notification was actually shown for one match; empty body — the assertion *is* the request; `204` whether this call marked the row or found it already marked, `404` for an unknown id) | #104 |
-| Metadata update | `POST /metadata/update` (starts run), `GET /metadata/status` (per-source status, last success, versions) | 025 |
+| Metadata update | `POST /metadata/update` (starts run), `GET /metadata/status` (per-source status, last success, versions, automatic-update schedule) | 025, 131 |
 | Reset | `POST /reset/data` (requires `confirm` token), `POST /reset/metadata-cache` | 045 |
 | Alert webhook | `POST /webhook/test` → posts the test document (§7, `type: "test"`) once to the **saved** `webhook` configuration, enabled or not, with no retries, and answers `200` with `{ok, status_code, error, elapsed_ms}` whatever the receiver said — `error` is FlightSite's own wording (`no webhook URL is configured`, `timeout`, `connection failed`, `HTTP 404`, …), never the URL. The URL and header value are configured through `PUT /config` like any other secret | 111 |
 | Feeder stats links | `GET /feeders/{name}/stats-link` → `302` to that feeder's per-network stats page (`feeders.stats_urls.<name>` in `secrets.yaml`; for a `piaware` feeder with none configured, the site page piaware itself reports). `404` when there is no link or no such feeder. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. The only place a stats URL ever leaves the backend, and only as the `Location` of this response — never in `/api/v1`, a log line or the rendered page; `/api/v1/feeders` carries just `stats_link: true\|false` | 077 |
@@ -1674,6 +1674,37 @@ directory ([ADR-0016](adr/0016-offline-route-directory.md)), whose `row_count` i
 number of callsigns it knows a route for and whose `dataset_version` is the SHA-256 of
 the archive it was imported from. Clients must tolerate sources they do not recognise:
 the list is what this build ships, not a fixed vocabulary.
+
+Since slice 131 ([ADR-0021](adr/0021-scheduled-metadata-updates.md)) the same import
+also runs on a schedule, and the status document says when:
+
+```json
+{
+  "sources": [
+    {"name": "mictronics", "status": "ok", "last_success_ms": 1790000000000,
+     "dataset_version": "…", "row_count": 620000, "last_error": null,
+     "next_auto_update_ms": 1792592000000}
+  ],
+  "auto_update": {"enabled": true, "interval_days": 30, "next_ms": 1792592000000}
+}
+```
+
+- `next_auto_update_ms` (per source) — when the scheduler will next update that source,
+  epoch ms UTC; `null` when it never will (automatic updates off, or the source has never
+  succeeded: the first import stays manual). It can be in the past: the source is due
+  and the hourly tick starts it within the hour. A due time inside the 30-minute startup
+  grace is reported as the end of the grace.
+- `auto_update.enabled` — whether this process runs automatic updates at all: false when
+  `metadata.auto_update_days` is `0`, in demo mode, and when the database failed to
+  migrate. `interval_days` is the setting; `next_ms` is the earliest per-source value, or
+  `null`.
+
+`POST /metadata/update` and the scheduler share one in-flight run: a trigger during an
+automatic run answers `{"started": false, "already_running": true, "started_ms": …}` with
+that run's start, exactly as a second click always has. Automatic runs appear in the
+activity feed as `metadata_updated` events whose payload carries `"automatic": true`; a
+run skipped by the free-space guard is a `metadata_updated` event per due source with
+`"ok": false`, `"skipped": true` and the reason in `error`.
 
 Backup and restore have **no HTTP surface at all**, internal or external: they are
 CLI operations (`flightsite-backup`, see `docs/BACKUP.md`), deliberately, so that a

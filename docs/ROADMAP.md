@@ -247,6 +247,6 @@ metadata overrides · full offline map-region download manager · weather integr
 airport-level historical analytics · period-over-period analytics · aircraft-follow
 mode · circling/loitering/repeated-pass detection · complex nested boolean alert
 expressions · user-installable plugins · Prometheus/Grafana integration · automatic
-self-updater · additional decoder adapters (Beast, SBS, remote receiver) · scheduled
-metadata updates · packed-track on-disk layout revisit (rowid / page_size 16384 with a
-migration path; deferred by ADR-0014)
+self-updater · additional decoder adapters (Beast, SBS, remote receiver) · packed-track
+on-disk layout revisit (rowid / page_size 16384 with a migration path; deferred by
+ADR-0014)
