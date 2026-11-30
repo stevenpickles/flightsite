@@ -35,6 +35,12 @@ WS_DISCONNECTS: Final = "ws_disconnects"
 #: the early signal the Health page can show before any state changes.
 FEEDER_POLL_FAILURES: Final = "feeder_poll_failures"
 
+#: List requests SQLite interrupted at their read-statement budget and answered
+#: with ``503 query_budget_exceeded`` (slice 122, ADR-0020). A count only: what
+#: was slow (endpoint, sort key, elapsed time) is in the warning log line, and
+#: the statement and its parameters are recorded nowhere.
+QUERY_BUDGET_ABORTS: Final = "query_budget_aborts"
+
 KNOWN_COUNTERS: Final[tuple[str, ...]] = (
     "ingestion_failures",
     "db_errors",
@@ -42,6 +48,7 @@ KNOWN_COUNTERS: Final[tuple[str, ...]] = (
     WS_DISCONNECTS,
     LIVE_EVENTS_DROPPED,
     FEEDER_POLL_FAILURES,
+    QUERY_BUDGET_ABORTS,
 )
 
 

@@ -12,12 +12,17 @@
 import {
   keepPreviousData,
   useQuery,
+  useQueryClient,
   type UseQueryResult,
 } from "@tanstack/react-query";
 
 import type { AnalyticsPreset } from "@/lib/api/analytics";
 import { fetchOrNetworkError } from "@/lib/api/client";
 import type { Classification, PositionSource, RouteInfo } from "@/lib/api/live";
+import {
+  LIBRARY_DEFAULT_RETRY,
+  retryUnlessOverBudget,
+} from "@/lib/api/queryBudget";
 
 /** §3.6's documented sort keys. */
 export type SightingSortKey =
@@ -296,6 +301,7 @@ export function useSightingListQuery(
   params: SightingListParams,
   options: RefreshOptions = {},
 ): UseQueryResult<SightingListResponse> {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: sightingsQueryKeys.list(params),
     queryFn: () => getSightingList(params),
@@ -304,6 +310,11 @@ export function useSightingListQuery(
     refetchInterval: options.refetchInterval ?? false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: options.refetchOnWindowFocus ?? true,
+    // The client's own retry policy, except for a budget abort (slice 122):
+    // the same request would only fail the same way again.
+    retry: retryUnlessOverBudget(
+      queryClient.getDefaultOptions().queries?.retry ?? LIBRARY_DEFAULT_RETRY,
+    ),
   });
 }
 

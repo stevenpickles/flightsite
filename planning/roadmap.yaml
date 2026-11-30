@@ -3641,6 +3641,67 @@ slices:
     risk_level: low
     notes: "Closes #348."
 
+  - id: "122"
+    title: "Read-statement budget for the slow list queries"
+    phase: 9
+    branch: "122-read-statement-budget"
+    status: merged
+    depends_on: ["110"]
+    objective: "Bound what one list request can cost the read pool: a per-request SQLite progress-handler budget on /sightings, /aircraft and the two seen lists, answered as 503 query_budget_exceeded, with the Sightings and Aircraft pages saying what to change and pausing auto-refresh (issue #321, ADR-0020)."
+    scope:
+      - "db/engine.py: Database.read_session(budget_s=...) arms a progress handler (every 100,000 instructions) on the session's pooled aiosqlite connection; one deadline spans every statement of the session; cleared in finally (deadline neutralised first, then best-effort handler removal)"
+      - "abort detected by sqlite_errorcode == SQLITE_INTERRUPT on the OperationalError's orig, plus a passed deadline, raised as the domain QueryBudgetExceeded; any other OperationalError propagates unchanged"
+      - "GET /api/v1/sightings, /api/v1/aircraft, /api/v1/analytics/aircraft and /api/v1/analytics/types: 503 {error: {code: query_budget_exceeded, message, detail: null}} via JSONResponse, declared in OpenAPI responses; one warning log (endpoint, sort, elapsed); query_budget_aborts counter in /health and /diagnostics"
+      - "config: history.query_budget_s (float, default 10, 1-120), read per request, no Settings-UI control"
+      - "frontend: the four hooks never retry query_budget_exceeded; AircraftPage gains the slice-110 slow-response pause; a budget abort counts as slow on both pages; inline messages chosen from error.code"
+      - "ADR-0020; docs/API.md §2.5/§3.5/§3.7/§3.8/§3.11; docs/CONFIGURATION.md; config.example.yaml; fermi measurements in docs/design/110-sightings-query-cost.md §5"
+    out_of_scope:
+      - "a per-airframe sort key on aircraft (write-path change, #115)"
+      - "budgeting any other endpoint, background reader or the writer engine"
+      - "read-pool checkout timeout / exhaustion mapping (slice 123)"
+      - "Pi 4 measurement (no hardware)"
+    acceptance_criteria:
+      - "a bounded slow statement under a tiny budget raises QueryBudgetExceeded; the pooled connection (pool_size=1) then runs an unbudgeted statement longer than the budget to completion"
+      - "a non-interrupt OperationalError is not mapped to 503"
+      - "the four endpoints answer the 503 envelope under a forced abort; unbudgeted endpoints answer 200 under the same conditions"
+      - "history.query_budget_s validates and round-trips through GET/PUT /api/internal/config"
+      - "frontend: no retry on the budget abort, the inline message, and the auto-refresh pause on both pages"
+    required_tests: [backend unit (db/test_read_budget.py), backend API (api/test_query_budget_api.py), config (test_config_history.py), slice-110 sightings plan and perf tests, frontend vitest (lib/api, features/history, features/sightings, features/aircraft-page)]
+    expected_artifacts:
+      - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/v1.py
+      - backend/src/flightsite/config/models.py
+      - backend/src/flightsite/counters.py
+      - frontend/src/lib/api/queryBudget.ts
+      - frontend/src/features/aircraft-page/AircraftPage.tsx
+      - frontend/src/features/sightings/SightingsPage.tsx
+      - docs/adr/0020-read-statement-budget.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #321."
+
+  - id: "123"
+    title: "Read-pool checkout timeout and exhaustion mapping"
+    phase: 9
+    branch: "123-read-pool-exhaustion"
+    status: planned
+    depends_on: ["122"]
+    objective: "Decide what happens when every read connection is busy. The read pool is five connections with max_overflow=0 and SQLAlchemy's default 30 s pool_timeout, and exhaustion surfaces as an unmapped 500 (sqlalchemy.exc.TimeoutError). Slice 122 bounds each list request, but five concurrent worst-case requests still fill the pool."
+    scope:
+      - "choose a pool_timeout for the read engine and map pool exhaustion on /api/v1 to a §2.5 envelope (e.g. 503 unavailable) rather than a 500"
+      - "count exhaustion in diagnostics"
+    out_of_scope:
+      - "changing READ_POOL_SIZE without a measurement"
+    acceptance_criteria:
+      - "a test that holds every read connection shows the documented envelope and a counter increment, not a 500"
+    required_tests: [backend unit and API tests for pool exhaustion]
+    expected_artifacts:
+      - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/v1.py
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Discovered in slice 122 (#321). Not started."
+
   - id: "124"
     title: "Notification click: fly to the selected aircraft, last known position when it has none"
     phase: 9
@@ -3678,6 +3739,7 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Closes #358."
+
 
 
 
