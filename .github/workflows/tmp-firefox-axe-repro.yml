@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [current, old-playwright, old-axe]
+        variant: [pw-1.62.1, pw-1.64.1, pw-1.66-alpha, current-no-color-contrast]
     env:
       BACKEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flightsite-backend
       FRONTEND_IMAGE: ghcr.io/${{ github.repository_owner }}/flightsite-frontend
@@ -47,8 +47,9 @@ jobs:
         run: |
           npm ci
           case "${{ matrix.variant }}" in
-            old-playwright) npm install --no-save @playwright/test@1.62.1 playwright@1.62.1 playwright-core@1.62.1 ;;
-            old-axe) npm install --no-save @axe-core/playwright@4.13.0 axe-core@4.13.0 ;;
+            pw-1.62.1) npm install --no-save @playwright/test@1.62.1 playwright@1.62.1 playwright-core@1.62.1 ;;
+            pw-1.64.1) npm install --no-save @playwright/test@1.64.1 playwright@1.64.1 playwright-core@1.64.1 ;;
+            pw-1.66-alpha) npm install --no-save @playwright/test@1.66.0-alpha-2026-11-30 playwright@1.66.0-alpha-2026-11-30 playwright-core@1.66.0-alpha-2026-11-30 ;;
           esac
           npm ls @playwright/test playwright-core @axe-core/playwright axe-core || true
           npx playwright install --with-deps firefox
@@ -59,11 +60,11 @@ jobs:
           node scripts/stack.mjs up
           npx playwright test --project=firefox tests/01-first-run-setup.spec.ts
           set +e
-          DEBUG=pw:browser npx playwright test --project=firefox tests/05-accessibility.spec.ts \
+          AXE_DISABLE_RULES=${{ matrix.variant == 'current-no-color-contrast' && 'color-contrast' || '' }} DEBUG=pw:browser npx playwright test --project=firefox tests/05-accessibility.spec.ts \
             --grep "Receiver|Health" --repeat-each=12 --retries=0 --reporter=line > repro.log 2>&1
           status=$?
           set -e
-          grep -nE "Page crashed|crash|MOZ_|Assertion|SIGSEGV|SIGKILL|OOM|signal" repro.log | head -80 || true
+          grep -nE "Page crashed|exited on signal|MOZ_" repro.log | head -80 || true
           tail -40 repro.log
           echo "crashes: $(grep -c 'Error: frame.evaluate: Page crashed' repro.log)"
           free -m
