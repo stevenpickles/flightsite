@@ -317,6 +317,17 @@ CREATE TABLE metadata_sources (
 Per-source status reporting (SPEC §27) reads straight from this table; it also feeds
 "metadata database age" in health (SPEC §67) and backup manifests (SPEC §72).
 
+Since slice 131 it is also the **schedule** for automatic updates
+([ADR-0021](adr/0021-scheduled-metadata-updates.md)); no column was added. A source is
+due `metadata.auto_update_days` after `last_success_ms` (never, while that is `NULL`),
+and when `last_attempt_ms > last_success_ms` — the newest attempt failed or never
+finished — not before `last_attempt_ms` plus a back-off of 24 h (7 days once the source
+has been overdue a week). `last_attempt_ms` is written when an attempt *starts*, which is
+what makes an attempt that crashed the process count. A run the free-space guard skips
+writes nothing here. The `metadata_updated` activity event's payload gains `automatic`
+and `skipped` booleans (absent on events recorded before slice 131); a skipped run is
+one event whose payload also lists the due sources in `sources`.
+
 ### 3.2 `aircraft_metadata` — slice 021 (rows from 022/023)
 
 **One row per (icao24, source)** — sources never overwrite each other; imports replace

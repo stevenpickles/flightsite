@@ -223,7 +223,6 @@ backlog:
   - Prometheus/Grafana integration
   - automatic self-updater
   - additional decoder adapters (BeastAdapter, SbsAdapter, RemoteReceiverAdapter)
-  - scheduled (automatic) aircraft metadata updates
   - packed-track on-disk layout revisit (rowid for sighting_tracks and/or page_size 16384, with a migration path for existing databases and a re-run of the PERFORMANCE.md §7 qualification) — deferred by ADR-0014, revisit triggers listed there
 
 slices:
@@ -3902,6 +3901,52 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #366."
+
+  - id: "131"
+    title: "Scheduled metadata updates every 30 days"
+    phase: 9
+    branch: "131-scheduled-metadata-updates"
+    status: merged
+    depends_on: ["128"]
+    objective: "Owner request 2026-11-30, verbatim: \"I want metadata sources to be automatically updated every 30 days.\" Run the same Update Aircraft Metadata import automatically for each source whose last success is older than metadata.auto_update_days (default 30, 0 = off), sharing one single-flight run with the manual action (SPEC §27 owner amendment, ADR-0021)."
+    scope:
+      - "metadata/service.py: single-flight moves from api/internal.py (app.state.metadata_update_task) into MetadataService.start_update / cancel_update; the endpoint and the scheduler both use it"
+      - "metadata/autoupdate.py: next_due_ms / plan_auto_update as a pure decision (per source; never-succeeded sources stay manual; 24 h back-off keyed on last_attempt_ms, 7 d once a week overdue) and MetadataAutoUpdater (30 min startup grace, hourly tick, one update(sources=due) run, free-space guard that skips with an Activity reason)"
+      - "config: metadata.auto_update_days (default 30; 0 or 7-365), read live, applies on save"
+      - "app.py: the updater is not started in demo mode or on a database that failed to migrate"
+      - "GET /api/internal/metadata/status: auto_update {enabled, interval_days, next_ms} and per-source next_auto_update_ms; metadata_updated activity payload gains automatic and skipped"
+      - "Settings metadata card: next automatic update (or off); Activity labels automatic and skipped runs"
+      - "SPEC §27 owner amendment; ADR-0021; ADR-0016 annotation; CONFIGURATION, API, DATA_MODEL, SECURITY, LICENSES, PRODUCT, ARCHITECTURE, config.example.yaml"
+    out_of_scope:
+      - "a quiet-hours window (ADR-0021: the import stages off the writer lock)"
+      - "a new self-alert for failed metadata updates (visibility is Activity plus Health)"
+      - "streaming the Mictronics and routes downloads to disk instead of memory"
+      - "editing auto_update_days from the Settings UI (config.yaml and PUT /config only)"
+    acceptance_criteria:
+      - "a source imported once is re-imported automatically one interval after its last success, through the same run the button starts; a source never imported is never fetched automatically"
+      - "a manual trigger during an automatic run joins it; a failed source is retried after 24 h, not every tick; a low-disk skip records a reason in Activity and touches no source row"
+      - "0 switches it off on save; demo mode and a failed migration never start it"
+      - "the Settings card shows the next automatic update or that it is off"
+    required_tests:
+      - "tests/metadata/test_autoupdate.py (decision table, fake-clock ticks over a real service, single-flight, back-off, low disk, live interval, grace)"
+      - "tests/api/test_metadata_api.py (status payload, off, range, demo)"
+      - "tests/activity/test_producers.py, tests/test_config_api.py"
+      - "vitest: MetadataSection, describeActivityEvent"
+      - "ruff, mypy, eslint, tsc"
+    expected_artifacts:
+      - backend/src/flightsite/metadata/autoupdate.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/src/flightsite/api/internal.py
+      - backend/src/flightsite/app.py
+      - backend/src/flightsite/config/models.py
+      - backend/tests/metadata/test_autoupdate.py
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - docs/adr/0021-scheduled-metadata-updates.md
+      - planning/SPEC.md
+      - docs/CONFIGURATION.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Fable plan review rulings 17-24 (there numbered 132). Ruling 21 (never auto-run a source that has never succeeded) confirmed by the owner on 2026-11-30: \"The first import being manual is OK.\" The swap's writer-lock duration on fermi is to be measured after the v0.18.0 upgrade."
 
 
   - id: "128"

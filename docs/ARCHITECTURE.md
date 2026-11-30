@@ -36,8 +36,8 @@ flowchart LR
     BE --- DATA
     BE -. "feeder status polls (LAN)" .-> FEED
     BE -. "container logs/health (opt-in)" .-> SOCK
-    BE -. "manual metadata update" .-> MIC
-    BE -. "manual metadata update" .-> FAA
+    BE -. "metadata update (manual / every 30 d)" .-> MIC
+    BE -. "metadata update (manual / every 30 d)" .-> FAA
     BE -. "route enrichment (API key)" .-> ADB
     BROWSER -. "map tiles" .-> TILES
 ```

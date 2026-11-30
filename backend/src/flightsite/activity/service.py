@@ -345,6 +345,22 @@ class ActivityService:
         service's own transaction, so a feed failure can never turn a
         successful import into a failed request.
         """
+        if run.skipped:
+            # Slice 131: a skipped automatic run is one piece of news — "the
+            # update did not happen, and why" — not one failure per source.
+            names = tuple(result.source for result in run.results)
+            self._pending_imports.append(
+                ImportOutcome(
+                    source=", ".join(names),
+                    ok=False,
+                    finished_ms=run.finished_ms,
+                    error=run.results[0].error if run.results else None,
+                    automatic=True,
+                    skipped=True,
+                    sources=names,
+                )
+            )
+            return
         for result in run.results:
             self._pending_imports.append(
                 ImportOutcome(
@@ -355,6 +371,8 @@ class ActivityService:
                     rows_rejected=result.rows_rejected,
                     dataset_version=result.dataset_version,
                     error=result.error,
+                    automatic=run.automatic,
+                    skipped=run.skipped,
                 )
             )
 

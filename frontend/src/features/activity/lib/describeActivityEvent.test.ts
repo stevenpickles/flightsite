@@ -271,6 +271,44 @@ describe("describeActivityEvent", () => {
     expect(detail).toBe("ConnectError: no network");
   });
 
+  it("says a metadata update was automatic (slice 131)", () => {
+    expect(
+      describeActivityEvent(
+        event("metadata_updated", {
+          source: "mictronics",
+          ok: true,
+          automatic: true,
+        }),
+      ).label,
+    ).toBe("Metadata updated automatically: mictronics");
+    expect(
+      describeActivityEvent(
+        event("metadata_updated", {
+          source: "faa",
+          ok: false,
+          automatic: true,
+          error: "ConnectError: no network",
+        }),
+      ).label,
+    ).toBe("Automatic metadata update failed: faa");
+  });
+
+  it("says an automatic update was skipped, with the reason", () => {
+    const { label, detail } = describeActivityEvent(
+      event("metadata_updated", {
+        source: "routes",
+        ok: false,
+        automatic: true,
+        skipped: true,
+        error: "Automatic update skipped: 0.4 GiB free on the data volume",
+      }),
+    );
+    expect(label).toBe("Automatic metadata update skipped: routes");
+    expect(detail).toBe(
+      "Automatic update skipped: 0.4 GiB free on the data volume",
+    );
+  });
+
   it("treats a metadata event with no `ok` flag as a plain update", () => {
     // A missing flag must never invent a failure the backend did not report.
     const { label } = describeActivityEvent(

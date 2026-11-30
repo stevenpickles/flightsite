@@ -65,7 +65,6 @@ module says why.
 
 from __future__ import annotations
 
-import asyncio
 import inspect
 from collections.abc import Sequence
 from typing import Annotated, Any
@@ -90,7 +89,8 @@ from flightsite.enrichment import EnrichmentService
 from flightsite.enrichment.service import build_economy, build_provider
 from flightsite.ingest import ConnectionTestResult, DecoderEndpoint, Position, check_connection
 from flightsite.live import LiveStore
-from flightsite.metadata import ImportRun, MetadataService
+from flightsite.metadata import MetadataService
+from flightsite.metadata.autoupdate import MetadataAutoUpdater
 from flightsite.metadata.registry import SourceStatus, SourceStatusRecord
 from flightsite.watchlists import (
     DuplicateEntryError,
@@ -457,7 +457,9 @@ _DURABLE_STATUS_LABELS: dict[SourceStatus, str] = {
 }
 
 
-def _metadata_source_payload(record: SourceStatusRecord) -> dict[str, Any]:
+def _metadata_source_payload(
+    record: SourceStatusRecord, next_auto_update_ms: int | None
+) -> dict[str, Any]:
     """One source's status row as ``GET /metadata/status`` reports it.
 
     ``running`` — read from the registry's in-flight state, not the durable
@@ -475,6 +477,7 @@ def _metadata_source_payload(record: SourceStatusRecord) -> dict[str, Any]:
         "dataset_version": record.dataset_version,
         "row_count": record.row_count,
         "last_error": record.last_error,
+        "next_auto_update_ms": next_auto_update_ms,
     }
 
 
@@ -492,27 +495,43 @@ async def get_metadata_status(request: Request) -> dict[str, Any]:
     """
     metadata: MetadataService = request.app.state.metadata
     statuses = await metadata.statuses()
-    return {"sources": [_metadata_source_payload(record) for record in statuses]}
+    auto_update, next_by_source = _auto_update_payload(request, statuses)
+    return {
+        "sources": [
+            _metadata_source_payload(record, next_by_source.get(record.source))
+            for record in statuses
+        ],
+        "auto_update": auto_update,
+    }
 
 
-def _log_update_task_result(task: asyncio.Task[ImportRun]) -> None:
-    """Consume a finished background run's exception, if any, into the log.
+def _auto_update_payload(
+    request: Request, statuses: Sequence[SourceStatusRecord]
+) -> tuple[dict[str, Any], dict[str, int | None]]:
+    """The scheduled-update block of ``GET /metadata/status``, and each source's next run.
 
-    Nothing ``await``s this task directly — the HTTP request that started it
-    has already returned, which is the entire point of running it in the
-    background — so nothing else would ever retrieve an exception it raised.
-    Without this callback, a bug here would only surface as asyncio's "Task
-    exception was never retrieved" warning at the next garbage collection,
-    with no context to debug it, instead of a clean log line naming what
-    happened. This is distinct from a source failing its own import: that is
-    caught inside :meth:`~flightsite.metadata.MetadataImporter.run` and
-    reported through ``GET /metadata/status`` as a result, never raised here.
+    Slice 131, ADR-0021. ``enabled`` is the truth about this process, not only
+    the setting: it is false when ``metadata.auto_update_days`` is ``0`` *and*
+    when the updater was never started — demo mode, or a database that failed
+    to migrate — so the Settings card never promises an update nothing will
+    run. ``next_ms`` is the earliest source's next due time (past the startup
+    grace), or ``null`` when no source will be updated automatically: off, or
+    no source has ever been imported (the first import stays manual).
     """
-    if task.cancelled():
-        return
-    exc = task.exception()
-    if exc is not None:
-        logger.error("metadata_update_task_failed", error=str(exc), error_type=type(exc).__name__)
+    settings: Settings = request.app.state.settings
+    interval_days = settings.metadata.auto_update_days
+    updater: MetadataAutoUpdater | None = getattr(request.app.state, "metadata_auto_update", None)
+    per_source: dict[str, int | None] = {}
+    enabled = interval_days > 0 and updater is not None and updater.running
+    if enabled and updater is not None:
+        per_source = {entry.source: entry.next_ms for entry in updater.schedule(statuses)}
+    upcoming = [value for value in per_source.values() if value is not None]
+    payload: dict[str, Any] = {
+        "enabled": enabled,
+        "interval_days": interval_days,
+        "next_ms": min(upcoming) if upcoming else None,
+    }
+    return payload, per_source
 
 
 @router.post("/metadata/update", status_code=status.HTTP_202_ACCEPTED)
@@ -521,37 +540,23 @@ async def trigger_metadata_update(request: Request) -> dict[str, Any]:
 
     Downloading and staging a snapshot per source is seconds to minutes of
     network and disk I/O — nothing an HTTP client should hold a connection
-    open for — so this schedules :meth:`~flightsite.metadata.MetadataService.update`
-    as a background task and returns 202 the instant it is scheduled.
-    Progress and outcome are read back from ``GET /metadata/status``, which
-    the Settings UI polls until every source has settled.
+    open for — so this starts the run in the background through
+    :meth:`~flightsite.metadata.MetadataService.start_update` and returns 202
+    the instant it is scheduled. Progress and outcome are read back from
+    ``GET /metadata/status``, which the Settings UI polls until every source
+    has settled.
 
-    A trigger that arrives while an earlier one is still running does not
-    start a second run: ``MetadataImporter`` imports its sources one at a
-    time, and two overlapping runs would race each other over the same
-    staging rows for whichever source is current. Instead this reports the
-    in-progress run's own ``started_ms``, which is what lets a double-clicked
-    button or a second open tab coalesce onto the run already happening
-    instead of racing it. The check-and-schedule below never ``await``s in
-    between, so two requests arriving back to back on the same event loop
-    cannot both observe "not running" and both schedule a run.
+    A trigger that arrives while a run is in flight — another click, another
+    tab, or a scheduled run (ADR-0021) — does not start a second one: the
+    service is single-flight, and this reports the in-progress run's own
+    ``started_ms`` so the caller coalesces onto it instead of racing it.
     """
-    task: asyncio.Task[ImportRun] | None = request.app.state.metadata_update_task
-    if task is not None and not task.done():
-        return {
-            "started": False,
-            "already_running": True,
-            "started_ms": request.app.state.metadata_update_started_ms,
-        }
-
     metadata: MetadataService = request.app.state.metadata
-    started_ms = utc_now_ms()
-    new_task = asyncio.create_task(metadata.update(), name="metadata-update")
-    new_task.add_done_callback(_log_update_task_result)
-    request.app.state.metadata_update_task = new_task
-    request.app.state.metadata_update_started_ms = started_ms
-    logger.info("metadata_update_triggered", started_ms=started_ms)
-    return {"started": True, "already_running": False, "started_ms": started_ms}
+    ticket = metadata.start_update()
+    if not ticket.started:
+        return {"started": False, "already_running": True, "started_ms": ticket.started_ms}
+    logger.info("metadata_update_triggered", started_ms=ticket.started_ms)
+    return {"started": True, "already_running": False, "started_ms": ticket.started_ms}
 
 
 # --------------------------------------------------------- watchlists (slice 037)

@@ -353,7 +353,21 @@ export function describeActivityEvent(
       const failed = bool(payload, "ok") === false;
       const rows = num(payload, "rows_imported");
       const rejected = num(payload, "rows_rejected");
-      const label = failed ? "Metadata update failed" : "Metadata updated";
+      // Slice 131 (ADR-0021): a run the scheduler started says so, and one it
+      // skipped (low disk) is not reported as a failed download. Both flags
+      // are absent from events recorded before slice 131 — read as a manual
+      // run, which is what every one of them was.
+      const automatic = bool(payload, "automatic") === true;
+      const skipped = bool(payload, "skipped") === true;
+      const label = skipped
+        ? "Automatic metadata update skipped"
+        : failed
+          ? automatic
+            ? "Automatic metadata update failed"
+            : "Metadata update failed"
+          : automatic
+            ? "Metadata updated automatically"
+            : "Metadata updated";
       return {
         label: source === null ? label : `${label}: ${source}`,
         detail: failed

@@ -174,9 +174,9 @@ FlightSite is local-first. The complete list of optional outbound traffic:
 |---|---|---|
 | AeroDataBox route enrichment | Only when `enrichment.aerodatabox_enabled` is on **and** an API key is set; then at most once per airline callsign per `enrichment.route_ttl_days` (default 7 days), capped by `enrichment.daily_lookup_budget` lookups per UTC day when you set one, and by 10 requests/minute always | One `GET https://api.aerodatabox.com/flights/callsign/{callsign}` per lookup: the transmitted callsign in the URL path and your API key in the `X-Api-Key` header. No request body, no query parameters. |
 | Basemap tiles | When using internet basemaps (default) | Standard tile HTTP requests, which reveal the viewed map area (and therefore approximately your receiver's region) to the tile provider |
-| Metadata updates | Only on the manual "Update Aircraft Metadata" action | Plain HTTP(S) downloads from Mictronics/tar1090, FAA, airport-data and route-directory sources; nothing about your receiver is uploaded |
+| Metadata updates | On the "Update Aircraft Metadata" action, and — since slice 131 — automatically for each source that has been imported once, every `metadata.auto_update_days` (default 30; `0` = never) ([ADR-0021](adr/0021-scheduled-metadata-updates.md)) | Plain HTTP(S) downloads from Mictronics/tar1090, FAA, airport-data and route-directory sources — and from OpenSky when you have enabled it (`metadata.opensky_enabled`): once imported, it is re-fetched on the same schedule; nothing about your receiver is uploaded |
 | Feeder status polls | Only while `feeders.entries` is non-empty; one poll per entry per `feeders.poll_interval_s` | **Nothing leaves your network.** Every poll is a plain HTTP `GET` to a LAN address you configured (your own piaware, fr24feed and ultrafeeder status pages), and the optional Docker socket is local to the host. The per-network stats pages are opened by your browser when you click a link, never fetched by FlightSite. |
-| Route directory download | Only on the manual "Update Aircraft Metadata" action | One `GET https://github.com/vradarserver/standing-data/archive/refs/heads/main.zip` — a ~7 MB public archive of Virtual Radar Server standing data (CC0). No headers of yours, no key, no query string, no body: the request says nothing except which file is wanted. Nothing is uploaded, and the file is read into the local `route_directory` table and discarded ([ADR-0016](adr/0016-offline-route-directory.md)). |
+| Route directory download | With the other metadata updates: on the "Update Aircraft Metadata" action, and automatically every `metadata.auto_update_days` once it has been imported | One `GET https://github.com/vradarserver/standing-data/archive/refs/heads/main.zip` — a ~7 MB public archive of Virtual Radar Server standing data (CC0). No headers of yours, no key, no query string, no body: the request says nothing except which file is wanted. Nothing is uploaded, and the file is read into the local `route_directory` table and discarded ([ADR-0016](adr/0016-offline-route-directory.md)). |
 | Alert webhook | Only when `webhook.enabled` is on **and** a `webhook.url` is set; one `POST` per alert (self-alerts by default, aircraft alerts too under `scope: all`), at most one per condition per 5 min and 30 aircraft alerts per hour; plus one per **Send test** click | A small JSON document to the URL you configured ([API.md §7](API.md#7-alert-webhook-payload--slice-111)): alert type, severity, FlightSite's title/message, timestamps, the activity event id, the aircraft's ICAO address and identity fields for aircraft alerts, and a link built from `webhook.link_base_url` if you set one. Never configuration, keys or other URLs. The URL may be on your LAN or the internet — your choice; `http`/`https` only, no redirects followed, the response body never read, proxy environment variables ignored |
 | SDR watchdog stats poll (optional host service, not FlightSite) | Only if you install `flightsite-sdr-watchdog`; once per tick (default 5 s) | **Nothing leaves your network.** One HTTP `GET` to the readsb `stats.json` URL you configured (default `127.0.0.1:8080`, on the host itself); see §11. |
 
@@ -232,8 +232,10 @@ key adds is the ability to ask about the flights your local directory has never 
 
 The directory's own download is the one new outbound request, and it is the least
 revealing one here: a single unauthenticated GET for a public file, made only when you
-press "Update Aircraft Metadata", carrying nothing about your receiver, your aircraft or
-you. It is not scheduled and never happens on its own.
+press "Update Aircraft Metadata" — and, since slice 131, again every
+`metadata.auto_update_days` once you have imported it
+([ADR-0021](adr/0021-scheduled-metadata-updates.md); `0` restores manual-only) —
+carrying nothing about your receiver, your aircraft or you.
 
 ### What route enrichment does *not* send
 

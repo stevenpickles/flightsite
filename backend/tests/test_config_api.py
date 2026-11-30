@@ -330,6 +330,8 @@ def test_metadata_section_defaults_opensky_to_off(client: TestClient) -> None:
     assert body["config"]["metadata"] == {
         "opensky_enabled": False,
         "source_url_overrides": {},
+        # Slice 131 (ADR-0021): on by default, every 30 days.
+        "auto_update_days": 30,
     }
 
 

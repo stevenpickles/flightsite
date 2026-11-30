@@ -605,6 +605,30 @@ async def test_a_completed_import_run_becomes_one_event_per_source(
     ]
 
 
+async def test_a_skipped_automatic_run_is_one_event_naming_every_source(
+    database: Database, clock: ManualClock
+) -> None:
+    """Slice 131: "the update did not happen, and why" is one piece of news."""
+    service = await started(database, clock)
+    reason = "Automatic update skipped: 0.1 GiB free on the data volume"
+
+    await service.record_import(
+        ImportRun(
+            results=tuple(
+                SourceImportResult(source=name, ok=False, phase=ImportPhase.DOWNLOAD, error=reason)
+                for name in ("faa", "mictronics")
+            ),
+            started_ms=BASE_MS,
+            finished_ms=BASE_MS + 1_000,
+            automatic=True,
+            skipped=True,
+        )
+    )
+    await service.flush()
+
+    assert await feed_keys(database) == [f"metadata_updated:faa, mictronics:{BASE_MS + 1_000}"]
+
+
 async def test_the_same_run_recorded_twice_is_one_set_of_events(
     database: Database, clock: ManualClock
 ) -> None:

@@ -37,13 +37,16 @@ the exact upstream license text/version has been verified and recorded.
 - Genuinely ambiguous licensing questions are escalated to the project owner rather
   than decided autonomously (SPEC §123).
 - Three postures exist, and a row must state which it takes. **Fetched** (compatible;
-  downloaded on demand when the user runs an update — Mictronics, FAA, OurAirports,
+  downloaded on demand when the user runs an update, and re-downloaded on the
+  `metadata.auto_update_days` schedule once imported — Mictronics, FAA, OurAirports,
   VRS standing data).
   **Rejected** (a clear license clearly forbids the use; no code path exists at all —
   openAIP, [ADR-0012](adr/0012-airspace-data-source.md)). **Opt-in** (the license is
   genuinely unclear rather than prohibitive: fetched only when the user turns it on,
   off by default, with the ambiguity disclosed in-product beside the control —
-  OpenSky, [ADR-0013](adr/0013-opensky-metadata-source.md)). The middle posture is for
+  OpenSky, [ADR-0013](adr/0013-opensky-metadata-source.md); once the user has turned it
+  on and imported it, it is re-fetched on the `metadata.auto_update_days` schedule like
+  the Fetched sources). The middle posture is for
   clear incompatibility; the third is for uncertainty, and must not be used to ship
   something a license actually forbids.
 - The release qualification checklist includes a documentation review; a release must

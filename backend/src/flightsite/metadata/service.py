@@ -28,12 +28,22 @@ narrower condition — a cache repopulated from rows nothing replaced would be a
 repopulation for no new data — which is why the two are no longer one branch.
 A listener that only cares about fresh data still guards on ``run.succeeded``,
 exactly as the airport index rebuild does.
+
+Slice 131 moves the **single-flight** rule in here too. It used to live in the
+``POST /api/internal/metadata/update`` handler as ``app.state.metadata_update_task``,
+which was enough while that handler was the only thing that could start a run.
+The scheduled updater of ADR-0021 is a second caller, and two callers each
+guarding their own task would race each other over the same staging rows — so
+the in-flight task is the service's, and :meth:`MetadataService.start_update`
+is the one way either caller starts a background run.
 """
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
+from contextlib import suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import structlog
@@ -42,8 +52,13 @@ from flightsite.classification.engine import classify
 from flightsite.db import Database, utc_now_ms
 from flightsite.live.store import LiveStore
 from flightsite.metadata.cache import AircraftMetadataView, MetadataCache, OnResolvedFn
-from flightsite.metadata.importer import ClockFn, ImportRun, MetadataImporter
-from flightsite.metadata.registry import SourceRegistry, SourceStatusRecord
+from flightsite.metadata.importer import (
+    ClockFn,
+    ImportRun,
+    MetadataImporter,
+    SourceImportResult,
+)
+from flightsite.metadata.registry import ImportPhase, SourceRegistry, SourceStatusRecord
 from flightsite.metadata.repository import MetadataRepository
 
 logger = structlog.get_logger(__name__)
@@ -53,6 +68,20 @@ logger = structlog.get_logger(__name__)
 #: ``run.failed`` what it cares about. Exceptions are caught and logged: a
 #: listener that fails must not turn an import into a failed request.
 ImportListener = Callable[[ImportRun], Awaitable[None]]
+
+
+@dataclass(frozen=True, slots=True)
+class UpdateTicket:
+    """What :meth:`MetadataService.start_update` did.
+
+    ``started`` is false when a run was already in flight and the call
+    coalesced onto it; ``started_ms`` and ``task`` are then that run's, so a
+    second trigger can report the same start the first one did.
+    """
+
+    started: bool
+    started_ms: int
+    task: asyncio.Task[ImportRun]
 
 
 class MetadataService:
@@ -74,7 +103,16 @@ class MetadataService:
             Slice 037 wires the watchlist matcher's index update in here.
     """
 
-    __slots__ = ("_cache", "_importer", "_listeners", "_registry", "_repository")
+    __slots__ = (
+        "_cache",
+        "_clock",
+        "_importer",
+        "_listeners",
+        "_registry",
+        "_repository",
+        "_update_started_ms",
+        "_update_task",
+    )
 
     def __init__(
         self,
@@ -94,6 +132,9 @@ class MetadataService:
         )
         self._cache = MetadataCache(database=database, live=live, on_resolved=on_resolved)
         self._listeners = tuple(listeners)
+        self._clock = clock
+        self._update_task: asyncio.Task[ImportRun] | None = None
+        self._update_started_ms: int | None = None
 
     @property
     def cache(self) -> MetadataCache:
@@ -157,17 +198,119 @@ class MetadataService:
             classification=classify(evidence),
         )
 
-    async def update(self, sources: Sequence[str] | None = None) -> ImportRun:
+    async def update(
+        self, sources: Sequence[str] | None = None, *, automatic: bool = False
+    ) -> ImportRun:
         """Run an import over ``sources`` and refresh the cache if it changed.
 
-        The entrypoint behind slice 025's "Update Aircraft Metadata" action.
-        Returns per-source results — including failures, which are results
-        rather than exceptions because the user needs to see which sources
-        worked (SPEC §27).
+        The import itself, awaited in place. Returns per-source results —
+        including failures, which are results rather than exceptions because
+        the user needs to see which sources worked (SPEC §27). ``automatic``
+        marks a run the scheduler started (ADR-0021), which the Activity feed
+        says.
+
+        **Not single-flight.** This is the run, not the guard around it: the
+        "Update Aircraft Metadata" action and the scheduled updater both go
+        through :meth:`start_update`, which is. Calling this directly while a
+        background run is in flight would race it over the staging rows.
         """
         run = await self._importer.run(sources)
+        if automatic:
+            run = replace(run, automatic=True)
         if run.changed_data:
             await self._cache.invalidate()
+        await self._notify(run)
+        return run
+
+    @property
+    def update_task(self) -> asyncio.Task[ImportRun] | None:
+        """The background run :meth:`start_update` last started, if any."""
+        return self._update_task
+
+    @property
+    def updating(self) -> bool:
+        """True while a background run started by :meth:`start_update` is in flight."""
+        return self._update_task is not None and not self._update_task.done()
+
+    def start_update(
+        self, sources: Sequence[str] | None = None, *, automatic: bool = False
+    ) -> UpdateTicket:
+        """Start :meth:`update` as a background task, or join the one in flight.
+
+        The single-flight rule for every caller (slice 025's endpoint and
+        ADR-0021's scheduler). ``MetadataImporter`` imports its sources one at
+        a time, and two overlapping runs would race each other over the same
+        staging rows; so a call that arrives while a run is in flight starts
+        nothing and returns that run's ticket. Synchronous on purpose: there
+        is no ``await`` between checking for a run and recording the new one,
+        so two callers on the same event loop cannot both observe "not
+        running" and both start one.
+
+        A coalesced call does not widen the running one: a manual trigger that
+        lands during an automatic run of one stale source gets that run, not a
+        run of every source. That is the same answer a second click has always
+        had, and the user can press the button again when it finishes.
+        """
+        task = self._update_task
+        if task is not None and not task.done():
+            started_ms = self._update_started_ms
+            return UpdateTicket(
+                started=False,
+                started_ms=started_ms if started_ms is not None else self._clock(),
+                task=task,
+            )
+        started_ms = self._clock()
+        task = asyncio.create_task(
+            self.update(sources, automatic=automatic), name="metadata-update"
+        )
+        task.add_done_callback(_log_update_task_result)
+        self._update_task = task
+        self._update_started_ms = started_ms
+        logger.info(
+            "metadata_update_started",
+            started_ms=started_ms,
+            automatic=automatic,
+            sources=None if sources is None else list(sources),
+        )
+        return UpdateTicket(started=True, started_ms=started_ms, task=task)
+
+    async def cancel_update(self) -> None:
+        """Cancel a background run still in flight, and wait for it to unwind.
+
+        Called at shutdown: a run outlives the request (or the tick) that
+        started it, so one can still be in flight when the process stops.
+        Cancelling it rather than abandoning it means the writer session it
+        holds rolls back cleanly (``Database.writer_session`` catches
+        ``BaseException``) instead of racing the engines disposing under it.
+        """
+        task = self._update_task
+        if task is None or task.done():
+            return
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
+
+    async def record_skipped(self, sources: Sequence[str], *, reason: str) -> ImportRun:
+        """Tell the listeners an automatic update of ``sources`` was skipped.
+
+        No import ran and no ``metadata_sources`` row changes — a skip is not
+        an attempt, so it must not start a back-off or mark a source failed on
+        the Health page. It exists so the Activity feed can say why a due
+        update did not happen (ADR-0021's free-space guard): each source gets a
+        failed result whose error is ``reason``, on a run marked ``automatic``
+        and ``skipped``.
+        """
+        at_ms = self._clock()
+        run = ImportRun(
+            results=tuple(
+                SourceImportResult(source=name, ok=False, phase=ImportPhase.DOWNLOAD, error=reason)
+                for name in sources
+            ),
+            started_ms=at_ms,
+            finished_ms=at_ms,
+            automatic=True,
+            skipped=True,
+        )
         await self._notify(run)
         return run
 
@@ -212,4 +355,24 @@ def _with_run(record: SourceStatusRecord, registry: SourceRegistry) -> SourceSta
     return replace(record, run=registry.run_state(record.source))
 
 
-__all__ = ["ImportListener", "MetadataService"]
+def _log_update_task_result(task: asyncio.Task[ImportRun]) -> None:
+    """Consume a finished background run's exception, if any, into the log.
+
+    Nothing ``await``s this task directly — the request or tick that started
+    it has already moved on, which is the entire point of running it in the
+    background — so nothing else would ever retrieve an exception it raised.
+    Without this callback, a bug here would only surface as asyncio's "Task
+    exception was never retrieved" warning at the next garbage collection,
+    with no context to debug it, instead of a clean log line naming what
+    happened. This is distinct from a source failing its own import: that is
+    caught inside :meth:`~flightsite.metadata.MetadataImporter.run` and
+    reported through ``GET /metadata/status`` as a result, never raised here.
+    """
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        logger.error("metadata_update_task_failed", error=str(exc), error_type=type(exc).__name__)
+
+
+__all__ = ["ImportListener", "MetadataService", "UpdateTicket"]
