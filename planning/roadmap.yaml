@@ -4100,6 +4100,29 @@ slices:
     notes: "Closes #381. Follows slice 131 (PR #379)."
 
 
+  - id: "137"
+    title: "Settings metadata skeleton is a named status"
+    phase: 9
+    branch: "137-metadata-skeleton-status"
+    status: merged
+    depends_on: []
+    objective: "The metadata sources loading skeleton carried an aria-label on a role-less div, which ARIA prohibits (axe aria-prohibited-attr), so the Settings accessibility scan failed intermittently whenever it landed before the status request resolved. Give the skeleton role=status so the skeleton is a named status region and the violation goes away (the skeleton children are aria-hidden, so most screen readers will not announce it)."
+    scope:
+      - "frontend/src/features/settings/sections/MetadataSection.tsx: role=status on the pending skeleton grid"
+      - "MetadataSection.test.tsx: assert the skeleton by role and name"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: axe check on the pending state"
+    out_of_scope:
+      - "role-less aria-labelledby on the alert history wrapper (reported, not fixed here)"
+    acceptance_criteria:
+      - "the pending skeleton is a status named 'Loading metadata sources' and axe reports no violations on it"
+    required_tests: ["vitest (MetadataSection, components.a11y)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Fixes #386 (found while proving #383, slice 132)."
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,

@@ -11,10 +11,10 @@
  * waiting on a Docker stack.
  */
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "vitest-axe";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ShortcutSheet } from "@/components/shell/ShortcutSheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
@@ -24,8 +24,8 @@ import { ClosureReasonTooltip } from "@/features/sightings/components/ClosureRea
 import { ConfirmDangerDialog } from "@/features/settings/components/ConfirmDangerDialog";
 import { RestartRequiredBadge } from "@/features/settings/components/RestartRequiredBadge";
 import { SectionSaveBar } from "@/features/settings/components/SectionSaveBar";
-import { MetadataSection } from "@/features/settings/sections/MetadataSection";
 import { SettingsSection } from "@/features/settings/components/SettingsSection";
+import { MetadataSection } from "@/features/settings/sections/MetadataSection";
 import {
   defaultFlightSiteConfig,
   installConfigApiMock,
@@ -61,6 +61,10 @@ async function expectNoViolations(container: HTMLElement): Promise<void> {
 }
 
 describe("component accessibility", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it(
     "the analytics preset selector is a well-formed radiogroup",
     async () => {
@@ -216,6 +220,27 @@ describe("component accessibility", () => {
   );
 
   it(
+    "the settings metadata sources skeleton is a named status (#386)",
+    async () => {
+      // A fetch that never resolves pins the section in its pending state.
+      vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <MetadataSection timezone="UTC" config={defaultFlightSiteConfig()} />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.getByRole("status", { name: "Loading metadata sources" }),
+      ).toBeInTheDocument();
+      await expectNoViolations(container);
+    },
+    AXE_TIMEOUT,
+  );
+
+  it(
     "the metadata card's auto-update field is labelled, in both valid and invalid states (slice 143)",
     async () => {
       installConfigApiMock();
@@ -230,12 +255,6 @@ describe("component accessibility", () => {
       );
       const input = await screen.findByRole("textbox", {
         name: /automatic update interval/i,
-      });
-      // Let the status read settle: the loading skeleton is not this slice's.
-      await waitFor(() => {
-        expect(
-          screen.queryByLabelText("Loading metadata sources"),
-        ).not.toBeInTheDocument();
       });
       await expectNoViolations(container);
       await user.clear(input);

@@ -218,7 +218,7 @@ describe("MetadataSection", () => {
     // Skeleton cards, not "no sources are registered" (empty sources and
     // unknown sources must not render identically).
     expect(
-      screen.getByLabelText("Loading metadata sources"),
+      screen.getByRole("status", { name: "Loading metadata sources" }),
     ).toBeInTheDocument();
 
     resolveStatus(
