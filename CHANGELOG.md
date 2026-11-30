@@ -20,7 +20,8 @@ frontend moves to React 19. No schema change.
   clears on the next successful delivery; **Send test** does not clear it.
 - **"Fed by the local decoder" per feeder** (#320; ADR-0017 amended 2026-11-29): an
   optional `feeders.entries[].uses_local_decoder: true | false` (Settings → Feeders →
-  Default / Yes / No). Leave it unset to keep the by-kind default. Set **No** for a
+  "Fed by the local decoder": Default (by kind) / Yes / No; not offered for `readsb` or
+  `link_only` entries). Leave it unset to keep the by-kind default. Set **No** for a
   feeder with its own input, such as a piaware on its own dump1090-fa, so it is not
   marked **Not sending** while the shared decoder is down. **Yes** on a container-health
   feeder (adsb.lol, planefinder and the like) marks it not sending during a decoder
@@ -29,8 +30,8 @@ frontend moves to React 19. No schema change.
 ### Changed
 - **Frontend on React 19** (#337): react and react-dom 19.3. No visible change; the
   main bundle is about 23 kB (gzip) larger.
-- Transport failures on every page now read "FlightSite's backend is not responding."
-  instead of the browser's "Failed to fetch" (#316).
+- A lost connection to the backend now says "FlightSite's backend is not responding."
+  instead of the browser's "Failed to fetch" wherever the error is shown (#316).
 - Dependencies refreshed: httpx 0.29, Playwright 1.65, axe-core 4.14, jsdom 31,
   jest-dom 8, lucide-react, the node 24.22 frontend build image and GitHub Actions
   artifact actions.
@@ -39,8 +40,10 @@ frontend moves to React 19. No schema change.
 - **Aircraft search with a second filter** (#323): `q` combined with `type`,
   `classification` or `operator_group` reads its candidate list once instead of once
   per matching airframe. On a three-year history, `q=dal&type=b738` went from more
-  than 15 s to about 41 ms (query time) on a database without SQLite statistics.
-  Verified on SQLite 3.40.1 (the production Debian version), 3.49, 3.50, 3.53 and 3.54.
+  than 15 s to about 41 ms of query time on the development machine (SQLite 3.49 to
+  3.54, no SQLite statistics), and to about 1.1 s end to end through the API on the
+  production image (Debian SQLite 3.40.1). Query plans and the targeted tests were also
+  verified on SQLite 3.40.1.
 - The sidebar theme toggle's accessible name now starts with its visible label
   ("Dark theme — click to change theme"; WCAG 2.5.3, Label in Name).
 
@@ -66,7 +69,8 @@ frontend moves to React 19. No schema change.
 - #321: text sorts (tail, type, operator) over the whole history have not yet been timed
   at multi-year volume on the reference hardware.
 - #309: TypeScript 7 waits for typescript-eslint support.
-- #348: Starlette's test client deprecates its httpx fallback (tests only).
+- #348: Starlette deprecates its test client's httpx fallback and the
+  `HTTP_422_UNPROCESSABLE_ENTITY` constant. No user-visible effect today.
 - #351: two Alerts buttons (template "Add rule", rule-card Edit/Close) have accessible
   names that do not contain their visible text; the e2e scan does not reach those states.
 
