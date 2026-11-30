@@ -452,7 +452,9 @@ describe("MetadataSection — the opt-in OpenSky source (ADR-0013)", () => {
   it("renders the toggle on when the stored config has it enabled", async () => {
     installConfigApiMock();
     renderSection(
-      defaultFlightSiteConfig({ metadata: { opensky_enabled: true } }),
+      defaultFlightSiteConfig({
+        metadata: { opensky_enabled: true, auto_update_days: 30 },
+      }),
     );
 
     expect(await screen.findByTestId("metadata-opensky-toggle")).toBeChecked();
@@ -473,5 +475,108 @@ describe("MetadataSection — the opt-in OpenSky source (ADR-0013)", () => {
     // capitalized ("Opensky"), which is not how the project spells itself.
     expect(await screen.findByText("OpenSky")).toBeInTheDocument();
     expect(screen.getByText("Mictronics")).toBeInTheDocument();
+  });
+
+  describe("automatic updates (slice 131)", () => {
+    const NEXT_MS = Date.UTC(2099, 5, 1, 12, 0, 0);
+    const NEXT_LOCAL = formatReceiverLocalDateTime(
+      new Date(NEXT_MS).toISOString(),
+      TIMEZONE,
+    );
+
+    it("shows the next automatic update, overall and on the source", async () => {
+      installMetadataApiMock({
+        statusSequence: [
+          {
+            sources: [
+              metadataSource({
+                name: "mictronics",
+                status: "ok",
+                last_success_ms: OK_SUCCESS_MS,
+                next_auto_update_ms: NEXT_MS,
+              }),
+              metadataSource({ name: "faa" }),
+            ],
+            auto_update: { enabled: true, interval_days: 30, next_ms: NEXT_MS },
+          },
+        ],
+      });
+      renderSection();
+
+      expect(
+        await screen.findByTestId("metadata-auto-update-line"),
+      ).toHaveTextContent(
+        `Next automatic update: ${NEXT_LOCAL} (every 30 days)`,
+      );
+      const perSource = screen.getAllByTestId("metadata-source-next-auto");
+      expect(perSource).toHaveLength(1);
+      expect(perSource[0]).toHaveTextContent(NEXT_LOCAL);
+    });
+
+    it("says a due update starts within the hour", async () => {
+      installMetadataApiMock({
+        statusSequence: [
+          {
+            sources: [metadataSource({ status: "ok" })],
+            auto_update: {
+              enabled: true,
+              interval_days: 30,
+              next_ms: OK_SUCCESS_MS,
+            },
+          },
+        ],
+      });
+      renderSection();
+
+      expect(
+        await screen.findByTestId("metadata-auto-update-line"),
+      ).toHaveTextContent("Next automatic update: within the hour");
+    });
+
+    it("says when automatic updates are off", async () => {
+      installMetadataApiMock({
+        statusSequence: [
+          {
+            sources: [metadataSource({ status: "ok" })],
+            auto_update: { enabled: false, interval_days: 0, next_ms: null },
+          },
+        ],
+      });
+      renderSection();
+
+      expect(
+        await screen.findByTestId("metadata-auto-update-line"),
+      ).toHaveTextContent("Automatic updates off");
+    });
+
+    it("says the first import stays manual when nothing has been imported", async () => {
+      installMetadataApiMock({
+        statusSequence: [
+          {
+            sources: [metadataSource()],
+            auto_update: { enabled: true, interval_days: 30, next_ms: null },
+          },
+        ],
+      });
+      renderSection();
+
+      expect(
+        await screen.findByTestId("metadata-auto-update-line"),
+      ).toHaveTextContent(
+        "Automatic updates every 30 days, once a source has been updated here for the first time",
+      );
+    });
+
+    it("says nothing about a schedule an older backend does not report", async () => {
+      installMetadataApiMock({
+        statusSequence: [{ sources: [metadataSource()] }],
+      });
+      renderSection();
+
+      expect(await screen.findByText("Mictronics")).toBeInTheDocument();
+      expect(
+        screen.queryByTestId("metadata-auto-update-line"),
+      ).not.toBeInTheDocument();
+    });
   });
 });

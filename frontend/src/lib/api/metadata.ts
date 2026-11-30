@@ -32,10 +32,31 @@ export interface MetadataSourceStatusEntry {
   dataset_version: string | null;
   row_count: number | null;
   last_error: string | null;
+  /** When the scheduler will next update this source (slice 131,
+   * ADR-0021), epoch ms UTC. `null` when it never will: automatic updates
+   * are off, or the source has never been imported — the first import stays
+   * manual. Optional only so a backend from before slice 131 still parses. */
+  next_auto_update_ms?: number | null;
+}
+
+/** The scheduled-update block of the status document (slice 131). */
+export interface MetadataAutoUpdateStatus {
+  /** True when this backend will actually run automatic updates: the
+   * interval is not `0`, and it is not a demo or a database that failed to
+   * migrate. */
+  enabled: boolean;
+  /** `metadata.auto_update_days`; `0` = off. */
+  interval_days: number;
+  /** The earliest source's next automatic update, epoch ms UTC; `null` when
+   * no source will be updated automatically. Can be in the past — that
+   * source is due, and the hourly tick will start it within the hour. */
+  next_ms: number | null;
 }
 
 export interface MetadataStatusResponse {
   sources: MetadataSourceStatusEntry[];
+  /** Absent from a backend older than slice 131. */
+  auto_update?: MetadataAutoUpdateStatus;
 }
 
 /** Response to `POST /metadata/update`. `already_running` is `true` when the

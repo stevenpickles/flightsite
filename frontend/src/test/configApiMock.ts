@@ -72,7 +72,7 @@ export function defaultFlightSiteConfig(
       range_ring_radii_nm: [50, 100, 150, 200],
     },
     enrichment: defaultEnrichmentConfig(),
-    metadata: { opensky_enabled: false },
+    metadata: { opensky_enabled: false, auto_update_days: 30 },
     notifications: {
       enabled: true,
       info: false,

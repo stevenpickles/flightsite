@@ -278,7 +278,9 @@ describe("buildMetadataPatch", () => {
 describe("pickMetadata", () => {
   it("round-trips the stored value out of a config document", () => {
     const draft = draftFromConfig(
-      defaultFlightSiteConfig({ metadata: { opensky_enabled: true } }),
+      defaultFlightSiteConfig({
+        metadata: { opensky_enabled: true, auto_update_days: 30 },
+      }),
     );
 
     expect(pickMetadata(draft)).toEqual({ openskyEnabled: true });

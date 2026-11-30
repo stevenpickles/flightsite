@@ -18,6 +18,7 @@ export function metadataSource(
     dataset_version: null,
     row_count: null,
     last_error: null,
+    next_auto_update_ms: null,
     ...overrides,
   };
 }
