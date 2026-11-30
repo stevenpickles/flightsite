@@ -4018,7 +4018,7 @@ slices:
     title: "Alert notifications wait for the aircraft's first position"
     phase: 9
     branch: "133-notification-click-focus"
-    status: in_progress
+    status: merged
     depends_on: ["124", "129"]
     objective: "Owner report on v0.18.0: clicking an alert notification still does not show the aircraft on the Live Map. Reproduced in Chromium on the demo stack: for a positioned aircraft the click selects it and centres the map in every scenario tried (visible tab, another route, background tab, hidden tab with rAF paused, filters, another aircraft selected, a panned map, phone). The owner's case is a Mode S-only aircraft: on fermi 70 of 74 notified 'Locally rare aircraft' matches in 6 h had no position at alert time (first position a median ~94 s later), so the click opens a 'No position' panel with nowhere to fly. Owner decision (SPEC §48 amendment, 2026-11-30): 'Wait for a position'."
     scope:
