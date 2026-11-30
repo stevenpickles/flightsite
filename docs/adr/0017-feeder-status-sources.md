@@ -36,6 +36,17 @@ feeders publish it the same way and some do not publish it at all.
 | FlightRadar24 | `:8754/monitor.json` (every value a string) | `feed_status`, `feed_status_message`, `feed_current_server`, `feed_last_ac_sent_time`/`_num`, `feed_last_connected_time`, `rx_connected`, `num_messages`, `timing_source`, `time_update_utc`, `build_version` | `fr24key`, `feed_alias`, `feed_legacy_id`, `local_ips`; never link `/settings.html` |
 | OpenSky | **logs only**, a Statistics block every 10 min | `currently online\|offline`, `N [P%] seconds online (overall)`, `disconnections`, `bytes sent (rate)` | timestamps are local time |
 
+**Amendment of 2026-11-30** (slice 127, issue
+[#369](https://github.com/stevenpickles/flightsite/issues/369)): the ADS-B out row's
+"connected iff the last line for the host is established" is narrowed. Only
+`Connection established` and readsb's real close/failure lines (remote disconnect,
+send error or timeout, heartbeat reconnect, failed or timed-out connect; wording from
+readsb `net_io.c` at commit `bc57f2dd`) are state: the newest of them decides. readsb's
+"Bad connection, dropping data (connection lost N% of data)" warning is logged on an
+open connection; it never changes the state and only overlays it as `degraded` (N, the
+share lost since that connection opened, at least 1.0%, line at most 15 min old). Any
+other matched line keeps the verdict.
+
 The local pages all answer on the LAN (and through the owner's reverse proxy). piaware's
 `status.json` is served at `:8081/status.json`, **outside** the `/skyaware/` path a
 reverse proxy usually exposes. FR24 runs with `MLAT=no` deliberately. There is no

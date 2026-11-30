@@ -3837,6 +3837,8 @@ slices:
       - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
       - backend/tests/feeders/fixtures/ultrafeeder.log
       - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/design/077-feeders-page.md
     preferred_agent: opus
     risk_level: low
     notes: "Issue #369. Fable plan review rulings 1-4 (v0.18.0 plan) applied."

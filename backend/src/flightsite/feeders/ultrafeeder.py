@@ -47,8 +47,9 @@ readsb's ``net_io.c``, wiedehopf/readsb commit
 ``lossy``
     ``<host> port <n>: Bad connection, dropping data (connection lost N% of
     data) (suppress msg for 300 s)``. A warning on a connection that stays
-    open: readsb could not write everything and discards half the output for
-    two seconds. ``N`` is cumulative since the connection opened (bytes
+    open: readsb discards half the output for a while, because it could not
+    write everything (two seconds) or because the remote asked it to reduce
+    with a ``W S`` command. ``N`` is cumulative since the connection opened (bytes
     queued over bytes offered, both zeroed when the client is created), and
     the line is printed when dropping starts, at most once per 300 s and
     never in the connection's first 10 s.
@@ -58,15 +59,23 @@ newest of them says established", and ``since`` is that line's time. A
 ``lossy`` line never moves the state; it overlays it. While the connection is
 up and the newest lossy line of *this* connection is at most
 :data:`LOSSY_RECENT_MS` old with ``N`` at least :data:`LOSSY_DEGRADED_PCT`,
-the feeder reads ``degraded`` ("ADS-B output dropping data (N% lost)");
-otherwise it stays ``up``. Either way ``detail.adsb_out_loss_pct`` carries
-``N``. A matched line of none of these kinds moves nothing and is logged as a
-warning, once. The first read goes a long way back (:data:`FIRST_READ_TAIL`
-lines, filtered as they stream) to find the newest state line; with none in
-the tail, ``connected`` is unknown. Later reads only ask for what is new
-since the previous one. With no socket, ``adsb_out`` is ``null`` and the
-feeder is judged on MLAT alone. The ``/run/adsbexchange-stats`` documents
-are never read: they carry the feeder's UUID.
+the feeder reads ``degraded`` ("ADS-B output dropping data (N% lost since
+it connected)"); otherwise it stays ``up``. Either way
+``detail.adsb_out_loss_pct`` carries ``N``. A matched line of none of these
+kinds moves nothing and is logged as a warning, once. The first read goes a
+long way back (:data:`FIRST_READ_TAIL` lines, filtered as they stream) to
+find the newest state line; with none in the tail, ``connected`` is unknown.
+Later reads only ask for what is new since the previous one. With no socket,
+``adsb_out`` is ``null`` and the feeder is judged on MLAT alone. The
+``/run/adsbexchange-stats`` documents are never read: they carry the
+feeder's UUID.
+
+``N`` is a lifetime share of the connection, not a current rate, so the
+threshold is coarse. On a long-lived connection a fresh, severe episode may
+never reach it and reads ``up`` (ten minutes of half-drop on a two-day
+connection is about 0.2%); a connection that lost data early reads
+``degraded`` for 15 minutes on any later two-second hiccup; and a young
+connection overstates its loss.
 
 A silent log is not evidence (slice 101, issue #276)
 -----------------------------------------------------
@@ -141,7 +150,11 @@ LOSSY_RECENT_MS: Final = 15 * 60 * 1000
 
 #: The cumulative loss (percent of the connection's output) from which a
 #: recent lossy line degrades the feeder. Below it, readsb's routine ``0.0%``
-#: warnings among them, the feeder stays up.
+#: warnings among them, the feeder stays up. N is a lifetime share of the
+#: connection, not a current rate: a severe episode late in a long connection
+#: may never reach this (ten minutes of half-drop on a two-day connection is
+#: about 0.2%), a connection that lost data early stays over it on every later
+#: hiccup, and a young connection overstates.
 LOSSY_DEGRADED_PCT: Final = 1.0
 
 logger = structlog.get_logger(__name__)
@@ -218,7 +231,9 @@ _CLOSED_MARKERS: Final = (
 #: "failed n times, suppressing …" and "timed out.".
 _CONNECT_FAILED: Final = re.compile(r"Connection to .* port \d+ (?:failed|timed out)")
 #: dropHalfUntil: "<host> port <n>: Bad connection, dropping data
-#: (connection lost %4.1f%% of data) (suppress msg for %d s)".
+#: (connection lost %4.1f%% of data) (suppress msg for %d s)". Called on a
+#: write shortfall (flushClient, flushWrites) and on a remote "W S" reduce
+#: command.
 _LOSSY: Final = re.compile(r"Bad connection, dropping data \(connection lost\s*([^%)]*)%")
 
 
@@ -361,7 +376,7 @@ class UltrafeederProbe:
                 lossy_line = (line, pct)
             elif kind is BeastLineKind.UNRECOGNISED:
                 key = (line.text, line.ts_ms)
-                if key not in self._unrecognised_seen:
+                if key not in self._unrecognised_seen and key not in seen:
                     logger.warning(
                         "feeder_adsb_out_unrecognised_line",
                         feeder=self._name,
@@ -447,7 +462,7 @@ class UltrafeederProbe:
             return None, None
         recent = loss.ts_ms is not None and now_ms - loss.ts_ms <= LOSSY_RECENT_MS
         if recent and loss.pct is not None and loss.pct >= LOSSY_DEGRADED_PCT:
-            return loss.pct, f"ADS-B output dropping data ({loss.pct:.1f}% lost)"
+            return loss.pct, f"ADS-B output dropping data ({loss.pct:.1f}% lost since it connected)"
         return loss.pct, None
 
     def _reported_adsb_out(self, now_ms: int) -> tuple[AdsbOutStatus | None, str | None]:

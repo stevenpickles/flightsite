@@ -741,7 +741,7 @@ async def test_a_recent_lossy_line_degrades_an_open_output_until_it_ages() -> No
     aged = await probe.probe(FIXTURE_NOW_MS + LOSSY_RECENT_MS + 1000)
 
     assert lossy.state is FeederState.DEGRADED
-    assert lossy.message == "ADS-B output dropping data (12.5% lost)"
+    assert lossy.message == "ADS-B output dropping data (12.5% lost since it connected)"
     assert lossy.adsb_out is not None and lossy.adsb_out.connected is True
     assert lossy.adsb_out.since_ms == FIXTURE_NOW_MS - 590_000
     assert lossy.detail["adsb_out_loss_pct"] == 12.5
@@ -791,7 +791,7 @@ async def test_lossy_with_mlat_unwell_is_degraded_with_both_reasons() -> None:
 
     assert result.state is FeederState.DEGRADED
     assert result.message is not None
-    assert result.message.endswith("; ADS-B output dropping data (5.0% lost)")
+    assert result.message.endswith("; ADS-B output dropping data (5.0% lost since it connected)")
 
 
 async def test_a_loss_figure_does_not_outlive_its_connection() -> None:
@@ -826,8 +826,8 @@ async def test_an_unrecognised_line_keeps_the_verdict_and_is_warned_once(
     odd = "[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Something new"
     docker = docker_with_reads(
         [
-            [stamped(-60, ESTABLISHED.format(host=ADSBX)), stamped(-2, odd)],
-            # The read overlap hands the same line back once more.
+            # The same line twice in one read, then once more through the overlap.
+            [stamped(-60, ESTABLISHED.format(host=ADSBX)), stamped(-2, odd), stamped(-2, odd)],
             [stamped(-2, odd)],
             [stamped(14, odd)],
         ]

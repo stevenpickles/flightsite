@@ -1449,8 +1449,13 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   "Bad connection, dropping data (connection lost N% of data)" warning is on an open
   connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
   since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
-  feeder reads `degraded` ("ADS-B output dropping data (N% lost)") while such a line
-  is at most 15 minutes old and `N` is at least 1.0.
+  feeder reads `degraded` ("ADS-B output dropping data (N% lost since it connected)")
+  while such a line is at most 15 minutes old and `N` is at least 1.0. `N` is a
+  lifetime share of the connection, not a current rate: on a long-lived connection a
+  fresh, severe episode may never reach 1.0% and reads `up` (ten minutes of half-drop
+  on a two-day connection is about 0.2%); a connection that lost data early reads
+  `degraded` for 15 minutes on any later two-second hiccup; a young connection
+  overstates its loss.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.
