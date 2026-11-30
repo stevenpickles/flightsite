@@ -10,7 +10,8 @@
  * ARIA or labelling regression fails fast in the unit suite rather than
  * waiting on a Docker stack.
  */
-import { render, screen } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { axe } from "vitest-axe";
 import { describe, expect, it } from "vitest";
@@ -23,7 +24,12 @@ import { ClosureReasonTooltip } from "@/features/sightings/components/ClosureRea
 import { ConfirmDangerDialog } from "@/features/settings/components/ConfirmDangerDialog";
 import { RestartRequiredBadge } from "@/features/settings/components/RestartRequiredBadge";
 import { SectionSaveBar } from "@/features/settings/components/SectionSaveBar";
+import { MetadataSection } from "@/features/settings/sections/MetadataSection";
 import { SettingsSection } from "@/features/settings/components/SettingsSection";
+import {
+  defaultFlightSiteConfig,
+  installConfigApiMock,
+} from "@/test/configApiMock";
 import { ShareControls } from "@/lib/share/ShareControls";
 import { useShortcutSheetStore } from "@/lib/shortcuts/useShortcutSheetStore";
 
@@ -204,6 +210,37 @@ describe("component accessibility", () => {
         />,
       );
       await user.click(screen.getByRole("button", { name: /qr code/i }));
+      await expectNoViolations(container);
+    },
+    AXE_TIMEOUT,
+  );
+
+  it(
+    "the metadata card's auto-update field is labelled, in both valid and invalid states (slice 143)",
+    async () => {
+      installConfigApiMock();
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <MetadataSection timezone="UTC" config={defaultFlightSiteConfig()} />
+        </QueryClientProvider>,
+      );
+      const input = await screen.findByRole("textbox", {
+        name: /automatic update interval/i,
+      });
+      // Let the status read settle: the loading skeleton is not this slice's.
+      await waitFor(() => {
+        expect(
+          screen.queryByLabelText("Loading metadata sources"),
+        ).not.toBeInTheDocument();
+      });
+      await expectNoViolations(container);
+      await user.clear(input);
+      await user.type(input, "3");
+      expect(await screen.findByText(/between 7 and 365/i)).toBeInTheDocument();
       await expectNoViolations(container);
     },
     AXE_TIMEOUT,

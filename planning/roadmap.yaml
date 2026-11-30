@@ -4073,6 +4073,32 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "143"
+    title: "Settings control for the automatic-update interval"
+    phase: 9
+    branch: "143-settings-auto-update-days"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #381: metadata.auto_update_days could only be changed in config.yaml or through PUT /config. Add the field to the Settings metadata card."
+    scope:
+      - "Settings metadata card: an integer field for metadata.auto_update_days, validated client-side to 0 or 7-365 like the backend; 0 turns automatic updates off"
+      - "pickMetadata / buildMetadataPatch carry the field through the existing config PUT; server field errors surface through fieldErrorsFrom; the metadata status query is invalidated on save so 'next automatic update' refreshes"
+      - "copy explains that 0 = off and advises 0 for installs without internet access; docs/CONFIGURATION.md and docs/PRODUCT.md updated"
+    out_of_scope:
+      - "any backend change (the field, its validation and live apply exist since slice 131)"
+    acceptance_criteria:
+      - "the field shows the stored interval, rejects 6, 366, non-integers and blanks, and accepts 0, 7 and 365"
+      - "saving applies live and refreshes the next-automatic-update line"
+    required_tests: ["vitest (MetadataSection, draft, axe)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/features/settings/lib/draft.ts
+      - frontend/src/features/settings/lib/validation.ts
+      - docs/CONFIGURATION.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #381. Follows slice 131 (PR #379)."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

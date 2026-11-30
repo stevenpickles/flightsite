@@ -126,6 +126,24 @@ export function validateRouteTtlDays(raw: string): string | null {
   return null;
 }
 
+/** Automatic metadata updates (slice 131, #381). Mirrors `MetadataSettings`:
+ * `0` switches them off, otherwise 7–365 days. */
+export const AUTO_UPDATE_MIN_DAYS = 7;
+export const AUTO_UPDATE_MAX_DAYS = 365;
+
+export function validateAutoUpdateDays(raw: string): string | null {
+  const value = parseNumber(raw);
+  if (
+    value === null ||
+    !Number.isInteger(value) ||
+    (value !== 0 &&
+      (value < AUTO_UPDATE_MIN_DAYS || value > AUTO_UPDATE_MAX_DAYS))
+  ) {
+    return `Enter 0 to turn automatic updates off, or a whole number of days between ${AUTO_UPDATE_MIN_DAYS} and ${AUTO_UPDATE_MAX_DAYS}.`;
+  }
+  return null;
+}
+
 /**
  * Receiver self-alerts (roadmap slice 088). Bounds mirror `SelfAlertSettings`
  * in `backend/src/flightsite/config/models.py` exactly.
