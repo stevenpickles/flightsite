@@ -1,0 +1,181 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+import { AircraftLayer } from "@/features/map/aircraft/AircraftLayer";
+import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { getDefaultBasemap } from "@/features/map/basemaps";
+import { DEV_PLACEHOLDER_MAP_CONFIG } from "@/features/map/mapConfig";
+import { MapLibreMap } from "@/features/map/MapLibreMap";
+import {
+  focusAircraftOnMap,
+  useMapFocusRequestStore,
+} from "@/features/map/store/useMapFocusRequestStore";
+import { makeAircraft } from "@/test/liveAircraftFixtures";
+import {
+  getLastMockMap,
+  type MapLibreMockMap,
+  resetMapLibreMock,
+} from "@/test/maplibreGlMock";
+import { installOverlaysApiMock } from "@/test/overlaysApiMock";
+
+/**
+ * Issue #358: a notification click (and the other select-from-outside-the-map
+ * callers) selected the aircraft but never moved the camera, so the
+ * highlighted marker was usually off screen — and for an aircraft with no
+ * position yet there was nothing to move to at all. Driven through the real
+ * `AircraftLayer` on the mocked map, the same seam `AircraftLayer.test.tsx`
+ * uses.
+ */
+
+beforeEach(() => {
+  resetMapLibreMock();
+  useLiveAircraftStore.getState().reset();
+  useMapFocusRequestStore.getState().clearFocus();
+  installOverlaysApiMock();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+function renderLayer(): { map: MapLibreMockMap; unmount: () => void } {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  const { unmount } = render(
+    <QueryClientProvider client={queryClient}>
+      <MapLibreMap
+        config={DEV_PLACEHOLDER_MAP_CONFIG}
+        basemap={getDefaultBasemap()}
+      >
+        <AircraftLayer />
+      </MapLibreMap>
+    </QueryClientProvider>,
+  );
+  return { map: getLastMockMap(), unmount };
+}
+
+function snapshot(position: { lat: number; lon: number } | null): void {
+  useLiveAircraftStore.getState().applySnapshot({
+    aircraft: [
+      makeAircraft({
+        icao: "acc31a",
+        position,
+        position_source: position === null ? "none" : "adsb",
+      }),
+    ],
+    receiver: null,
+  });
+}
+
+describe("useFocusSelectedAircraft", () => {
+  it("eases to a positioned aircraft once and spends the request", () => {
+    const { map } = renderLayer();
+    act(() => snapshot({ lat: 30.4, lon: -81.27 }));
+
+    act(() => focusAircraftOnMap("acc31a"));
+
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("acc31a");
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.27, 30.4],
+    });
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+
+    // Later frames do not move the camera again: this is not a follow mode.
+    act(() => snapshot({ lat: 30.3, lon: -81.26 }));
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+  });
+
+  it("honours a request made before the map mounted (a click from another route)", () => {
+    snapshot({ lat: 30.4, lon: -81.27 });
+    focusAircraftOnMap("acc31a");
+
+    const { map } = renderLayer();
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.27, 30.4],
+    });
+  });
+
+  it("waits for an aircraft with no position and flies when the first one arrives", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(map.easeTo).not.toHaveBeenCalled();
+    expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
+
+    act(() => snapshot({ lat: 30.41, lon: -81.27 }));
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.27, 30.41],
+    });
+  });
+
+  it("flies to the backfilled last known position of an aircraft with none now", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(map.easeTo).not.toHaveBeenCalled();
+
+    act(() => {
+      useLiveAircraftStore.getState().backfillTrack("acc31a", 378771, [
+        { lat: 30.5, lon: -81.3, at: 1_000 },
+        { lat: 30.45, lon: -81.28, at: 2_000 },
+      ]);
+    });
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.28, 30.45],
+    });
+  });
+
+  it("gives up a pending request once the user moves the map themselves", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+
+    act(() =>
+      map.emit("movestart", { originalEvent: new MouseEvent("mousedown") }),
+    );
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+
+    act(() => snapshot({ lat: 30.41, lon: -81.27 }));
+    expect(map.easeTo).not.toHaveBeenCalled();
+  });
+
+  it("is not cancelled by a programmatic camera move", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+
+    act(() => map.emit("movestart", { originalEvent: undefined }));
+
+    expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
+  });
+
+  it("drops a request the selection has moved on from", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+
+    act(() => useLiveAircraftStore.getState().selectAircraft(null));
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("acc31a");
+      snapshot({ lat: 30.41, lon: -81.27 });
+    });
+    expect(map.easeTo).not.toHaveBeenCalled();
+  });
+
+  it("clears a pending request when the map unmounts", () => {
+    const { unmount } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+
+    unmount();
+
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+  });
+});

@@ -55,6 +55,43 @@ describe("AircraftDetailPanel", () => {
     expect(screen.getByRole("heading", { name: "RCH471" })).toBeInTheDocument();
   });
 
+  it("says how old the last known position is for a selected aircraft with none now (#358)", () => {
+    renderPanel();
+    seedSnapshot([
+      makeAircraft({
+        icao: "aaaaaa",
+        callsign: "AAL3270",
+        position: null,
+        position_source: "none",
+      }),
+    ]);
+
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+    expect(screen.queryByTestId("last-known-position")).not.toBeInTheDocument();
+
+    act(() => {
+      useLiveAircraftStore
+        .getState()
+        .backfillTrack("aaaaaa", 1, [
+          { lat: 30.45, lon: -81.28, at: Date.now() - 125_000 },
+        ]);
+    });
+    expect(screen.getByTestId("last-known-position")).toHaveTextContent(
+      "2m ago · shown dimmed on the map",
+    );
+  });
+
+  it("shows no last known row while the aircraft has a position", () => {
+    renderPanel();
+    seedSnapshot([makeAircraft({ icao: "aaaaaa" })]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+    });
+    expect(screen.queryByTestId("last-known-position")).not.toBeInTheDocument();
+  });
+
   it("offers Copy link and QR code sharing for the selected aircraft (roadmap slice 082)", async () => {
     renderPanel();
     seedSnapshot([makeAircraft({ icao: "aaaaaa", callsign: "RCH471" })]);
