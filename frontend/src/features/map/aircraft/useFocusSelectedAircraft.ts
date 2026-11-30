@@ -30,9 +30,16 @@
  * receiver in the top half too), surviving the sheet closing and even a
  * crossing to the desktop layout. An offset applies to this move only.
  *
+ * On desktop the floating detail panel covers the right edge, so the move is
+ * offset left by half its width (measured, or the last-known width when the
+ * panel is not mounted yet: `mapOverlays.ts`, issue #374). Again an `offset`,
+ * never `padding`. The corner Interesting panel only counts for the in-view
+ * test, with no offset.
+ *
  * A request made `onlyIfOffscreen` (keyboard cycling, the Interesting list)
  * is spent without moving when the aircraft is already inside the visible
- * map (on the phone, the part above the sheet), so stepping through
+ * map (on the phone, the part above the sheet; on desktop, not under the
+ * detail or Interesting panel), so stepping through
  * aircraft that are in view never lurches the camera.
  *
  * A pending request yields to the user: a pan or zoom they make while waiting
@@ -51,6 +58,10 @@ import { useEffect, useRef } from "react";
 import { useIsMobile } from "@/components/shell/useIsMobile";
 
 import { focusTarget } from "@/features/map/aircraft/lastKnown";
+import {
+  measureOverlays,
+  type MapOverlays,
+} from "@/features/map/aircraft/mapOverlays";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { useMapInstance } from "@/features/map/MapInstanceContext";
 import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
@@ -77,17 +88,28 @@ function isInView(
   map: MapLibreMap,
   center: [number, number],
   isMobile: boolean,
+  overlays: MapOverlays | null,
 ): boolean {
   const container = map.getContainer();
   const width = container.clientWidth;
   const height = container.clientHeight;
   const visibleHeight = isMobile ? height * (1 - PHONE_SHEET_SHARE) : height;
   const point = map.project(center);
-  return (
-    point.x >= VISIBLE_MARGIN_PX &&
-    point.x <= width - VISIBLE_MARGIN_PX &&
-    point.y >= VISIBLE_MARGIN_PX &&
-    point.y <= visibleHeight - VISIBLE_MARGIN_PX
+  if (
+    point.x < VISIBLE_MARGIN_PX ||
+    point.x > width - VISIBLE_MARGIN_PX ||
+    point.y < VISIBLE_MARGIN_PX ||
+    point.y > visibleHeight - VISIBLE_MARGIN_PX
+  ) {
+    return false;
+  }
+  // Desktop overlays (issue #374), with the same margin as the map's edges.
+  return !(overlays?.rects ?? []).some(
+    (rect) =>
+      point.x >= rect.left - VISIBLE_MARGIN_PX &&
+      point.x <= rect.right + VISIBLE_MARGIN_PX &&
+      point.y >= rect.top - VISIBLE_MARGIN_PX &&
+      point.y <= rect.bottom + VISIBLE_MARGIN_PX,
   );
 }
 
@@ -146,10 +168,17 @@ export function useFocusSelectedAircraft(): void {
       const center: [number, number] = [target.lon, target.lat];
       // An in-flight move counts as not in view: the aircraft may project
       // inside the current transform yet be carried off screen by the ease.
+      // Measured now, synchronously: this runs from the store subscription,
+      // before React commits the detail panel this selection opens, so
+      // `measureOverlays` stands in for a panel not mounted yet. No rAF: it
+      // is paused in a hidden tab.
+      const overlays = isMobileRef.current
+        ? null
+        : measureOverlays(map.getContainer(), true);
       if (
         onlyIfOffscreen &&
         !map.isMoving() &&
-        isInView(map, center, isMobileRef.current)
+        isInView(map, center, isMobileRef.current, overlays)
       ) {
         return;
       }
@@ -158,6 +187,12 @@ export function useFocusSelectedAircraft(): void {
         map.easeTo({
           center,
           offset: [0, -Math.round((height * PHONE_SHEET_SHARE) / 2)],
+        });
+      } else if (overlays !== null && overlays.detailWidth > 0) {
+        // Centre in the part the docked detail panel leaves uncovered.
+        map.easeTo({
+          center,
+          offset: [-Math.round(overlays.detailWidth / 2), 0],
         });
       } else {
         map.easeTo({ center });

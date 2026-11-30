@@ -203,6 +203,7 @@ export function AircraftDetailPanel({
           aria-labelledby={headingId}
           tabIndex={-1}
           data-testid="aircraft-detail-panel"
+          data-map-overlay={docked ? undefined : "detail"}
           data-snap={docked ? snap : undefined}
           style={
             docked && dragHeight !== null ? { height: dragHeight } : undefined
