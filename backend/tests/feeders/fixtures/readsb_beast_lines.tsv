@@ -1,9 +1,13 @@
-# readsb Beast-output log lines, one per kind the ultrafeeder probe tells apart (issue #369).
+# readsb Beast-output log lines, one per kind the ultrafeeder probe tells apart (issues #369, #376).
 # Format: <kind><TAB><line as Docker returns it after its timestamp>.
 # Wording from readsb net_io.c at wiedehopf/readsb commit bc57f2ddd83016e5628f63012eea1a51155623a5
 # (2026-11-27): checkServiceConnected, serviceConnect, serviceReconnectCallback, flushClient,
-# dropHalfUntil, readClient. The first lossy line is verbatim from the reference install's
+# dropHalfUntil, readClient, setSockopts. The first lossy line is verbatim from the reference install's
 # ultrafeeder log (2026-11-28); the first established line has the shape it logged that day.
+# Slice 140 (#376): the host-only "Name resolution for <host> failed: <gai_strerror>" (net_io.c:628) is
+# closed; "Ignoring this DNS reply" (:670), "Attempting connection" (:684, --debug net) and
+# setSockopts' TCP_NODELAY / keepalive notes (:277, :284) are benign; pthread_create ERROR (:595) is
+# a line the probe has no kind for.
 established	[2026-11-28 13:48:02.113][readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com (1.2.3.4) port 30004
 established	[readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com (1.2.3.4) port 30004 (sent UUID)
 established	[readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com port 30004
@@ -17,9 +21,14 @@ closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2.3.4) port 30004 failed: Network is unreachable
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2.3.4) port 30004 timed out.
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com port 30004 failed 10 times, suppressing most error messages until connection succeeds
+closed	[readsb] BeastReduce TCP output: Name resolution for feed.adsbexchange.com failed: Temporary failure in name resolution
+closed	[readsb] BeastReduce TCP output: Name resolution for feed.adsbexchange.com failed: Name or service not known
 lossy	[2026-11-28 20:33:43.689][readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Bad connection, dropping data (connection lost  0.0% of data) (suppress msg for 300 s)
 lossy	[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Bad connection, dropping data (connection lost 12.5% of data) (suppress msg for 300 s)
 lossy	[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Bad connection, dropping data (connection lost 100.0% of data) (suppress msg for 300 s)
-unrecognised	[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Ignoring this DNS reply: 0.0.0.0
-unrecognised	[readsb] BeastReduce TCP output: Attempting connection to feed.adsbexchange.com (1.2.3.4) port 30004 ...
-unrecognised	[readsb] BeastReduce TCP output: Unable to set keepalive: connection to feed.adsbexchange.com port 30004 ...
+benign	[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Ignoring this DNS reply: 0.0.0.0
+benign	[readsb] BeastReduce TCP output: feed.adsbexchange.com port 30004: Ignoring this DNS reply: ::
+benign	[readsb] BeastReduce TCP output: Attempting connection to feed.adsbexchange.com (1.2.3.4) port 30004 ...
+benign	[readsb] BeastReduce TCP output: Unable to set keepalive: connection to feed.adsbexchange.com port 30004 ...
+benign	[readsb] BeastReduce TCP output: Unable to set TCP_NODELAY: connection to feed.adsbexchange.com port 30004 ...
+unrecognised	[readsb] BeastReduce TCP output: pthread_create ERROR for feed.adsbexchange.com port 30004: Resource temporarily unavailable

@@ -47,6 +47,22 @@ open connection; it never changes the state and only overlays it as `degraded` (
 share lost since that connection opened, at least 1.0%, line at most 15 min old). Any
 other matched line keeps the verdict.
 
+**Amendment of 2026-11-30** (slice 140, issues
+[#375](https://github.com/stevenpickles/flightsite/issues/375) and
+[#376](https://github.com/stevenpickles/flightsite/issues/376); readsb `net_io.c` at
+commit `bc57f2dd`): the lossy overlay no longer uses the 1.0% threshold on N. N is
+`100 - bytesSent/bytesFromWriter*100` since the connection opened, printed `%4.1f` by
+`dropHalfUntil` at most once per 300 s and never in the first 10 s (net_io.c:1532-1548),
+so no current rate can be derived from it and none is published. The feed reads
+`degraded` while connected when at least two lossy lines of the current connection are
+at most 15 min old, or when the newest is at most 15 min old and its N rose over the
+previous lossy line's on that connection; N stays reported as the lifetime figure, with
+a count of the connection's lossy lines in the window. readsb's host-only `Name
+resolution for <host> failed` line (net_io.c:628) is a closed line for every configured
+feed on that host. "Ignoring this DNS reply" (:670), "Attempting connection" (:684) and
+the TCP_NODELAY/keepalive notes (:277, :284) are known benign lines, ignored without a
+warning.
+
 The local pages all answer on the LAN (and through the owner's reverse proxy). piaware's
 `status.json` is served at `:8081/status.json`, **outside** the `/skyaware/` path a
 reverse proxy usually exposes. FR24 runs with `MLAT=no` deliberately. There is no

@@ -1479,18 +1479,26 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
   Only readsb's "Connection established" and its real close/failure lines (remote
-  disconnect, send error or timeout, failed or timed-out connect) set `connected` and
-  `since`; any other matched line leaves them as they were. readsb's periodic
-  "Bad connection, dropping data (connection lost N% of data)" warning is on an open
-  connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
-  since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
-  feeder reads `degraded` ("ADS-B output dropping data (N% lost since it connected)")
-  while such a line is at most 15 minutes old and `N` is at least 1.0. `N` is a
-  lifetime share of the connection, not a current rate: on a long-lived connection a
-  fresh, severe episode may never reach 1.0% and reads `up` (ten minutes of half-drop
-  on a two-day connection is about 0.2%); a connection that lost data early reads
-  `degraded` for 15 minutes on any later two-second hiccup; a young connection
-  overstates its loss.
+  disconnect, send error or timeout, failed or timed-out connect, and "Name resolution
+  for <host> failed") set `connected` and `since`; any other matched line leaves them
+  as they were. The name-resolution line names no port, so it applies to every
+  configured feed on that host (slice 140, issue #376). readsb's known notes that say
+  nothing about the state ("Ignoring this DNS reply", "Attempting connection", "Unable
+  to set TCP_NODELAY" / "Unable to set keepalive") are ignored without a warning.
+  readsb's "Bad connection, dropping data (connection lost N% of data)" warning is on
+  an open connection and never makes the feed `down` (slice 127, issue #369). `N` is a
+  lifetime share of the connection, cumulative since it opened, and is reported as
+  `detail.adsb_out_loss_pct`. No current loss rate is published: readsb writes the
+  warning at most once per 300 s at 0.1% precision and does not log the bytes offered
+  between two warnings, so one cannot be derived (slice 140, issue #375).
+  `detail.adsb_out_lossy_lines_recent` counts the connection's warnings in the last 15
+  minutes. While the connection is up, the feeder reads `degraded` when at least two
+  of its warnings are at most 15 minutes old ("ADS-B output dropping data (2 warnings
+  in the last 15 min; N% lost since it connected)"), or when the newest is at most 15
+  minutes old and its `N` is higher than the previous warning's on the same connection
+  ("ADS-B output dropping data (the share lost since it connected rose from A% to
+  B%)"). A single warning, whatever its `N`, leaves the feed `up`. A close or a new
+  connection forgets the old connection's warnings.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.
