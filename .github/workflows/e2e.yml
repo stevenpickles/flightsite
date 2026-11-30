@@ -110,17 +110,17 @@ jobs:
 
       - name: Run E2E — Chromium
         working-directory: e2e
-        run: "true"
+        run: npm run e2e
 
       - name: Run E2E — Firefox
         if: always()
         working-directory: e2e
-        run: "true"
+        run: npm run e2e:firefox
 
       - name: Run E2E — WebKit
         if: always()
         working-directory: e2e
-        run: npm run e2e:webkit -- tests/08-history-scroll.spec.ts -g "a page has one scrollbar" --repeat-each=60 --retries=0
+        run: npm run e2e:webkit
 
       - name: Upload Playwright traces/report
         if: failure()
