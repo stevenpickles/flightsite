@@ -115,7 +115,8 @@ message, so a new URL, scope or header is used by the next alert after you save.
 
 So does `metadata.auto_update_days` (slice 131). The automatic-update scheduler reads it
 on every hourly tick, and the Settings page's metadata card on every status read, so a
-new interval (set under Settings, **Aircraft Metadata**, "Automatic update interval") — or `0`, which switches automatic updates off — applies with nothing to
+new interval (set under Settings, **Aircraft Metadata**, "Automatic update
+interval") — or `0`, which switches automatic updates off — applies with nothing to
 restart.
 
 So does `history.query_budget_s` (slice 122). The list endpoints read it on every

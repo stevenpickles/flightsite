@@ -272,6 +272,14 @@ describe("buildMetadataPatch", () => {
     });
   });
 
+  it("throws on an interval that is not a whole number instead of coercing it", () => {
+    for (const autoUpdateDays of ["", "abc", "10.5"]) {
+      expect(() =>
+        buildMetadataPatch({ openskyEnabled: false, autoUpdateDays }),
+      ).toThrow(/auto_update_days/);
+    }
+  });
+
   it("carries no other section, so saving it cannot disturb one", () => {
     expect(
       Object.keys(

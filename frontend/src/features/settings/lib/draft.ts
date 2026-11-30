@@ -350,16 +350,22 @@ export function buildEnrichmentPatch(
   return patch;
 }
 
-/** The metadata-sources patch. No secret and no coupled field, so unlike
- * `buildEnrichmentPatch` this is an unconditional document. */
+/** The metadata-sources patch: both fields, every time. No secret and no
+ * coupled field, so unlike `buildEnrichmentPatch` it is unconditional.
+ * Throws on an interval that is not a whole number — the section's Save is
+ * blocked by `validateAutoUpdateDays` before that can happen, and a silent
+ * fallback here would hide a change to that gate. */
 export function buildMetadataPatch(
   draft: ReturnType<typeof pickMetadata>,
 ): ConfigPatch {
+  const days = parseNumber(draft.autoUpdateDays);
+  if (days === null || !Number.isInteger(days)) {
+    throw new Error(
+      `metadata.auto_update_days is not a whole number: "${draft.autoUpdateDays}"`,
+    );
+  }
   return {
-    metadata: {
-      opensky_enabled: draft.openskyEnabled,
-      auto_update_days: Math.trunc(parseNumber(draft.autoUpdateDays) ?? 30),
-    },
+    metadata: { opensky_enabled: draft.openskyEnabled, auto_update_days: days },
   };
 }
 

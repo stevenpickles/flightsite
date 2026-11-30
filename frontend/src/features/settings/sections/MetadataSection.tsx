@@ -308,7 +308,10 @@ function SourceCardSkeleton() {
 }
 
 /**
- * The opt-in OpenSky source (roadmap slice 059, ADR-0013).
+ * The metadata settings form: the automatic-update interval (slice 143, #381,
+ * applies on save) and the opt-in OpenSky source (roadmap slice 059,
+ * ADR-0013). Both ride one draft, one PUT and one save bar, so saving either
+ * never sends a stale value for the other.
  *
  * The licence note beside the checkbox is the point of this control, not
  * decoration: OpenSky's own two statements about this dataset disagree, and
@@ -323,7 +326,7 @@ function SourceCardSkeleton() {
  * text would join the checkbox's accessible name — and is reached instead
  * through the checkbox's `aria-describedby`.
  */
-function OpenSkyToggle({ config }: { config: FlightSiteConfig }) {
+function MetadataSettingsForm({ config }: { config: FlightSiteConfig }) {
   const [baseline, setBaseline] = useState(() =>
     pickMetadata(draftFromConfig(config)),
   );
@@ -540,7 +543,7 @@ export function MetadataSection({ timezone, config }: MetadataSectionProps) {
           </div>
         )}
 
-        <OpenSkyToggle config={config} />
+        <MetadataSettingsForm config={config} />
       </div>
     </SettingsSection>
   );
