@@ -3814,7 +3814,7 @@ slices:
     title: "Feeders: Beast-output verdict from readsb log lines"
     phase: 9
     branch: "127-beast-output-lossy-lines"
-    status: in_progress
+    status: merged
     depends_on: []
     objective: "Stop readsb's periodic 'Bad connection, dropping data (connection lost N% of data)' warning, logged on an open Beast output, from marking an ultrafeeder feed down (#369): only established and real close/failure lines set the state; a recent lossy line with N >= 1.0% degrades the feed, never downs it."
     scope:
