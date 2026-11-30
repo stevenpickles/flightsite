@@ -37,4 +37,5 @@ Trivial implementation details do not get ADRs.
 | [0017](0017-feeder-status-sources.md) | Feeder status sources and the opt-in Docker socket | Accepted (amended 2026-11-28, slice 107) |
 | [0018](0018-host-sdr-watchdog.md) | Ultrafeeder hot-plug and an optional host-side SDR watchdog | Accepted (amended 2026-11-28, slice 107) |
 | [0019](0019-alert-webhook.md) | One optional out-of-browser channel — a generic alert webhook | Accepted |
-| [0020](0020-read-statement-budget.md) | Read-statement budget for list queries | Accepted |
+| [0020](0020-read-statement-budget.md) | Read-statement budget for list queries | Accepted (amended 2026-11-30, slice 123) |
+| [0021](0021-scheduled-metadata-updates.md) | Scheduled metadata updates | Accepted |

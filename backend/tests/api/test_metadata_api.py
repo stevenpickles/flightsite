@@ -20,12 +20,13 @@ import pytest
 from fastapi import FastAPI
 from httpx import ASGITransport, AsyncClient
 
-from flightsite.api.internal import _log_update_task_result
 from flightsite.app import create_app
 from flightsite.live import LiveStore
 from flightsite.logging import configure_logging
 from flightsite.metadata import ImportRun, MetadataService, SourceRegistry
+from flightsite.metadata.autoupdate import MetadataAutoUpdater
 from flightsite.metadata.registry import ImportPhase
+from flightsite.metadata.service import _log_update_task_result
 
 from ..metadata.conftest import record
 from ..metadata.provider import InMemoryMetadataProvider
@@ -83,6 +84,14 @@ async def _wait_started(provider: InMemoryMetadataProvider) -> None:
         await provider.started.wait()
 
 
+def _update_task(app: FastAPI) -> asyncio.Task[ImportRun]:
+    """The background run the last trigger started — the service's, since slice 131."""
+    metadata: MetadataService = app.state.metadata
+    task = metadata.update_task
+    assert task is not None
+    return task
+
+
 async def _status_by_name(client: AsyncClient) -> dict[str, dict[str, object]]:
     response = await client.get(METADATA_STATUS_PATH)
     assert response.status_code == 200
@@ -115,7 +124,7 @@ async def test_trigger_returns_before_the_run_completes(
     assert statuses["mictronics"]["status"] == "running"
 
     hold.set()
-    await app.state.metadata_update_task
+    await _update_task(app)
 
     statuses = await _status_by_name(client)
     assert statuses["mictronics"]["status"] == "ok"
@@ -150,7 +159,7 @@ async def test_concurrent_trigger_coalesces_onto_the_running_run(
     assert provider.downloads == 1
 
     hold.set()
-    await app.state.metadata_update_task
+    await _update_task(app)
     assert provider.downloads == 1
 
 
@@ -161,14 +170,14 @@ async def test_a_second_trigger_after_completion_starts_a_new_run(
     registry.register("mictronics", provider)
 
     first = await client.post(METADATA_UPDATE_PATH)
-    await app.state.metadata_update_task
+    await _update_task(app)
     assert first.json()["started"] is True
 
     second = await client.post(METADATA_UPDATE_PATH)
 
     assert second.json()["started"] is True
     assert second.json()["already_running"] is False
-    await app.state.metadata_update_task
+    await _update_task(app)
     assert provider.downloads == 2
 
 
@@ -189,6 +198,8 @@ async def test_status_reports_never_run_for_a_fresh_source(
         "dataset_version": None,
         "row_count": None,
         "last_error": None,
+        # Never succeeded, so never updated automatically (ADR-0021).
+        "next_auto_update_ms": None,
     }
 
 
@@ -204,7 +215,7 @@ async def test_one_source_failing_does_not_affect_the_others_status(
 
     response = await client.post(METADATA_UPDATE_PATH)
     assert response.status_code == 202
-    await app.state.metadata_update_task
+    await _update_task(app)
 
     statuses = await _status_by_name(client)
 
@@ -226,11 +237,11 @@ async def test_a_later_failure_leaves_an_earlier_success_reported_intact(
     registry.register("mictronics", provider)
 
     await client.post(METADATA_UPDATE_PATH)
-    await app.state.metadata_update_task
+    await _update_task(app)
 
     provider.fail_at = ImportPhase.DOWNLOAD
     await client.post(METADATA_UPDATE_PATH)
-    await app.state.metadata_update_task
+    await _update_task(app)
 
     statuses = await _status_by_name(client)
     assert statuses["mictronics"]["status"] == "failed"
@@ -268,7 +279,7 @@ async def test_shutdown_cancels_an_in_flight_update_task(isolated_data_dir: Path
             response = await async_client.post(METADATA_UPDATE_PATH)
             assert response.status_code == 202
             await _wait_started(provider)
-        task = application.state.metadata_update_task
+        task = application.state.metadata.update_task
 
     assert task is not None
     assert task.cancelled()
@@ -309,3 +320,65 @@ async def test_log_update_task_result_logs_an_unretrieved_exception(
     output = captured.out + captured.err
     assert "metadata_update_task_failed" in output
     assert "cache invalidation exploded" in output
+
+
+# ------------------------------------------------- scheduled updates (slice 131)
+
+
+async def test_status_reports_the_automatic_update_schedule(
+    app: FastAPI, client: AsyncClient, registry: SourceRegistry
+) -> None:
+    registry.register("mictronics", InMemoryMetadataProvider([RECORD_A]))
+    registry.register("faa", InMemoryMetadataProvider([RECORD_A]))
+    updater: MetadataAutoUpdater | None = app.state.metadata_auto_update
+    assert updater is not None
+    assert updater.running is True
+
+    before = (await client.get(METADATA_STATUS_PATH)).json()
+    assert before["auto_update"] == {"enabled": True, "interval_days": 30, "next_ms": None}
+
+    await app.state.metadata.start_update(["mictronics"]).task
+
+    body = (await client.get(METADATA_STATUS_PATH)).json()
+    by_name = {entry["name"]: entry for entry in body["sources"]}
+    expected = by_name["mictronics"]["last_success_ms"] + 30 * 86_400_000
+    assert by_name["mictronics"]["next_auto_update_ms"] == expected
+    assert by_name["faa"]["next_auto_update_ms"] is None
+    assert body["auto_update"] == {"enabled": True, "interval_days": 30, "next_ms": expected}
+
+
+async def test_status_reports_automatic_updates_off_when_set_to_zero(
+    app: FastAPI, client: AsyncClient, registry: SourceRegistry
+) -> None:
+    registry.register("mictronics", InMemoryMetadataProvider([RECORD_A]))
+    await app.state.metadata.start_update().task
+
+    saved = await client.put("/api/internal/config", json={"metadata": {"auto_update_days": 0}})
+    assert saved.status_code == 200
+
+    body = (await client.get(METADATA_STATUS_PATH)).json()
+    assert body["auto_update"] == {"enabled": False, "interval_days": 0, "next_ms": None}
+    assert body["sources"][0]["next_auto_update_ms"] is None
+
+
+async def test_an_out_of_range_interval_is_rejected(client: AsyncClient) -> None:
+    response = await client.put("/api/internal/config", json={"metadata": {"auto_update_days": 3}})
+
+    assert response.status_code == 422
+
+
+async def test_demo_mode_never_starts_the_scheduler(
+    isolated_data_dir: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("FLIGHTSITE_DEMO", "1")
+    application = create_app(isolated_data_dir)
+
+    async with application.router.lifespan_context(application):
+        assert application.state.metadata_auto_update is None
+        async with AsyncClient(
+            transport=ASGITransport(app=application), base_url="http://testserver"
+        ) as async_client:
+            body = (await async_client.get(METADATA_STATUS_PATH)).json()
+
+    assert body["auto_update"]["enabled"] is False
+    assert body["auto_update"]["next_ms"] is None

@@ -2,11 +2,10 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager
 from typing import Any
 
 import structlog
@@ -38,11 +37,16 @@ from flightsite.api import feeders_internal
 from flightsite.api.context import LiveApiContext
 from flightsite.api.ingestion import decoder_endpoint, start_decoder_ingestion
 from flightsite.api.internal import router as internal_router
+from flightsite.api.read_pool import (
+    READ_POOL_RESPONSES,
+    ApiReadCheckoutMiddleware,
+    read_pool_exhausted_handler,
+)
 from flightsite.api.serializers import activity_event_payload
 from flightsite.api.v1 import router as v1_router
 from flightsite.api.ws import LiveBroadcaster
 from flightsite.config import ConfigStore, Settings
-from flightsite.db import Database, database_path, initialize_database
+from flightsite.db import Database, ReadPoolExhausted, database_path, initialize_database
 from flightsite.db.clock import utc_now_ms
 from flightsite.db.startup import DATABASE_SUBSYSTEM
 from flightsite.demo import DEFAULT_CENTER, DemoAdapter, demo_enabled
@@ -67,6 +71,7 @@ from flightsite.live import LiveStore
 from flightsite.logging import DEFAULT_LOG_DIR, configure_logging, install_error_capture
 from flightsite.maintenance import MaintenanceService, RouteCachePruner
 from flightsite.metadata import ImportListener, ImportRun, MetadataService
+from flightsite.metadata.autoupdate import MetadataAutoUpdater
 from flightsite.metadata.registry import SourceRegistry
 from flightsite.metadata.sources import (
     FaaRegistryProvider,
@@ -314,6 +319,21 @@ def _receiver_timezone(app: FastAPI) -> Callable[[], str]:
     def probe() -> str:
         settings: Settings = app.state.settings
         return settings.timezone
+
+    return probe
+
+
+def _auto_update_days(app: FastAPI) -> Callable[[], int]:
+    """Read ``metadata.auto_update_days`` at the moment the updater ticks (ADR-0021).
+
+    Late for the same reason as :func:`_alert_radius`: a saved interval — or a
+    ``0`` that switches scheduled updates off — applies on the next tick, with
+    no restart.
+    """
+
+    def probe() -> int:
+        settings: Settings = app.state.settings
+        return settings.metadata.auto_update_days
 
     return probe
 
@@ -769,6 +789,21 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # subsystem so its first cycle — an hour away — cannot overlap the
         # backfills and recoveries startup is still running.
         await maintenance.start()
+        # Scheduled metadata updates (slice 131, ADR-0021): same condition, and
+        # not in demo mode at all. It reads `metadata_sources`, which the
+        # failed migration may not have created, and a demo must never start a
+        # download nobody asked for. Built here rather than in `create_app` so
+        # it drives whichever `app.state.metadata` the lifespan was handed, and
+        # its first tick waits out a 30-minute grace, so starting it last costs
+        # startup nothing.
+        if not demo_enabled():
+            auto_update = MetadataAutoUpdater(
+                service=metadata,
+                interval_days=_auto_update_days(app),
+                data_dir=app.state.config_store.data_dir,
+            )
+            await auto_update.start()
+            app.state.metadata_auto_update = auto_update
 
     # The alert webhook needs no database: it only consumes what the activity
     # service publishes, and with the webhook disabled it is one idle task.
@@ -798,6 +833,11 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
         # here means no housekeeping statement is holding the writer lock when
         # the persistence worker takes its final transactions.
         await maintenance.stop()
+        # The metadata update schedule beside it, for the same reason: a tick
+        # is a decision, and losing one loses nothing.
+        auto_update_service: MetadataAutoUpdater | None = app.state.metadata_auto_update
+        if auto_update_service is not None:
+            await auto_update_service.stop()
         # Shut down along the direction of data flow, so each stage has
         # already stopped producing before its consumer stops: ingestion, then
         # the live store's sweep, then its two consumers — the WebSocket
@@ -809,17 +849,12 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
             await service.stop()
         await live.stop()
         await broadcaster.stop()
-        # A slice-025 update run outlives the request that triggered it
-        # (that is the whole point of running it in the background), so one
-        # can still be in flight at shutdown. Cancelling it here rather than
-        # abandoning it means the writer session it holds rolls back
-        # cleanly (``Database.writer_session`` catches ``BaseException``)
-        # instead of racing the engines disposing under it.
-        update_task: asyncio.Task[ImportRun] | None = app.state.metadata_update_task
-        if update_task is not None and not update_task.done():
-            update_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await update_task
+        # A metadata update run outlives the request (or the scheduled tick)
+        # that started it — that is the whole point of running it in the
+        # background — so one can still be in flight at shutdown. Cancelling
+        # it here rather than abandoning it means the writer session it holds
+        # rolls back cleanly instead of racing the engines disposing under it.
+        await metadata.cancel_update()
         # Before the persistence worker, so no consumer of the live stream is
         # still resolving against the database while the worker takes its final
         # writer transactions. Enrichment goes first of the two: it applies
@@ -908,11 +943,15 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
     cache that keeps SQLite off the live path (``docs/ARCHITECTURE.md`` §3.3).
     Startup attaches the cache to the live event stream on a healthy schema,
     and shutdown detaches it before the writer takes its last transaction.
-    ``docs/API.md`` §5's ``/api/internal/metadata/*`` (slice 025) calls
-    :meth:`~flightsite.metadata.MetadataService.update` from a background
-    task tracked as ``app.state.metadata_update_task``, so a run outlives the
-    request that started it; shutdown cancels one still in flight before the
-    cache and the writer stop underneath it.
+    ``docs/API.md`` §5's ``/api/internal/metadata/*`` (slice 025) starts a run
+    through :meth:`~flightsite.metadata.MetadataService.start_update`, whose
+    single background task outlives the request that started it; shutdown
+    cancels one still in flight before the cache and the writer stop
+    underneath it. Slice 131's scheduled updater
+    (:class:`~flightsite.metadata.autoupdate.MetadataAutoUpdater`, ADR-0021)
+    starts runs through the same method, so the two can never overlap; it is
+    built by the lifespan hook and held as ``app.state.metadata_auto_update``,
+    which stays ``None`` in demo mode and on a database that failed to migrate.
 
     User-defined watchlists (SPEC §42) are constructed as
     ``app.state.watchlists``. Startup loads its in-memory match index from the
@@ -1205,14 +1244,12 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
         alert_radius=_alert_radius(app),
     )
     app.state.alerts.engine.subscribe(_record_alert_matches(app))
-    # Slice 025's update-in-progress coordinator: the background task the
-    # current "Update Aircraft Metadata" run is executing in, and when it
-    # started. ``None`` means no run has ever been triggered on this process.
-    # Read and written only from ``POST /api/internal/metadata/update``
-    # handlers, which never ``await`` between checking and replacing it, so
-    # two overlapping requests on the same event loop cannot both start a run.
-    app.state.metadata_update_task = None
-    app.state.metadata_update_started_ms = None
+    # Slice 131's scheduled metadata updater, once the lifespan builds it.
+    # Stays ``None`` in demo mode and when the database failed to migrate, which
+    # is also how ``GET /api/internal/metadata/status`` knows to report
+    # automatic updates as off. (The update-in-progress task that used to sit
+    # beside it here now belongs to `MetadataService.start_update`.)
+    app.state.metadata_auto_update = None
     app.state.start_time = time.monotonic()
     # Read once at app-construction time, not per-request: demo mode is a
     # process-level run mode (FLIGHTSITE_DEMO), not something that changes
@@ -1228,7 +1265,13 @@ def create_app(data_dir: str | os.PathLike[str] | None = None) -> FastAPI:
     app.state.api_context = LiveApiContext(app)
     app.state.broadcaster = LiveBroadcaster(context=app.state.api_context)
 
-    app.include_router(v1_router, prefix="/api/v1")
+    app.include_router(v1_router, prefix="/api/v1", responses=READ_POOL_RESPONSES)
+    # Slice 123: an /api/v1 HTTP request waits only briefly for a read
+    # connection, and a saturated pool answers `503 read_pool_exhausted`
+    # instead of an unmapped 500. The middleware sets the bound; the handler
+    # (the app's first exception handler) answers the error it raises.
+    app.add_middleware(ApiReadCheckoutMiddleware)
+    app.add_exception_handler(ReadPoolExhausted, read_pool_exhausted_handler)
     # /api/internal is an unsupported, unversioned surface (ADR-0007) and is
     # kept out of the OpenAPI schema published for /api/v1. One flag here
     # covers every internal endpoint, now and in later slices.

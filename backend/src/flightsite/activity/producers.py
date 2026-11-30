@@ -539,9 +539,27 @@ def import_events(outcomes: Iterable[ImportOutcome]) -> ActivityBatch:
     ``interesting`` rather than ``info`` so the feed can lift it, and the
     ``error`` carried is the importer's own short reason — these sources are
     unauthenticated public datasets, so it holds no credential to leak.
+
+    Slice 131 adds ``automatic`` — the scheduler started the run (ADR-0021) —
+    and ``skipped``: an automatic run that was due but did not start, with
+    the reason in ``error`` and ``ok`` false. A skip is one event for the
+    whole run: its ``source`` is the due sources joined with ``", "`` and its
+    payload adds the list as ``sources``. Additive per ``docs/API.md`` §6.
     """
     events: list[NewActivityEvent] = []
     for outcome in outcomes:
+        payload: dict[str, Any] = {
+            "source": outcome.source,
+            "ok": outcome.ok,
+            "rows_imported": outcome.rows_imported,
+            "rows_rejected": outcome.rows_rejected,
+            "dataset_version": outcome.dataset_version,
+            "error": outcome.error,
+            "automatic": outcome.automatic,
+            "skipped": outcome.skipped,
+        }
+        if outcome.skipped:
+            payload["sources"] = list(outcome.sources)
         events.append(
             NewActivityEvent(
                 type=ActivityEventType.METADATA_UPDATED,
@@ -550,14 +568,7 @@ def import_events(outcomes: Iterable[ImportOutcome]) -> ActivityBatch:
                     ActivityEventType.METADATA_UPDATED.value, outcome.source, outcome.finished_ms
                 ),
                 severity=Severity.INFO if outcome.ok else Severity.INTERESTING,
-                payload={
-                    "source": outcome.source,
-                    "ok": outcome.ok,
-                    "rows_imported": outcome.rows_imported,
-                    "rows_rejected": outcome.rows_rejected,
-                    "dataset_version": outcome.dataset_version,
-                    "error": outcome.error,
-                },
+                payload=payload,
             )
         )
     return ActivityBatch(events=tuple(events))

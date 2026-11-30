@@ -113,6 +113,11 @@ saving, with nothing to restart.
 So does `webhook.*` (slice 111). The delivery service reads the section on every
 message, so a new URL, scope or header is used by the next alert after you save.
 
+So does `metadata.auto_update_days` (slice 131). The automatic-update scheduler reads it
+on every hourly tick, and the Settings page's metadata card on every status read, so a
+new interval — or `0`, which switches automatic updates off — applies with nothing to
+restart.
+
 So does `history.query_budget_s` (slice 122). The list endpoints read it on every
 request, so the next request after you save runs under the new budget, with nothing to
 restart.
@@ -274,6 +279,11 @@ no Settings-page control. The default leaves fermi's slowest list (2.6 s on a Pi
 ~380k sightings) a wide margin. Raise it only if slow storage makes ordinary sorts hit
 it; `query_budget_aborts` in the diagnostics counters says how often that happens.
 
+Separately, each read an `/api/v1` request makes waits at most 5 s for a free read
+connection, and the request is otherwise answered `503 read_pool_exhausted` (slice 123, [API.md §2.5](API.md)). That
+wait is fixed, not a setting; `read_pool_exhaustions` in the diagnostics counters says
+how often it runs out.
+
 ### `map`
 
 | Key | Type | Default | Notes |
@@ -338,6 +348,7 @@ already-known routes last.
 |---|---|---|---|
 | `opensky_enabled` | bool | `false` | Opt in to the OpenSky aircraft database as a supplementary source |
 | `source_url_overrides` | map of source name → URL | `{}` | Fetch one source's dataset from somewhere other than its default — a mirror, or a fixture server. See below |
+| `auto_update_days` | int | `30` | Re-import each source this many days after its last successful update. `0` = off; otherwise 7–365. Applies on save. See [Automatic updates](#automatic-updates) |
 
 **What "Update Aircraft Metadata" fetches.** One click runs every registered source,
 each independently — a failure in one leaves the others' data and status untouched
@@ -352,11 +363,44 @@ Settings page:
 | `routes` | The **offline route directory** — origin and destination per airline callsign, from the Virtual Radar Server standing data (CC0). Consulted before AeroDataBox, so a callsign it knows costs no API credit at all ([ADR-0016](adr/0016-offline-route-directory.md)) | Always active |
 | `opensky` | Supplementary operator, owner, model and build year | Off by default — see below |
 
-All of them are **fetched on demand**: nothing is downloaded until you run the update,
-and nothing is bundled in the container image
+All of them are **fetched on demand**: nothing is downloaded until you run the update
+for the first time, and nothing is bundled in the container image
 ([licensing register](LICENSES.md)). The route directory is a ~7 MB archive of which
-only the route files are read; it is not refreshed automatically, so re-run the update
-when you want newer schedules.
+only the route files are read. After that first import, each source is kept current by
+[automatic updates](#automatic-updates).
+
+#### Automatic updates
+
+Since slice 131 ([ADR-0021](adr/0021-scheduled-metadata-updates.md), the SPEC §27 owner
+amendment), FlightSite runs the same import on its own: a source is re-imported
+`auto_update_days` (default **30**) after its last successful update. The Settings page's
+metadata card shows when the next one is due. What to expect:
+
+- **The first import is always yours.** A source that has never been imported
+  successfully is never fetched automatically — run "Update Aircraft Metadata" once.
+- **Per source, one run.** Each source keeps its own clock (a manual update resets it).
+  When one falls due, every other source that would fall due within the next 24 hours
+  joins it, so sources you imported together stay together and are updated in one run,
+  exactly as if you had pressed the button. A source that is failing and waiting out its
+  back-off does not join early.
+- **Not right after a restart.** The scheduler waits 30 minutes after the backend
+  starts, then checks once an hour, so an update starts within the hour after it falls
+  due.
+- **Failures back off.** A failed source keeps its previous data (SPEC §27), and is
+  retried a day later, then weekly once it has been failing for a week. Each failure is
+  an Activity event and makes the Health page's metadata section **Degraded**; there is
+  no separate notification.
+- **Low disk skips the run.** If the data volume has less than 2 GiB free when an update
+  is due, it is skipped, and once a day the Activity feed says why in one event naming
+  the sources that were due (a warning is logged at the same moment). It runs at the
+  next hourly check after space is freed.
+- **Never in demo mode.** A demo never downloads anything on its own.
+- **One run at a time.** Pressing the button during an automatic update joins it
+  instead of starting a second.
+
+**No internet access?** Set `auto_update_days: 0`. Otherwise every due source fails
+once a day for a week and weekly after that, each time adding an Activity event and
+keeping Health degraded. With `0` the button works exactly as before.
 
 The four default sources are always active and need no configuration. OpenSky is
 separate because its licensing is genuinely unclear:

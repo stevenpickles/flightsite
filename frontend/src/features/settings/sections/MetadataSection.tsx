@@ -30,6 +30,7 @@ import type { FlightSiteConfig } from "@/lib/api/config";
 import {
   useMetadataStatusQuery,
   useTriggerMetadataUpdateMutation,
+  type MetadataAutoUpdateStatus,
   type MetadataSourceStatus,
   type MetadataSourceStatusEntry,
 } from "@/lib/api/metadata";
@@ -155,6 +156,16 @@ function SourceCard({ source, timezone }: SourceCardProps) {
         </p>
       )}
 
+      {source.next_auto_update_ms != null && (
+        <p
+          data-testid="metadata-source-next-auto"
+          className="text-xs text-muted-foreground"
+        >
+          Next automatic update{" "}
+          {formatNextAutoUpdate(source.next_auto_update_ms, timezone)}
+        </p>
+      )}
+
       {credit !== undefined && (
         <p
           data-testid="metadata-source-credit"
@@ -221,6 +232,48 @@ function MetadataAgeLine({
           {relativeAge ? ` (${relativeAge})` : ""}
         </span>
       )}
+    </p>
+  );
+}
+
+/** "<date>", or "within the hour" once the due time has passed — the
+ * scheduler ticks hourly, so a past due time means the next tick starts it. */
+function formatNextAutoUpdate(nextMs: number, timezone: string): string {
+  if (nextMs <= Date.now()) {
+    return "within the hour";
+  }
+  return formatReceiverLocalDateTime(epochMsToIso(nextMs), timezone);
+}
+
+/** Slice 131 (SPEC §27 owner amendment, ADR-0021): when the scheduler will
+ * next update a source, or that it will not. Renders nothing until the
+ * status has loaded, and nothing for a backend older than slice 131, which
+ * sends no `auto_update` block — saying "off" there would be a guess. */
+function AutoUpdateLine({
+  autoUpdate,
+  timezone,
+}: {
+  autoUpdate: MetadataAutoUpdateStatus | undefined;
+  timezone: string;
+}) {
+  if (autoUpdate === undefined) {
+    return null;
+  }
+  const every = `every ${autoUpdate.interval_days.toLocaleString()} days`;
+  let text: string;
+  if (!autoUpdate.enabled) {
+    text = "Automatic updates off";
+  } else if (autoUpdate.next_ms === null) {
+    text = `Automatic updates ${every}, once a source has been updated here for the first time`;
+  } else {
+    text = `Next automatic update: ${formatNextAutoUpdate(autoUpdate.next_ms, timezone)} (${every})`;
+  }
+  return (
+    <p
+      data-testid="metadata-auto-update-line"
+      className="text-sm text-muted-foreground"
+    >
+      {text}
     </p>
   );
 }
@@ -370,6 +423,10 @@ export function MetadataSection({ timezone, config }: MetadataSectionProps) {
           timezone={timezone}
           isPending={statusQuery.isPending}
           isError={statusQuery.isError}
+        />
+        <AutoUpdateLine
+          autoUpdate={statusQuery.data?.auto_update}
+          timezone={timezone}
         />
 
         <div className="flex flex-wrap items-center gap-3">

@@ -229,7 +229,8 @@ async def test_type_counts_count_unique_airframes(
             database, {"a00001": 3, "a00002": 1, "a00003": 7, "a00005": 2, "a00006": 9}
         )
 
-    counts = await repository.load_type_counts()
+    loaded = await repository.load_type_counts()
+    counts = {code: entry.airframes for code, entry in loaded.items()}
 
     assert counts == ({} if empty else {"B738": 2, "A320": 1})
 

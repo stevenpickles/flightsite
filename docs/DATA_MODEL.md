@@ -102,7 +102,11 @@ CREATE INDEX ix_aircraft_sightings  ON aircraft(sighting_count);
 
 Surrogate `id` (not `icao24` as PK): compact FKs across high-volume tables, and a
 clean escape hatch for the (rare) ICAO reassignment problem and future multi-receiver
-work. Record columns carry their `_ms` moments so the UI can say *when* the record was
+work. **`aircraft` rows are never deleted, and `id` only grows.** It is a plain
+`INTEGER PRIMARY KEY` without `AUTOINCREMENT`, so after a delete SQLite would hand the
+highest id out again. The alert engine's rare-type count relies on ids growing in
+commit order (its per-type mark, §6.5, slice 128); a future slice that prunes
+airframes must revisit that mark. Record columns carry their `_ms` moments so the UI can say *when* the record was
 set. Rarity ("never seen", "seen fewer than N times", SPEC §44) reads
 `sighting_count` / `first_seen_ms` directly.
 
@@ -312,6 +316,17 @@ CREATE TABLE metadata_sources (
 
 Per-source status reporting (SPEC §27) reads straight from this table; it also feeds
 "metadata database age" in health (SPEC §67) and backup manifests (SPEC §72).
+
+Since slice 131 it is also the **schedule** for automatic updates
+([ADR-0021](adr/0021-scheduled-metadata-updates.md)); no column was added. A source is
+due `metadata.auto_update_days` after `last_success_ms` (never, while that is `NULL`),
+and when `last_attempt_ms > last_success_ms` — the newest attempt failed or never
+finished — not before `last_attempt_ms` plus a back-off of 24 h (7 days once the source
+has been overdue a week). `last_attempt_ms` is written when an attempt *starts*, which is
+what makes an attempt that crashed the process count. A run the free-space guard skips
+writes nothing here. The `metadata_updated` activity event's payload gains `automatic`
+and `skipped` booleans (absent on events recorded before slice 131); a skipped run is
+one event whose payload also lists the due sources in `sources`.
 
 ### 3.2 `aircraft_metadata` — slice 021 (rows from 022/023)
 
@@ -877,6 +892,31 @@ CREATE TABLE type_stats (                  -- since-T0 per type; rarity + first-
   last_seen_ms    INTEGER NOT NULL
 ) WITHOUT ROWID;
 ```
+
+**Rare-type counts: one definition, two readers** (slice 128, issue #364).
+`type_stats.unique_aircraft` is `count(aircraft)` joined to
+`aircraft_metadata_resolved` by `icao24`, grouped by the resolved `type_code`. A
+`rare_type {max_sightings}` alert condition counts the same airframes with the same
+inequality (`unique_aircraft <= max_sightings`), so the condition and
+`GET /analytics/rarity`'s `rare_types` answer alike, but they read it at different
+times:
+
+- `type_stats` is re-derived on each analytics rollup pass that rebuilt a day, and a
+  sighting opening dirties its day, so the endpoint **trails a newly persisted
+  airframe by one pass** (at most the 30 s flush interval).
+- The alert engine reads the metadata cache's in-memory per-type map: the same
+  `GROUP BY`, loaded whole at start and after each metadata import, with each entry
+  also holding the highest `aircraft.id` it covers. A type changes only on import, so
+  between imports the one thing that moves a count is a new `aircraft` row. When the
+  engine evaluates an airframe whose id is above its type's mark, the count is
+  *unknown*: the condition fails, the cache re-reads that one type, and the engine
+  re-evaluates the airframe until the count includes it. A count is also unknown
+  before the airframe's row has committed and before the map's first load. There is
+  no `max(1, …)` floor any more: a count that includes the airframe is at least one.
+  The mark is sound only because `aircraft` rows are never deleted and their ids only
+  grow (§2.2): a count whose highest id is at least an airframe's id was read after
+  that airframe's row committed. A slice that prunes airframes must revisit it. The
+  wait and the re-read happen only while an enabled rule has a `rare_type` condition.
 
 "Most frequently seen aircraft" over a window is deliberately **not** rolled up per
 (day, aircraft): it is a `GROUP BY aircraft_id` over `ix_sightings_started` (≤ ~45k

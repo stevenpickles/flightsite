@@ -74,6 +74,9 @@ export interface EnrichmentConfig {
  * applies on the next restart. */
 export interface MetadataConfig {
   opensky_enabled: boolean;
+  /** Days between automatic updates of each imported source (slice 131,
+   * ADR-0021); `0` = off, otherwise 7–365. Applies on save. */
+  auto_update_days: number;
 }
 
 /** Mirrors `NotificationSettings`. */

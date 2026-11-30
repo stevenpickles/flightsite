@@ -43,6 +43,7 @@ import {
   orderInterestingAircraft,
 } from "@/features/interesting/lib/ordering";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
 import { cn } from "@/lib/utils";
 
 /** The browser's own wall-clock reading of a `Date.now()` value — what
@@ -84,7 +85,10 @@ export function InterestingPanel() {
   const lastUpdate = useLiveAircraftStore((state) => state.lastUpdate);
   const receiver = useLiveAircraftStore((state) => state.receiver);
   const selectedIcao = useLiveAircraftStore((state) => state.selectedIcao);
-  const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
+  // Select and bring into view, but only when off screen (issue #362): a
+  // row click for an aircraft already in plain view must not lurch the map.
+  const focusInteresting = (icao: string) =>
+    focusAircraftOnMap(icao, { onlyIfOffscreen: true });
 
   const units = receiver?.units ?? "aviation";
   const rows = orderInterestingAircraft(aircraft);
@@ -182,7 +186,7 @@ export function InterestingPanel() {
                         entry={entry}
                         units={units}
                         selected={entry.aircraft.icao === selectedIcao}
-                        onSelect={selectAircraft}
+                        onSelect={focusInteresting}
                       />
                     ),
                   )}

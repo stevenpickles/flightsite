@@ -787,7 +787,10 @@ class AlertSubject:
     sightings_here: int | None = None
     #: Distinct airframes of this aircraft's type ever recorded here,
     #: including this one. ``None`` when no metadata source has resolved a
-    #: type, in which case a ``rare_type`` condition cannot be satisfied.
+    #: type, and also while the count is not yet known to include this
+    #: airframe (its ``aircraft`` row is not committed, or the type was last
+    #: counted before it was, issue #364). Either way a ``rare_type``
+    #: condition cannot be satisfied until it is known.
     type_aircraft_here: int | None = None
 
     #: False while the metadata cache has not resolved this airframe yet. The

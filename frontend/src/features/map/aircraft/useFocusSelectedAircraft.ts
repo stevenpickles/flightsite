@@ -30,6 +30,11 @@
  * receiver in the top half too), surviving the sheet closing and even a
  * crossing to the desktop layout. An offset applies to this move only.
  *
+ * A request made `onlyIfOffscreen` (keyboard cycling, the Interesting list)
+ * is spent without moving when the aircraft is already inside the visible
+ * map (on the phone, the part above the sheet), so stepping through
+ * aircraft that are in view never lurches the camera.
+ *
  * A pending request yields to the user: a pan or zoom they make while waiting
  * cancels it, so an aircraft that only decodes a position minutes later does
  * not yank a map they have since moved somewhere else. Only user-initiated
@@ -40,7 +45,7 @@
  * through `getState()` from subscriptions.
  */
 
-import type { MapLibreEvent } from "maplibre-gl";
+import type { Map as MapLibreMap, MapLibreEvent } from "maplibre-gl";
 import { useEffect, useRef } from "react";
 
 import { useIsMobile } from "@/components/shell/useIsMobile";
@@ -57,6 +62,34 @@ type MoveStartEvent = MapLibreEvent<
 /** The share of the map's height the phone detail sheet covers at its default
  * (half) snap — `SNAP_HEIGHT_CLASS.half` in `AircraftDetailPanel`. */
 const PHONE_SHEET_SHARE = 0.5;
+
+/** Pixels kept clear at each edge: an aircraft hugging the border counts as
+ * off screen, since its marker and label would be clipped. */
+const VISIBLE_MARGIN_PX = 24;
+
+/**
+ * Whether `center` is inside the part of the map the user can actually see
+ * (issue #362). On the phone layout the detail sheet covers the bottom
+ * `PHONE_SHEET_SHARE` of the map, so only the upper part counts, the same
+ * region the focus move itself centres within.
+ */
+function isInView(
+  map: MapLibreMap,
+  center: [number, number],
+  isMobile: boolean,
+): boolean {
+  const container = map.getContainer();
+  const width = container.clientWidth;
+  const height = container.clientHeight;
+  const visibleHeight = isMobile ? height * (1 - PHONE_SHEET_SHARE) : height;
+  const point = map.project(center);
+  return (
+    point.x >= VISIBLE_MARGIN_PX &&
+    point.x <= width - VISIBLE_MARGIN_PX &&
+    point.y >= VISIBLE_MARGIN_PX &&
+    point.y <= visibleHeight - VISIBLE_MARGIN_PX
+  );
+}
 
 export function useFocusSelectedAircraft(): void {
   const { map } = useMapInstance();
@@ -107,8 +140,19 @@ export function useFocusSelectedAircraft(): void {
       if (target === null) {
         return;
       }
+      const onlyIfOffscreen =
+        useMapFocusRequestStore.getState().onlyIfOffscreen;
       endRequest();
       const center: [number, number] = [target.lon, target.lat];
+      // An in-flight move counts as not in view: the aircraft may project
+      // inside the current transform yet be carried off screen by the ease.
+      if (
+        onlyIfOffscreen &&
+        !map.isMoving() &&
+        isInView(map, center, isMobileRef.current)
+      ) {
+        return;
+      }
       if (isMobileRef.current) {
         const height = map.getContainer().clientHeight;
         map.easeTo({

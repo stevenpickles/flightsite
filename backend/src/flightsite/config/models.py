@@ -272,6 +272,22 @@ class MetadataSettings(_ConfigModel):
 
     opensky_enabled: bool = False
     source_url_overrides: dict[str, HttpUrl] = Field(default_factory=dict)
+    #: Days between automatic updates of a source (SPEC §27 owner amendment of
+    #: 2026-11-30, ADR-0021). ``0`` switches automatic updates off; otherwise
+    #: 7-365. Unlike the two fields above it is read late — by
+    #: :class:`~flightsite.metadata.autoupdate.MetadataAutoUpdater` on every
+    #: hourly tick and by ``GET /api/internal/metadata/status`` — so a change
+    #: applies on save, with no restart. The bounds are spelled here as
+    #: literals rather than imported from that module, which imports this one;
+    #: a test asserts the two agree.
+    auto_update_days: int = 30
+
+    @field_validator("auto_update_days")
+    @classmethod
+    def _auto_update_range(cls, value: int) -> int:
+        if value == 0 or 7 <= value <= 365:
+            return value
+        raise ValueError("metadata.auto_update_days must be 0 (off) or between 7 and 365")
 
     @field_validator("source_url_overrides")
     @classmethod

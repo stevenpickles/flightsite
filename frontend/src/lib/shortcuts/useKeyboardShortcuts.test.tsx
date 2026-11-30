@@ -214,6 +214,47 @@ describe("useKeyboardShortcuts", () => {
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("bbbbbb");
   });
 
+  it("cycling pans only to an aircraft outside the viewport (issue #362)", () => {
+    renderApp("/");
+    const map = getLastMockMap();
+    map.containerHeight = 800;
+    const inView = { lat: 47.4, lon: -122.4 };
+    const offScreen = { lat: 40.0, lon: -100.0 };
+    act(() => {
+      useLiveAircraftStore.getState().applySnapshot(
+        {
+          aircraft: [
+            makeAircraft({
+              icao: "aaaaaa",
+              position: inView,
+              interesting: { severity: "high", reasons: ["Rule: Military"] },
+            }),
+            makeAircraft({
+              icao: "bbbbbb",
+              position: offScreen,
+              interesting: {
+                severity: "critical",
+                reasons: ["Emergency squawk 7700"],
+              },
+            }),
+          ],
+          receiver: null,
+        },
+        Date.now(),
+      );
+    });
+
+    // Critical "bbbbbb" is first and far off screen: the map follows.
+    pressKey("]");
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("bbbbbb");
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+
+    // "aaaaaa" is already in view: selected, but no lurch.
+    pressKey("]");
+    expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
+    expect(map.easeTo).toHaveBeenCalledTimes(1);
+  });
+
   it("recentres the real Live Map on 'H', end to end through RecenterButton", async () => {
     renderApp("/");
     // `MapLibreMap` sets the map instance into context synchronously in its

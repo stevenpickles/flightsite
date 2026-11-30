@@ -121,7 +121,7 @@ Non-2xx responses use a single shape:
 
 `code` is a stable machine-readable slug (`bad_request`, `not_found`,
 `validation_error`, `conflict`, `unavailable`, `internal_error`,
-`query_budget_exceeded`). Validation errors put field details in `detail`. Secrets
+`query_budget_exceeded`, `read_pool_exhausted`). Validation errors put field details in `detail`. Secrets
 never appear in error output.
 
 **`503 query_budget_exceeded`** (slice 122, [ADR-0020](adr/0020-read-statement-budget.md)).
@@ -146,6 +146,34 @@ history fails the same way. Change the request instead (a shorter window, an ind
 sort such as `started_at`, a narrower `q`). Read `code`; the `message` is fixed human
 text and may be reworded. Each abort is counted in `counters.query_budget_aborts` (§3.1,
 §3.11). No other endpoint is budgeted.
+
+**`503 read_pool_exhausted`** (slice 123, [ADR-0020](adr/0020-read-statement-budget.md)
+as amended). Every `/api/v1` HTTP endpoint that reads the database shares a small pool of
+read connections with FlightSite's background work. Each read a request makes waits at
+most 5 s for a free connection; if every connection stays busy that long, the request is
+answered with:
+
+```json
+{
+  "error": {
+    "code": "read_pool_exhausted",
+    "message": "The server is busy reading the database. Try again in a few seconds.",
+    "detail": null
+  }
+}
+```
+
+and a `Retry-After: 5` header. Unlike `query_budget_exceeded` it is transient: the same
+request succeeds once a connection is free, so clients keep their normal retry. Read
+`code`; the `message` may be reworded. Each one is counted in
+`counters.read_pool_exhaustions` (§3.1, §3.11). The WebSocket (§4) and background work
+are not bounded this way; they wait for a connection as long as the pool allows. Before
+slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
+
+One exception for now: `GET /api/v1/diagnostics` (§3.11) catches every failure of its
+database probe, so a busy pool shows there as `database_reachable: false` with a `200`
+rather than as this `503`, until issue
+[#377](https://github.com/stevenpickles/flightsite/issues/377) is resolved.
 
 ### 2.6 Provenance representation
 
@@ -266,7 +294,8 @@ schema. Delivered incrementally starting with slice 010.
     "ws_disconnects": 0,
     "live_events_dropped": 0,
     "feeder_poll_failures": 0,
-    "query_budget_aborts": 0
+    "query_budget_aborts": 0,
+    "read_pool_exhaustions": 0
   },
   "demo": false
 }
@@ -1179,6 +1208,10 @@ Two contract details worth knowing:
   `503 query_budget_exceeded` (§2.5). It is a count only: which list and sort was slow
   is in the warning log line (endpoint, sort key, elapsed time), and the statement and
   its parameters are recorded nowhere.
+- `counters.read_pool_exhaustions` (slice 123) counts the `/api/v1` requests answered
+  `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for one
+  of the request's reads for its whole 5 s checkout bound. A rising value means the read pool is saturated; the
+  warning log line names the method, the path (never the query string) and the wait.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 
@@ -1443,6 +1476,19 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   (slice 101 — a months-old "disconnected" or "established" line is not the state when
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
+  Only readsb's "Connection established" and its real close/failure lines (remote
+  disconnect, send error or timeout, failed or timed-out connect) set `connected` and
+  `since`; any other matched line leaves them as they were. readsb's periodic
+  "Bad connection, dropping data (connection lost N% of data)" warning is on an open
+  connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
+  since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
+  feeder reads `degraded` ("ADS-B output dropping data (N% lost since it connected)")
+  while such a line is at most 15 minutes old and `N` is at least 1.0. `N` is a
+  lifetime share of the connection, not a current rate: on a long-lived connection a
+  fresh, severe episode may never reach 1.0% and reads `up` (ten minutes of half-drop
+  on a two-day connection is about 0.2%); a connection that lost data early reads
+  `degraded` for 15 minutes on any later two-second hiccup; a young connection
+  overstates its loss.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.
@@ -1617,7 +1663,7 @@ config/domain models the backend uses.
 | Watchlists | `GET/POST /watchlists`, `PUT/DELETE /watchlists/{id}`, entries CRUD | 037 |
 | Alert rules | `GET/POST /alert-rules`, `PUT/DELETE /alert-rules/{id}`, `GET /alert-templates`, `POST /alert-templates/{key}/rules` (instantiates a shipped template as a rule carrying its `template_key`; empty body — the conditions come from the catalogue, never from the caller; `404` unknown key, `409` built-in or already instantiated) | 038/041 |
 | Alert matches | `POST /alerts/matches/{id}/notified` (records that a browser notification was actually shown for one match; empty body — the assertion *is* the request; `204` whether this call marked the row or found it already marked, `404` for an unknown id) | #104 |
-| Metadata update | `POST /metadata/update` (starts run), `GET /metadata/status` (per-source status, last success, versions) | 025 |
+| Metadata update | `POST /metadata/update` (starts run), `GET /metadata/status` (per-source status, last success, versions, automatic-update schedule) | 025, 131 |
 | Reset | `POST /reset/data` (requires `confirm` token), `POST /reset/metadata-cache` | 045 |
 | Alert webhook | `POST /webhook/test` → posts the test document (§7, `type: "test"`) once to the **saved** `webhook` configuration, enabled or not, with no retries, and answers `200` with `{ok, status_code, error, elapsed_ms}` whatever the receiver said — `error` is FlightSite's own wording (`no webhook URL is configured`, `timeout`, `connection failed`, `HTTP 404`, …), never the URL. The URL and header value are configured through `PUT /config` like any other secret | 111 |
 | Feeder stats links | `GET /feeders/{name}/stats-link` → `302` to that feeder's per-network stats page (`feeders.stats_urls.<name>` in `secrets.yaml`; for a `piaware` feeder with none configured, the site page piaware itself reports). `404` when there is no link or no such feeder. `Cache-Control: no-store`, `Referrer-Policy: no-referrer`. The only place a stats URL ever leaves the backend, and only as the `Location` of this response — never in `/api/v1`, a log line or the rendered page; `/api/v1/feeders` carries just `stats_link: true\|false` | 077 |
@@ -1634,7 +1680,7 @@ match (an inverted window). Every error's `loc` names the field.
 | `classification` | `{military, government, law_enforcement: bool, mission?}` | every required claim is asserted | v1 |
 | `type_code` / `model` | string | exact type designator / model substring, ignoring case | v1 |
 | `watchlist_id` / `watchlist_any` | int / bool | on that watchlist / on any | v1 |
-| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here | v1 |
+| `rare_aircraft` / `rare_type` | `{max_sightings: 1..1000}` | seen at most N times / type on at most N airframes here, this one included (unknown, so unmatched, until counted: [DATA_MODEL.md](DATA_MODEL.md) §6.5) | v1 |
 | `min_distance_nm`, `max_distance_nm` | number, nm (0..10000) | inclusive window | v1 |
 | `min_alt_ft`, `max_alt_ft` | number, ft (-2000..100000) | inclusive window, barometric | v1 |
 | `squawk_in` | array of 1–16 `"[0-7]{4}"` strings | live squawk is one of them | v2 |
@@ -1674,6 +1720,40 @@ directory ([ADR-0016](adr/0016-offline-route-directory.md)), whose `row_count` i
 number of callsigns it knows a route for and whose `dataset_version` is the SHA-256 of
 the archive it was imported from. Clients must tolerate sources they do not recognise:
 the list is what this build ships, not a fixed vocabulary.
+
+Since slice 131 ([ADR-0021](adr/0021-scheduled-metadata-updates.md)) the same import
+also runs on a schedule, and the status document says when:
+
+```json
+{
+  "sources": [
+    {"name": "mictronics", "status": "ok", "last_success_ms": 1790000000000,
+     "dataset_version": "…", "row_count": 620000, "last_error": null,
+     "next_auto_update_ms": 1792592000000}
+  ],
+  "auto_update": {"enabled": true, "interval_days": 30, "next_ms": 1792592000000}
+}
+```
+
+- `next_auto_update_ms` (per source) — when the scheduler will next update that source,
+  epoch ms UTC; `null` when it never will (automatic updates off, or the source has never
+  succeeded: the first import stays manual). It can be in the past: the source is due
+  and the hourly tick starts it within the hour. A due time inside the 30-minute startup
+  grace is reported as the end of the grace. It is the source's own due time: a source
+  may be updated up to 24 h earlier, when it joins the run of another source that fell
+  due first (ADR-0021 rule 5).
+- `auto_update.enabled` — whether this process runs automatic updates at all: false when
+  `metadata.auto_update_days` is `0`, in demo mode, and when the database failed to
+  migrate. `interval_days` is the setting; `next_ms` is the earliest per-source value, or
+  `null`.
+
+`POST /metadata/update` and the scheduler share one in-flight run: a trigger during an
+automatic run answers `{"started": false, "already_running": true, "started_ms": …}` with
+that run's start, exactly as a second click always has. Automatic runs appear in the
+activity feed as `metadata_updated` events whose payload carries `"automatic": true`; a
+run skipped by the free-space guard is **one** `metadata_updated` event (at most one a
+day) with `"ok": false`, `"skipped": true`, the reason in `error`, the due sources as a
+list in `sources`, and `source` set to those names joined with `", "`.
 
 Backup and restore have **no HTTP surface at all**, internal or external: they are
 CLI operations (`flightsite-backup`, see `docs/BACKUP.md`), deliberately, so that a

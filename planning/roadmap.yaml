@@ -196,6 +196,13 @@ releases:
       read-statement budget for the four slow list queries, Alerts label-in-name fixes
       and Starlette's test client on httpx2 (slices 120-122, 124-126; migration 0021).
       Recorded 2026-11-29."
+  - version: "v0.18.0"
+    after_phase: 9
+    theme: "Self-updating metadata and trustworthy feeder status: scheduled metadata updates
+      every 30 days (SPEC §27 owner amendment, ADR-0021), readsb's lossy-connection warning
+      no longer marks a Beast output down, live rare-type counts, every selection path brings
+      the aircraft into view, a mapped 503 for an exhausted read pool, and the upgrade check
+      checks /ready, plus a Playwright pin for a Firefox crash in CI (slices 123, 127-132; no migration). Recorded 2026-11-30."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
@@ -223,7 +230,6 @@ backlog:
   - Prometheus/Grafana integration
   - automatic self-updater
   - additional decoder adapters (BeastAdapter, SbsAdapter, RemoteReceiverAdapter)
-  - scheduled (automatic) aircraft metadata updates
   - packed-track on-disk layout revisit (rowid for sighting_tracks and/or page_size 16384, with a migration path for existing databases and a re-run of the PERFORMANCE.md §7 qualification) — deferred by ADR-0014, revisit triggers listed there
 
 slices:
@@ -3692,7 +3698,7 @@ slices:
     title: "Read-pool checkout timeout and exhaustion mapping"
     phase: 9
     branch: "123-read-pool-exhaustion"
-    status: planned
+    status: merged
     depends_on: ["122"]
     objective: "Decide what happens when every read connection is busy. The read pool is five connections with max_overflow=0 and SQLAlchemy's default 30 s pool_timeout, and exhaustion surfaces as an unmapped 500 (sqlalchemy.exc.TimeoutError). Slice 122 bounds each list request, but five concurrent worst-case requests still fill the pool."
     scope:
@@ -3705,10 +3711,14 @@ slices:
     required_tests: [backend unit and API tests for pool exhaustion]
     expected_artifacts:
       - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/read_pool.py
       - backend/src/flightsite/api/v1.py
+      - backend/src/flightsite/app.py
+      - backend/src/flightsite/counters.py
+      - docs/adr/0020-read-statement-budget.md
     preferred_agent: opus
     risk_level: medium
-    notes: "Discovered in slice 122 (#321). Not started."
+    notes: "Discovered in slice 122 (#321). Per Fable's v0.18.0 plan rulings 12-15: new code read_pool_exhausted (503, Retry-After, transient), a 5 s checkout bound for /api/v1 HTTP requests only via a context variable read by read_session; background readers keep the pool's 30 s wait; the app's first exception handler; counter read_pool_exhaustions; ADR-0020 amended (decision 9)."
 
   - id: "124"
     title: "Notification click: fly to the selected aircraft, last known position when it has none"
@@ -3810,6 +3820,199 @@ slices:
     preferred_agent: opus
     risk_level: high
     notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
+  - id: "127"
+    title: "Feeders: Beast-output verdict from readsb log lines"
+    phase: 9
+    branch: "127-beast-output-lossy-lines"
+    status: merged
+    depends_on: []
+    objective: "Stop readsb's periodic 'Bad connection, dropping data (connection lost N% of data)' warning, logged on an open Beast output, from marking an ultrafeeder feed down (#369): only established and real close/failure lines set the state; a recent lossy line with N >= 1.0% degrades the feed, never downs it."
+    scope:
+      - "feeders/ultrafeeder.py: classify_beast_line sorts matched lines into established / closed / lossy / unrecognised, using readsb's own wording (net_io.c at wiedehopf/readsb bc57f2dd, cited in the code and the fixture)"
+      - "only established and closed lines set adsb_out.connected and since; a first read with no such line in the tail leaves connected unknown"
+      - "lossy overlay: N (cumulative since the connection opened) in detail.adsb_out_loss_pct while connected; degraded with 'ADS-B output dropping data (N% lost)' when the newest lossy line of the current connection is at most 15 min old and N >= 1.0%; a loss figure is dropped when its connection closes"
+      - "an unrecognised matched line keeps the verdict and is logged once at warning (deduplicated on text and time across the read overlap); the feeder_adsb_out_transition evidence log carries the kind"
+      - "docs: the module docstring and docs/API.md feeder states"
+    out_of_scope:
+      - "the silent-log rule of slice 101 (#276), unchanged"
+      - "any change to the AdsbOutStatus API shape or the stored metrics"
+    acceptance_criteria:
+      - "the reference install's log at the v0.17.0 upgrade (established, then a 0.0% lossy warning) reads up on a first read, before and after a restart, and raises no Feed offline"
+      - "a recent lossy line at or above 1.0% reads degraded with the loss in the message and detail, and up again once it is older than 15 minutes"
+      - "every readsb close/failure wording reads disconnected; an unrecognised line never flips the state"
+    required_tests: [tests/feeders/test_vendors.py, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - backend/tests/feeders/fixtures/ultrafeeder.log
+      - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/design/077-feeders-page.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Issue #369. Fable plan review rulings 1-4 (v0.18.0 plan) applied."
+
+  - id: "129"
+    title: "Live Map: every selection path brings the aircraft into view"
+    phase: 9
+    branch: "129-focus-every-selection-path"
+    status: merged
+    depends_on: ["124"]
+    objective: "Make the remaining ways of selecting an aircraft (an Interesting-panel row, keyboard cycling, a ?selected= deep link) bring it into view on the Live Map through slice 124's one-shot focus request, without lurching the camera for an aircraft already in plain view."
+    scope:
+      - "useMapFocusRequestStore: requestFocus/focusAircraftOnMap take an onlyIfOffscreen option; useFocusSelectedAircraft spends such a request without moving when the aircraft projects inside the visible map (the part above the half-open sheet on the phone layout)"
+      - "keyboard cycling ([ and ]) and Interesting-panel rows request focus onlyIfOffscreen; the ?selected= mount effect in useSelectionUrlSync requests a plain focus, skipNextWrite untouched"
+      - "a plain click on a map marker stays select-only"
+    out_of_scope:
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "any change to how slice 124's phone offset or reduced-motion behaviour work"
+    acceptance_criteria:
+      - "selecting an off-screen aircraft from the Interesting list or by keyboard cycling eases the map to it; selecting one already in view does not move the map"
+      - "opening a ?selected=<icao> link selects the aircraft and eases the map to it once the map, its record and a position are available"
+    required_tests:
+      - "vitest: useFocusSelectedAircraft onlyIfOffscreen (in view, off screen, phone sheet), InterestingPanel, useKeyboardShortcuts cycling, useSelectionUrlSync"
+      - "vitest: MapLibreMap yields its one-time receiver recentre when the camera already moved or is moving (both arrival orders); onlyIfOffscreen does not skip during an in-flight move"
+      - "e2e (demo data): a ?selected= deep link centres the map on the aircraft"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/interesting/InterestingPanel.tsx
+      - frontend/src/lib/shortcuts/useKeyboardShortcuts.ts
+      - frontend/src/features/filters/hooks/useSelectionUrlSync.ts
+      - e2e/tests/04-selected-deep-link-focus.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #362. Follow-up to slice 124 (#358)."
+
+  - id: "130"
+    title: "Docs: data-revision atomicity; the upgrade waits on /ready"
+    phase: 9
+    branch: "130-migration-atomicity-ready-check"
+    status: merged
+    depends_on: ["126"]
+    objective: "Document that data-only Alembic revisions are atomic while DDL before the first DML may not be, and make the INSTALL.md backend-first upgrade check /api/v1/ready once after the health loop."
+    scope:
+      - "docs/DEVELOPMENT.md: data-only revisions are atomic inside engine.begin(); DDL before the first DML may fall outside; a data revision carries a rollback test like 0021's"
+      - "docs/INSTALL.md section 8.1: keep polling /health (connection refused while migrating), then check /ready once: 200 = done, 503 = migration or integrity check failed, read the log and restore the backup"
+    out_of_scope:
+      - "code changes"
+      - "CHANGELOG.md"
+    acceptance_criteria:
+      - "the INSTALL.md section 8.1 block does not start the frontend when /ready answers 503"
+      - "DEVELOPMENT.md names the 0021 rollback test as the expectation for data revisions"
+    required_tests: []
+    expected_artifacts:
+      - docs/DEVELOPMENT.md
+      - docs/INSTALL.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #366."
+
+  - id: "131"
+    title: "Scheduled metadata updates every 30 days"
+    phase: 9
+    branch: "131-scheduled-metadata-updates"
+    status: merged
+    depends_on: ["128"]
+    objective: "Owner request 2026-11-30, verbatim: \"I want metadata sources to be automatically updated every 30 days.\" Run the same Update Aircraft Metadata import automatically for each source whose last success is older than metadata.auto_update_days (default 30, 0 = off), sharing one single-flight run with the manual action (SPEC §27 owner amendment, ADR-0021)."
+    scope:
+      - "metadata/service.py: single-flight moves from api/internal.py (app.state.metadata_update_task) into MetadataService.start_update / cancel_update; the endpoint and the scheduler both use it"
+      - "metadata/autoupdate.py: next_due_ms / plan_auto_update as a pure decision (per source; never-succeeded sources stay manual; 24 h back-off keyed on last_attempt_ms, 7 d once a week overdue) and MetadataAutoUpdater (30 min startup grace, hourly tick, one update(sources=due) run, free-space guard that skips with an Activity reason)"
+      - "config: metadata.auto_update_days (default 30; 0 or 7-365), read live, applies on save"
+      - "app.py: the updater is not started in demo mode or on a database that failed to migrate"
+      - "GET /api/internal/metadata/status: auto_update {enabled, interval_days, next_ms} and per-source next_auto_update_ms; metadata_updated activity payload gains automatic and skipped"
+      - "Settings metadata card: next automatic update (or off); Activity labels automatic and skipped runs"
+      - "SPEC §27 owner amendment; ADR-0021; ADR-0016 annotation; CONFIGURATION, API, DATA_MODEL, SECURITY, LICENSES, PRODUCT, ARCHITECTURE, config.example.yaml"
+    out_of_scope:
+      - "a quiet-hours window (ADR-0021: the import stages off the writer lock)"
+      - "a new self-alert for failed metadata updates (visibility is Activity plus Health)"
+      - "streaming the Mictronics and routes downloads to disk instead of memory"
+      - "editing auto_update_days from the Settings UI (config.yaml and PUT /config only)"
+    acceptance_criteria:
+      - "a source imported once is re-imported automatically one interval after its last success, through the same run the button starts; a source never imported is never fetched automatically"
+      - "a manual trigger during an automatic run joins it; a failed source is retried after 24 h, not every tick; a low-disk skip records a reason in Activity and touches no source row"
+      - "0 switches it off on save; demo mode and a failed migration never start it"
+      - "the Settings card shows the next automatic update or that it is off"
+    required_tests:
+      - "tests/metadata/test_autoupdate.py (decision table, fake-clock ticks over a real service, single-flight, back-off, low disk, live interval, grace)"
+      - "tests/api/test_metadata_api.py (status payload, off, range, demo)"
+      - "tests/activity/test_producers.py, tests/test_config_api.py"
+      - "vitest: MetadataSection, describeActivityEvent"
+      - "ruff, mypy, eslint, tsc"
+    expected_artifacts:
+      - backend/src/flightsite/metadata/autoupdate.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/src/flightsite/api/internal.py
+      - backend/src/flightsite/app.py
+      - backend/src/flightsite/config/models.py
+      - backend/tests/metadata/test_autoupdate.py
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - docs/adr/0021-scheduled-metadata-updates.md
+      - planning/SPEC.md
+      - docs/CONFIGURATION.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Fable plan review rulings 17-24 (there numbered 132). Ruling 21 (never auto-run a source that has never succeeded) confirmed by the owner on 2026-11-30: \"The first import being manual is OK.\" The swap's writer-lock duration on fermi is to be measured after the v0.18.0 upgrade."
+
+
+  - id: "128"
+    title: "Rare-type counts stay current between imports"
+    phase: 9
+    branch: "128-rare-type-live-counts"
+    status: merged
+    depends_on: ["125"]
+    objective: "Stop a rare_type rule matching every airframe of a type first heard since the last metadata import: the alert engine reads a per-type airframe count that includes the airframe being evaluated, re-read for that one type when a new airframe of it is persisted, and treats the count as unknown until then."
+    scope:
+      - "metadata repository: load_type_counts carries each type's highest aircraft.id (TypeCount); load_type_count re-reads one type with the same GROUP BY"
+      - "metadata cache: type counts unknown until the first load; type_count_including(type, aircraft_id) answers only when the count's mark covers the airframe; request_type_count re-reads one type on the cache's own task under the population lock"
+      - "alerts engine: type_aircraft_here is None until the airframe's row has ids and the cache's count includes it; the max(1, ...) floor is removed; awaiting_type_count joins the repair pass and asks the cache for the re-read, only while an enabled rule has a rare_type condition"
+      - "docs: DATA_MODEL §6.5 (one definition, two readers; type_stats trails by one rollup pass), ARCHITECTURE §3.3, API rule-condition table"
+    out_of_scope:
+      - "a data migration (the production instance has no rare_type rule)"
+      - "making GET /api/v1/analytics/rarity read the live map (it keeps reading type_stats)"
+    acceptance_criteria:
+      - "a type first heard after the map was loaded: the first airframe matches a rare_type max 1 rule once, the second does not"
+      - "the condition and GET /api/v1/analytics/rarity agree after a type_stats refresh"
+      - "a re-read is idempotent and agrees with a fresh load after a restart"
+    required_tests: [targeted pytest for tests/alerts and tests/metadata, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/repository.py
+      - backend/tests/alerts/test_engine.py
+      - backend/tests/metadata/test_cache.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #364. Found in the review of slice 125."
+
+  - id: "132"
+    title: "Firefox axe scans stop crashing the page"
+    phase: 9
+    branch: "132-firefox-axe-crash"
+    status: merged
+    depends_on: []
+    objective: "Stop the e2e Firefox runs failing with 'frame.evaluate: Page crashed' inside the axe scans of Receiver and Health (issue #383). Root cause: Playwright 1.65.x ships Firefox build 1572 (Firefox 159), whose content process segfaults when ariaLabelledByElements is read from both the page (axe-core) and Playwright's isolated world (a named getByRole); Mozilla bug 2090055, microsoft/playwright#43967 and #44135, fixed for 1.66 by microsoft/playwright#43982. Pin @playwright/test to 1.64.1 (Firefox 157) until 1.66 ships."
+    scope:
+      - "e2e/package.json and package-lock.json: @playwright/test, playwright and playwright-core 1.64.1"
+      - ".github/workflows/visual.yml: the visual image moves to mcr.microsoft.com/playwright:v1.64.1-noble in lockstep; baselines regenerated on it if they differ"
+      - ".github/dependabot.yml: ignore @playwright/test >= 1.65.0, < 1.66.0, with the upstream references and a note to remove the rule when 1.66.0 is offered"
+    out_of_scope:
+      - "a retries bump or excluding nodes or rules from the axe scans"
+      - "taking Playwright 1.66 before it is released"
+    acceptance_criteria:
+      - "a CI run of 05-accessibility.spec.ts in Firefox, Receiver and Health scans repeated, has zero page crashes on the pinned version"
+      - "the full e2e and visual checks pass on the PR"
+    required_tests: ["CI repro runs (temporary workflow, removed before merge)", "e2e", "visual"]
+    expected_artifacts:
+      - e2e/package.json
+      - e2e/package-lock.json
+      - .github/workflows/visual.yml
+      - .github/dependabot.yml
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #383. Repro runs 46457017062 and 46458395261: Firefox 159 (build 1572) crashed 11 of 216 Receiver/Health scans (axe 4.13.0 and 4.14.1 alike, and with color-contrast disabled); Firefox 153, 157 and 160 (1.66.0 alpha) crashed 0 of 72 each. Proof run 46459997765 on the pin: 300 Firefox tests of 05-accessibility.spec.ts --repeat-each=10, 0 crashes (one unrelated Settings loading-state violation, filed as #386). Revisit when Playwright 1.66.0 is released."
 
 
 
