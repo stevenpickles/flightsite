@@ -488,6 +488,12 @@ A rebuild therefore goes through `flightsite.db.migrations.rebuild.rebuilding()`
 
 The same applies to `downgrade()`, which rebuilds the same table.
 
+A rebuild leaves the old table's pages on the freelist (the database runs with
+`auto_vacuum=NONE`, and a migration never runs `VACUUM`). A revision that allocates or
+frees pages on an empty database must update `HEAD_FREELIST_PAGES` in
+`backend/tests/db/harness.py`, which the dead-space tests assert exactly (revision 0022
+leaves 2).
+
 ### Measure migrations against populated data
 
 A migration's cost is measured against a database with **rows in the child tables**,
