@@ -136,6 +136,15 @@ class LiveApiContext:
         return settings
 
     @property
+    def query_budget_s(self) -> float:
+        """ADR-0020's read-statement budget for the slow list endpoints.
+
+        Read from the effective settings on every request, so ``PUT
+        /api/internal/config`` changes it without a restart.
+        """
+        return self.settings.history.query_budget_s
+
+    @property
     def demo_mode(self) -> bool:
         """True when this process serves simulated traffic (SPEC §76)."""
         demo: bool = self._app.state.demo_enabled
@@ -353,6 +362,7 @@ class LiveApiContext:
         operator_group: str | None = None,
         type_code: str | None = None,
         q: str | None = None,
+        budget_s: float | None = None,
     ) -> tuple[list[dict[str, Any]], int]:
         """One page of the Aircraft page's list, serialized — §3.5."""
         rows, total = await self.history.list_aircraft(
@@ -364,6 +374,7 @@ class LiveApiContext:
             operator_group=operator_group,
             type_code=type_code,
             q=q,
+            budget_s=budget_s,
         )
         return [aircraft_history_row_payload(row) for row in rows], total
 
@@ -432,6 +443,7 @@ class LiveApiContext:
         interesting: bool | None = None,
         open_only: bool | None = None,
         q: str | None = None,
+        budget_s: float | None = None,
     ) -> list[dict[str, Any]]:
         """One page of the sightings log, serialized — §3.6.
 
@@ -450,6 +462,7 @@ class LiveApiContext:
             interesting=interesting,
             open_only=open_only,
             q=q,
+            budget_s=budget_s,
         )
         # One clock reading for the whole page, not one per row: an open
         # sighting's `elapsed_s` is measured against it, and two rows of one

@@ -315,7 +315,7 @@ async def test_the_searches_answer_inside_the_budget(database: Database, q: str)
 @pytest.mark.parametrize(("label", "filters"), SECOND_FILTERS, ids=[f[0] for f in SECOND_FILTERS])
 @pytest.mark.parametrize("q", ["dal", "a"])
 async def test_a_filtered_search_answers_inside_the_budget(
-    database: Database, q: str, label: str, filters: dict[str, str]
+    database: Database, q: str, label: str, filters: dict[str, Any]
 ) -> None:
     """``q`` with a second filter, cold, page and count together (#323).
 
@@ -395,7 +395,7 @@ async def test_the_filtered_search_returns_what_the_old_shape_did(database: Data
         )
     assert type_code is not None
     assert mission is not None
-    matrix: list[dict[str, str]] = [
+    matrix: list[dict[str, Any]] = [
         {},
         {"type_code": str(type_code).lower()},
         {"classification": str(mission)},
