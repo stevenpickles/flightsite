@@ -4073,6 +4073,36 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
+  - id: "144"
+    title: "Stream the Mictronics and routes downloads to disk"
+    phase: 9
+    branch: "144-stream-metadata-downloads"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #382, an ADR-0021 unattended risk: Mictronics and the route directory buffered the whole download in memory (caps 200 MB and 128 MB), and scheduled updates now run that unattended on a Pi. Stream both to workdir / ARTIFACT_FILENAME, hashing incrementally, in the pattern OpenSky and FAA already use, keeping MAX_ARTIFACT_BYTES."
+    scope:
+      - "backend/src/flightsite/metadata/sources/_download.py: stream_to_file writes each chunk to disk and the hash as it arrives, enforces the cap, and deletes the partial file on error or cancel"
+      - "mictronics.py and routes.py: download via stream_to_file; the buffering _fetch helpers are removed; version, content_hash and size_bytes are unchanged"
+      - "docs/adr/0021 'Unattended risks': the memory risk is resolved"
+    out_of_scope:
+      - "FAA and OpenSky, which already stream to the workdir"
+      - "the 2 GiB free-space guard (unchanged), validation, transform and the transactional swap"
+    acceptance_criteria:
+      - "neither provider reads a response body whole; each chunk reaches disk before the next is read"
+      - "the size cap still aborts the read as soon as it is crossed"
+      - "a partial file is gone after a transport error, an oversize abort and a cancel; the importer's workdir is gone after a cancelled run"
+      - "artifact bytes, version, hash, validation and transformed records are identical to the buffered implementation's"
+    required_tests: ["pytest (tests/metadata/sources/test_streamed_download.py, test_mictronics.py, test_routes.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/_download.py
+      - backend/src/flightsite/metadata/sources/mictronics.py
+      - backend/src/flightsite/metadata/sources/routes.py
+      - backend/tests/metadata/sources/test_streamed_download.py
+      - docs/adr/0021-scheduled-metadata-updates.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps)."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
