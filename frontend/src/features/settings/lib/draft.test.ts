@@ -260,18 +260,32 @@ describe("buildRetentionPatch", () => {
 
 describe("buildMetadataPatch", () => {
   it("sends the opensky flag unconditionally", () => {
-    expect(buildMetadataPatch({ openskyEnabled: true })).toEqual({
-      metadata: { opensky_enabled: true },
+    expect(
+      buildMetadataPatch({ openskyEnabled: true, autoUpdateDays: "30" }),
+    ).toEqual({
+      metadata: { opensky_enabled: true, auto_update_days: 30 },
     });
-    expect(buildMetadataPatch({ openskyEnabled: false })).toEqual({
-      metadata: { opensky_enabled: false },
+    expect(
+      buildMetadataPatch({ openskyEnabled: false, autoUpdateDays: "0" }),
+    ).toEqual({
+      metadata: { opensky_enabled: false, auto_update_days: 0 },
     });
   });
 
+  it("throws on an interval that is not a whole number instead of coercing it", () => {
+    for (const autoUpdateDays of ["", "abc", "10.5"]) {
+      expect(() =>
+        buildMetadataPatch({ openskyEnabled: false, autoUpdateDays }),
+      ).toThrow(/auto_update_days/);
+    }
+  });
+
   it("carries no other section, so saving it cannot disturb one", () => {
-    expect(Object.keys(buildMetadataPatch({ openskyEnabled: true }))).toEqual([
-      "metadata",
-    ]);
+    expect(
+      Object.keys(
+        buildMetadataPatch({ openskyEnabled: true, autoUpdateDays: "30" }),
+      ),
+    ).toEqual(["metadata"]);
   });
 });
 
@@ -283,12 +297,16 @@ describe("pickMetadata", () => {
       }),
     );
 
-    expect(pickMetadata(draft)).toEqual({ openskyEnabled: true });
+    expect(pickMetadata(draft)).toEqual({
+      openskyEnabled: true,
+      autoUpdateDays: "30",
+    });
   });
 
   it("defaults to off, matching the backend default (ADR-0013)", () => {
     expect(pickMetadata(draftFromConfig(defaultFlightSiteConfig()))).toEqual({
       openskyEnabled: false,
+      autoUpdateDays: "30",
     });
   });
 });

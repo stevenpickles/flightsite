@@ -115,7 +115,8 @@ message, so a new URL, scope or header is used by the next alert after you save.
 
 So does `metadata.auto_update_days` (slice 131). The automatic-update scheduler reads it
 on every hourly tick, and the Settings page's metadata card on every status read, so a
-new interval — or `0`, which switches automatic updates off — applies with nothing to
+new interval (set under Settings, **Aircraft Metadata**, "Automatic update
+interval") — or `0`, which switches automatic updates off — applies with nothing to
 restart.
 
 So does `history.query_budget_s` (slice 122). The list endpoints read it on every
@@ -348,7 +349,7 @@ already-known routes last.
 |---|---|---|---|
 | `opensky_enabled` | bool | `false` | Opt in to the OpenSky aircraft database as a supplementary source |
 | `source_url_overrides` | map of source name → URL | `{}` | Fetch one source's dataset from somewhere other than its default — a mirror, or a fixture server. See below |
-| `auto_update_days` | int | `30` | Re-import each source this many days after its last successful update. `0` = off; otherwise 7–365. Applies on save. See [Automatic updates](#automatic-updates) |
+| `auto_update_days` | int | `30` | Re-import each source this many days after its last successful update. `0` = off; otherwise 7–365. Applies on save. Editable under Settings, **Aircraft Metadata**, or in `config.yaml`. See [Automatic updates](#automatic-updates) |
 
 **What "Update Aircraft Metadata" fetches.** One click runs every registered source,
 each independently — a failure in one leaves the others' data and status untouched
@@ -374,7 +375,7 @@ only the route files are read. After that first import, each source is kept curr
 Since slice 131 ([ADR-0021](adr/0021-scheduled-metadata-updates.md), the SPEC §27 owner
 amendment), FlightSite runs the same import on its own: a source is re-imported
 `auto_update_days` (default **30**) after its last successful update. The Settings page's
-metadata card shows when the next one is due. What to expect:
+metadata card shows when the next one is due and has the interval field (`0` = off). What to expect:
 
 - **The first import is always yours.** A source that has never been imported
   successfully is never fetched automatically — run "Update Aircraft Metadata" once.
@@ -398,7 +399,7 @@ metadata card shows when the next one is due. What to expect:
 - **One run at a time.** Pressing the button during an automatic update joins it
   instead of starting a second.
 
-**No internet access?** Set `auto_update_days: 0`. Otherwise every due source fails
+**No internet access?** Set `auto_update_days: 0` (in Settings, or `config.yaml`). Otherwise every due source fails
 once a day for a week and weekly after that, each time adding an Activity event and
 keeping Health degraded. With `0` the button works exactly as before.
 
