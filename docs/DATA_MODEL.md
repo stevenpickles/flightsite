@@ -637,14 +637,28 @@ Caveats:
 - Notifications and webhooks already delivered cannot be recalled. A deleted match's
   `notified` flag goes with its row.
 - The freed pages stay in the file. `VACUUM` (with the stack stopped) returns them to
-  the filesystem. It is optional.
+  the filesystem. It is optional. The `-wal` file also keeps its high-water size until
+  a truncating checkpoint.
 - The downgrade is a no-op. The history can be restored only from a backup, so take
   one first ([BACKUP.md](BACKUP.md#before-upgrading)).
+- **Disk headroom.** Have free space of about the database's size. Until the commit,
+  the WAL holds every page the purge modifies, and the working set is a `TEMP` table
+  in a temporary file. For a 1.3 GB database, estimate 0.6 to 0.8 GB of WAL and about
+  100 MB of temporary table.
 
-The run is resumable and idempotent. Each batch deletes its matches last, so an
-interrupted run finds the same work left, and a second run selects nothing. On a copy
-of a production database (1.3 GB, 378,505 sightings, 678,318 false matches of 754,155)
-it took about a minute on a desktop x86-64 with NVMe.
+**The revision is one transaction.** `flightsite.db.migrate.upgrade` runs it under
+`engine.begin()` and Alembic's `begin_transaction()`, and nothing in the batch loop
+commits. A run that is interrupted (crash, kill, full disk) rolls back completely and
+leaves the database at 0020. The next start then does the whole purge again. The
+batches of 500 sightings bound only the rows held in Python. The revision is also
+idempotent: on a database with no false matches left, it selects nothing and writes
+nothing, and the watermark is kept.
+
+On a copy of a production database (1.3 GB, 378,505 sightings, 678,318 false matches
+of 754,155) it took about a minute on a desktop x86-64 with NVMe. Estimate 3 to 5
+minutes on a Pi, plus 30 to 60 s for the analytics rebuild that follows. The backend
+answers no health check meanwhile, so the upgrade starts the backend first
+([INSTALL.md §8.1](INSTALL.md#81-the-upgrade-that-removes-the-false-rarity-alerts-rev-0021)).
 
 ---
 

@@ -3792,7 +3792,7 @@ slices:
       - "browser notifications or webhooks already delivered"
     acceptance_criteria:
       - "exactly the false rarity matches and their derived rows are gone; true First-ever/Locally rare, built-in and other-rule matches are untouched"
-      - "the migration is resumable and idempotent, and memory-bounded on a Pi"
+      - "the migration is one transaction (a failure rolls back whole) and idempotent; the rows held in Python are bounded by the batch size; disk headroom of about the database size is documented"
     required_tests: [tests/db/test_migration_0021_purge_false_rarity_matches.py, tests/db/test_migrations.py, ruff, mypy]
     expected_artifacts:
       - backend/src/flightsite/db/migrations/versions/rev_0021_purge_false_rarity_matches.py

@@ -12,12 +12,17 @@ written, recomputes ``max_alert_severity``, and leaves every other row alone.
 
 from __future__ import annotations
 
+import io
 import json
+import logging
 import sqlite3
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import pytest
+
 from flightsite.db import migrate
+from flightsite.logging import configure_logging
 from tests.db.harness import database_at
 
 REVISION = "0021"
@@ -529,14 +534,21 @@ async def test_a_second_run_changes_nothing(db_path: Path) -> None:
     assert _snapshot(db_path) == after_first
 
 
-async def test_a_run_interrupted_before_its_match_delete_finishes(db_path: Path) -> None:
-    """The matches go last in each batch, so a re-run completes the work."""
+async def test_a_leftover_false_match_is_cleaned_on_re_run(db_path: Path) -> None:
+    """A false match that is all that is left of its sighting's alerts is still removed.
+
+    Not a resumed run: the revision is one transaction, so an interrupted run
+    rolls back whole and leaves nothing half-done. This is the narrower case of
+    a false match whose events, severity and activity row are already gone,
+    which a re-run over the downgraded (no-op) revision must clean up without
+    disturbing anything else.
+    """
     seeded = await _seeded(db_path)
     async with database_at(db_path, REVISION) as database:
         await database.downgrade_to(PREVIOUS)
     expected = _snapshot(db_path)
-    # Put back one false match as if its batch's last statement never ran:
-    # its events, severity and activity row are already gone.
+    # One false match with nothing derived from it left:
+    # no event, no severity, no activity row.
     with sqlite3.connect(db_path) as connection:
         connection.execute(
             "INSERT INTO alert_matches (rule_id, sighting_id, aircraft_id, matched_ms, severity, "
@@ -553,3 +565,52 @@ async def test_a_run_interrupted_before_its_match_delete_finishes(db_path: Path)
         pass
 
     assert _snapshot(db_path) == expected
+
+
+async def test_a_failed_run_rolls_back_whole(db_path: Path) -> None:
+    """The revision is one transaction: a failure part way leaves nothing changed."""
+    await _seeded(db_path)
+    before = _snapshot(db_path)
+    with sqlite3.connect(db_path) as connection:
+        # The first batch's activity and event writes run before this fires.
+        connection.execute(
+            "CREATE TRIGGER fail_purge BEFORE DELETE ON alert_matches "
+            "BEGIN SELECT RAISE(ABORT, 'simulated failure'); END"
+        )
+
+    with pytest.raises(Exception, match="simulated failure"):
+        async with database_at(db_path, REVISION):
+            pass
+
+    assert _rows(db_path, "SELECT version_num FROM alembic_version") == [(PREVIOUS,)]
+    assert _snapshot(db_path) == before
+    with sqlite3.connect(db_path) as connection:
+        connection.execute("DROP TRIGGER fail_purge")
+    async with database_at(db_path, REVISION):
+        pass
+    assert _rows(db_path, "SELECT version_num FROM alembic_version") == [(REVISION,)]
+
+
+async def test_the_summary_reaches_the_app_log(db_path: Path) -> None:
+    """The ``Purged ...`` line ``docs/INSTALL.md`` §8.1 points at is in the app's output."""
+    await _seeded(db_path)
+    root = logging.getLogger()
+    saved_level, saved_handlers = root.level, list(root.handlers)
+    stream = io.StringIO()
+    try:
+        configure_logging(level="INFO")
+        for handler in root.handlers:
+            handler.stream = stream  # type: ignore[attr-defined]
+        async with database_at(db_path, REVISION):
+            pass
+        for handler in root.handlers:
+            handler.flush()
+    finally:
+        root.setLevel(saved_level)
+        root.handlers[:] = saved_handlers
+
+    lines = [json.loads(line) for line in stream.getvalue().splitlines() if line.strip()]
+    purged = [line for line in lines if str(line.get("event", "")).startswith("Purged ")]
+    assert len(purged) == 1
+    assert purged[0]["logger"] == f"alembic.runtime.migration.{REVISION}"
+    assert purged[0]["level"] == "info"

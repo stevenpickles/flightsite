@@ -53,9 +53,16 @@ What is deleted and recomputed, per affected sighting
    as a fact in the replay, so its severity still counts.
 3. ``sightings.max_alert_severity`` becomes the highest of those facts by
    :attr:`flightsite.alerts.vocabulary.AlertSeverity.rank`, or ``NULL``.
-4. The ``alert_matches`` rows go last, so a run interrupted part way finds
-   the same work still to do and finishes it. The run is idempotent: a second
-   run selects nothing.
+4. The ``alert_matches`` rows are deleted.
+
+The whole revision is **one transaction**. :func:`flightsite.db.migrate.upgrade`
+runs it under ``engine.begin()`` and Alembic's ``begin_transaction()``, and
+nothing in the batch loop commits. So a run that is interrupted (a crash, a
+kill, a full disk) rolls back completely, ``alembic_version`` still says 0020,
+and the next start does the whole purge again from the beginning. The batches
+bound the Python-side working set; they are not commit points. The revision is
+also idempotent: on a database that has no false matches left (a second run,
+or a rule that was edited back), it selects nothing and writes nothing.
 
 The match's ``notified`` flag goes with the row. Notifications and webhooks
 already delivered cannot be recalled.
@@ -75,14 +82,20 @@ judged at its *current* value; a deleted rule's matches went with the rule;
 freed pages are not returned to the filesystem (``VACUUM`` is a manual,
 optional step); take a backup first.
 
-Cost: the affected sightings are walked in batches of :data:`_BATCH`, so
-memory is bounded whatever the history. The candidates (with the other
-matches on their sightings) are a ``TEMP`` table, and ``temp_store`` is the
-default, file. The rarity count is one window function over ``sightings``,
-not a correlated count per match. On a copy of a production database (1.3 GB,
-378,505 sightings, 678,318 false matches) this took about 60 s on a desktop
-x86-64 with NVMe. Expect several minutes on a Pi, while the backend is not
-yet answering health checks (``docs/INSTALL.md`` §8).
+Cost: the affected sightings are walked in batches of :data:`_BATCH`, so the
+rows held in Python at any moment are one batch's, whatever the history. The
+database side is not bounded that way. Because it is one transaction, the WAL
+keeps every page the purge modifies until the commit (estimated at 0.6 to
+0.8 GB for the production database below), and the candidates (with the other
+matches on their sightings) are a ``TEMP`` table in a temporary file
+(``temp_store`` is the default, file), about 100 MB there. Plan for free disk
+space of about the database's own size. The WAL file stays at its high-water
+size until a truncating checkpoint. The rarity count is one window function
+over ``sightings``, not a correlated count per match. On a copy of a
+production database (1.3 GB, 378,505 sightings, 678,318 false matches) the
+migration took about 60 s on a desktop x86-64 with NVMe. Estimate 3 to 5
+minutes on a Pi, during which the backend does not answer health checks
+(``docs/INSTALL.md`` §8.1).
 
 Downgrade is a no-op: deleted history cannot be restored, except from a
 backup.
@@ -425,8 +438,9 @@ def upgrade() -> None:
         bind.exec_driver_sql(
             f"CREATE INDEX temp.ix_{_CANDIDATES}_sighting ON {_CANDIDATES} (sighting_id)"
         )
-        # Before the purge, not after: an interrupted run must still leave
-        # the rollups marked for rebuild.
+        # Only when something is purged: a database with nothing to purge
+        # keeps its watermark and is spared a full rollup rebuild. It commits
+        # with the purge, in the revision's one transaction.
         bind.execute(sa.text("DELETE FROM meta WHERE key = :key"), {"key": _ROLLUP_WATERMARK})
 
         after = -1
