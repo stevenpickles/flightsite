@@ -3587,6 +3587,33 @@ slices:
     risk_level: medium
     notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
 
+  - id: "120"
+    title: "Alerts: accessible names contain the visible text (WCAG 2.5.3)"
+    phase: 9
+    branch: "120-alerts-label-in-name"
+    status: planned
+    depends_on: ["119"]
+    objective: "Fix the two Alerts buttons that fail axe 4.14 label-content-name-mismatch (the Templates tab 'Add rule' button and the rule card Edit/Close button) and extend the e2e accessibility spec so both states are scanned."
+    scope:
+      - "TemplateGallery: the accessible name is derived from the visible label ('Add rule: X template', 'Adding…: X template')"
+      - "RuleCard: the accessible name follows the visible Edit/Close text ('Edit X', 'Close X editor'); aria-controls points at the editor wrapper while it is open"
+      - "e2e 05-accessibility: scan the Alerts Templates tab and a rule card with its editor open, in both themes, asserting the target buttons are present first"
+      - "sweep the frontend for other aria-label values that do not contain their visible text"
+    out_of_scope:
+      - "fixing label-in-name mismatches found outside Alerts (reported separately)"
+    acceptance_criteria:
+      - "no Alerts button has an accessible name that omits its visible text"
+      - "the e2e accessibility spec scans the Templates tab and an open rule editor in both themes and CI is green"
+    required_tests: [targeted vitest for alerts, e2e typecheck, e2e accessibility spec in CI]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/TemplateGallery.tsx
+      - frontend/src/features/alerts/components/RuleCard.tsx
+      - e2e/tests/05-accessibility.spec.ts
+      - e2e/tests/support/alerts.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #351."
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
