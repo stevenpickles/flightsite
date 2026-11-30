@@ -188,6 +188,14 @@ releases:
     theme: "Clean-up: aircraft search with a second filter, per-feeder local-decoder
       override, Health webhook card, transport-error wording, React 19 and two
       dependency waves (slices 114-119; no migration). Recorded 2026-11-29."
+  - version: "v0.17.0"
+    after_phase: 9
+    theme: "Trustworthy alerts and bounded list queries: rarity alerts wait for the real
+      sighting count and migration 0021 removes the false matches already recorded, a
+      notification click brings the aircraft into view with a last-known marker, a
+      read-statement budget for the four slow list queries, Alerts label-in-name fixes
+      and Starlette's test client on httpx2 (slices 120-122, 124-126; migration 0021).
+      Recorded 2026-11-29."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
