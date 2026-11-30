@@ -13,6 +13,8 @@
  */
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 
+import { fetchOrNetworkError } from "@/lib/api/client";
+
 /** How the ranked distance was measured: line of sight when the fix carries
  * an altitude, over the ground when it does not. */
 export type OverheadDistanceKind = "slant" | "ground";
@@ -94,7 +96,7 @@ export function overheadPath(params: OverheadParams): string {
 export async function getOverhead(
   params: OverheadParams,
 ): Promise<OverheadResponse> {
-  const response = await fetch(overheadPath(params));
+  const response = await fetchOrNetworkError(overheadPath(params));
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

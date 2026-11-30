@@ -111,7 +111,6 @@ describe("routeRequest", () => {
   it("passes same-origin files the build did not list through", () => {
     for (const path of [
       "/maplibre-gl-worker.mjs",
-      "/maplibre-gl-shared.mjs",
       "/sw.js",
       "/assets/index-old999.js",
       "/robots.txt",

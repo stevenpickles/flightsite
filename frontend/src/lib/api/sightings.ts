@@ -16,6 +16,7 @@ import {
 } from "@tanstack/react-query";
 
 import type { AnalyticsPreset } from "@/lib/api/analytics";
+import { fetchOrNetworkError } from "@/lib/api/client";
 import type { Classification, PositionSource, RouteInfo } from "@/lib/api/live";
 
 /** §3.6's documented sort keys. */
@@ -173,7 +174,7 @@ export class SightingsApiError extends Error {
 }
 
 async function apiV1Fetch<T>(path: string): Promise<T> {
-  const response = await fetch(path);
+  const response = await fetchOrNetworkError(path);
   if (!response.ok) {
     let body: ApiV1ErrorBody | undefined;
     try {

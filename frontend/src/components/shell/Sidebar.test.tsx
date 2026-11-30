@@ -182,7 +182,9 @@ describe("Sidebar", () => {
 
     // Focus continues on to the theme toggle after the last nav link.
     await user.tab();
-    expect(screen.getByRole("button", { name: /toggle theme/i })).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: /click to change theme/i }),
+    ).toHaveFocus();
   });
 
   it("collapses to icon-only width and exposes labels via tooltips", async () => {

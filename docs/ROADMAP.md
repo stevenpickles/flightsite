@@ -50,6 +50,7 @@ Releases are prepared on `release/vX.Y.Z` branches from qualified `dev`; the mer
 | v0.13.1 | 9 | Patch: false feeder outages from a silent ultrafeeder log (#276), the ADS-B-out chip wording, and the source-map-js advisory (slices 101–102; no migration; recorded 2026-10-06) |
 | v0.14.0 | 9 | SDR dongle re-enumeration hardening: ultrafeeder hot-plug configuration and an optional host watchdog (dead decoder, dongle reappearance / bias tee), plus certifi and frontend audit fixes (slices 103–104; no migration; recorded 2026-11-28) |
 | v0.15.0 | 9 | Outage follow-through: an optional alert webhook, feeders marked not sending while the decoder is down, a Health card and hardening for the host SDR watchdog, sightings query cost, faster parallel backend CI, frontend polish and a dependency refresh (slices 105–113; no migration; recorded 2026-11-29) |
+| v0.16.0 | 9 | Clean-up: aircraft search with a second filter, per-feeder local-decoder override, Health webhook card, transport-error wording, React 19 and two dependency waves (slices 114–119; no migration; recorded 2026-11-29) |
 | v1.0.0 | 8 | Qualified stable release per SPEC §114 definition of done |
 
 ## Slices

@@ -3,12 +3,6 @@
 # Weekly update PRs for every ecosystem currently in the repository, grouped so
 # routine minor/patch bumps land as a single PR instead of one-per-dependency
 # noise; major version bumps are left ungrouped so they get individual review.
-#
-# The `docker` entry has no Dockerfiles to scan yet (they arrive in roadmap
-# slice 006 — see planning/roadmap.yaml). Dependabot simply finds nothing to
-# update at "/" until those land; the entry is pre-registered here so docker
-# updates start flowing automatically the moment slice 006 merges, with no
-# further Dependabot configuration change required.
 version: 2
 updates:
   # The backend is managed by uv (`backend/uv.lock`); the `pip` ecosystem never
@@ -68,6 +62,9 @@ updates:
       # support; tracked in issue #309. Remove this rule when that lands.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
+      # @types/node tracks the Node 24 runtime; lift with the next LTS move.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
     groups:
       # vitest and its @vitest/* plugins must move in lock-step — a major bump
       # of one without the other fails `npm ci` on the peer range (slice 079).
@@ -75,9 +72,58 @@ updates:
         patterns:
           - "vitest"
           - "@vitest/*"
+          # jest-dom 8 peers vitest >=5 <6, so it moves with vitest.
+          - "@testing-library/jest-dom"
+      # react and react-dom must move together (react-dom peers an exact react
+      # version); Dependabot opened them as separate PRs (#329, #331) and both
+      # failed `npm ci` with ERESOLVE.
+      react:
+        patterns:
+          - "react"
+          - "react-dom"
+          - "@types/react"
+          - "@types/react-dom"
       frontend-minor-patch:
         patterns:
           - "*"
+        update-types:
+          - "minor"
+          - "patch"
+
+  # e2e/ is its own npm project (Playwright specs and the visual baselines).
+  - package-ecosystem: "npm"
+    directory: "/e2e"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "frontend"
+    ignore:
+      # Kept on the same TypeScript major as /frontend, where TypeScript 7 is
+      # blocked on typescript-eslint peer support (#309). Lift both together.
+      - dependency-name: "typescript"
+        update-types: ["version-update:semver-major"]
+      # @types/node tracks the Node 24 runtime; lift with the next LTS move.
+      - dependency-name: "@types/node"
+        update-types: ["version-update:semver-major"]
+    groups:
+      # @playwright/test is pinned exactly and must stay in lockstep with the
+      # container image in .github/workflows/visual.yml
+      # (mcr.microsoft.com/playwright:vX-noble, ~line 52). Its PR therefore
+      # needs that image bump plus visual baseline regeneration, so it must not
+      # ride along in the minor/patch group.
+      playwright:
+        patterns:
+          - "@playwright/test"
+      e2e-minor-patch:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "@playwright/test"
         update-types:
           - "minor"
           - "patch"

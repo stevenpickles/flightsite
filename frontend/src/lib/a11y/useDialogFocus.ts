@@ -59,7 +59,7 @@ export interface UseDialogFocusOptions {
 export function useDialogFocus<T extends HTMLElement = HTMLDivElement>({
   open,
   modal = false,
-}: UseDialogFocusOptions): RefObject<T> {
+}: UseDialogFocusOptions): RefObject<T | null> {
   const panelRef = useRef<T>(null);
   const restoreTargetRef = useRef<HTMLElement | null>(null);
 

@@ -88,7 +88,7 @@ live on *sightings*, not on ``aircraft`` — adds an index seek
 into ``sightings`` per row on top: measured at about a second per query over
 120,640 airframes and 1.64M sightings (slice 050's three-year Scenario A row
 counts), paid twice because ``total`` counts the same filter. Instead
-:func:`_search_condition` builds ``aircraft.id IN (…)`` from one branch per column,
+:func:`_search_condition` builds an ``id IN (…)`` from one branch per column,
 each starting from an index range, so the work is bounded by how many rows
 *match* rather than by how much history exists. Each searched column is its own
 ``UNION ALL`` branch:
@@ -113,6 +113,41 @@ each starting from an index range, so the work is bounded by how many rows
 ``total`` stays exact under ``q``: the count is taken over the same filtered
 join, exactly as for the other filters.
 
+``q`` with a second filter (slice 116, #323)
+---------------------------------------------
+
+The candidate list is not a ``WHERE`` term on the outer ``aircraft``. It is a
+second, aliased ``aircraft`` (``search_hit``) that the outer join hangs off
+through ``CROSS JOIN`` (:func:`_filtered_query`). The ``IN`` applies to that
+alias. The reason is ``type``, ``classification`` and ``operator_group``: each
+filters a LEFT JOINed table, which makes SQLite turn that join into an inner
+one and free to drive the plan from it. With no ``sqlite_stat1``, SQLite did:
+it read ``ix_amr_type`` or ``ix_class_mission`` first, then looked each
+airframe up as ``(icao24=? AND rowid=?)``, using the ``IN`` list as an index
+constraint. That walks the whole candidate list once per outer row.
+``q=dal&type=b738`` did not finish in 15 s at three years (measured on 3.49
+and 3.54; the slice-112 review saw the same on every version it tried).
+
+SQLite documents that the left table of a ``CROSS JOIN`` stays in an outer
+loop relative to the right table. That pins ``search_hit`` ahead of the outer
+``aircraft`` and nothing more. ``search_hit`` is joined to nothing but the
+outer ``aircraft``, so its only way in is the candidate list: each candidate
+is read once, and the second filter is checked on the primary-key lookups that
+follow. The cost is that of ``q`` alone, with or without statistics.
+
+The documented rule does not stop a filtered LEFT JOIN, once SQLite has made
+it inner, from being planned ahead of ``search_hit``. That plan would walk the
+list once per row of that table again. What keeps SQLite from choosing it is
+cost: with ``search_hit`` unconstrained by that table, the plan is priced as a
+product of the two. Nothing guarantees that across versions, so the guard is
+the plan assertion in ``tests/perf/storage/test_list_search.py``
+(``_assert_search_drives_the_filtered_list``). It requires ``search_hit``
+ahead of every joined-table lookup, cold and after ``ANALYZE``, for each filter
+combination. The one exception is ``operator_groups`` by its unique slug, which
+is at most one row. Measured at three years, cold: ``q=dal&type=b738``
+about 40 ms page and about 40 ms count; ``q=a&type=b738`` about 230 ms each,
+the same as ``q=a`` alone.
+
 Sorting indexes
 ----------------
 
@@ -130,9 +165,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from typing import Any, Final, Literal
 
-from sqlalchemy import ColumnElement, Select, UnaryExpression, func, select, union_all
+from sqlalchemy import ColumnElement, Join, Select, UnaryExpression, func, select, union_all
 from sqlalchemy.engine import RowMapping
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import aliased
+from sqlalchemy.orm.attributes import InstrumentedAttribute
+from sqlalchemy.orm.util import AliasedClass
+from sqlalchemy.sql.compiler import SQLCompiler
 
 from flightsite.api.search import normalize_query, prefix_match
 from flightsite.db import Database
@@ -247,32 +286,66 @@ def _direction(column: Any, order: str) -> UnaryExpression[Any]:
     return ordered.nulls_last()
 
 
-def _joined_query() -> Select[Any]:
+class _CrossJoin(Join):
+    """An inner join rendered ``CROSS JOIN``, the order SQLite will not change.
+
+    SQLite keeps the left table of a ``CROSS JOIN`` in an outer loop relative to
+    the right table. It is the documented way to fix the join order, and
+    :func:`_filtered_query` relies on it for the search (see the module
+    docstring, "``q`` with a second filter").
+    """
+
+    inherit_cache = True
+
+
+@compiles(_CrossJoin)
+def _render_cross_join(element: _CrossJoin, compiler: SQLCompiler, **kw: Any) -> str:
+    # The left side is a bare aliased table, so the first " JOIN " in the
+    # rendered text is this join's own keyword. `visit_join` rather than
+    # rendering the three parts here: it also records the join for
+    # SQLAlchemy's cartesian-product linter. It is untyped upstream and is
+    # compiler internals rather than public API. If an upgrade changes it,
+    # `test_the_search_fixes_its_join_order` (tests/perf/storage) fails on the
+    # rendered SQL.
+    rendered: str = compiler.visit_join(element, **kw)  # type: ignore[no-untyped-call]
+    left, keyword, right = rendered.partition(" JOIN ")
+    if not keyword:
+        raise AssertionError(f"not a rendered join: {rendered}")
+    return f"{left} CROSS JOIN {right}"
+
+
+def _joined_query(source: Join | None = None) -> Select[Any]:
     """The shared ``aircraft`` → resolved metadata → classification join.
 
     ``aircraft`` drives the join (see the module docstring); the other two
     are LEFT JOINed so an airframe with no resolved metadata or no
     classification row still appears, with ``null`` fields, rather than being
     silently dropped from a receiver's own history.
+
+    ``source`` replaces the bare ``aircraft`` at the head of the join. The
+    search uses it to put its candidate alias in front (:func:`_filtered_query`).
     """
     return (
         select(*_COLUMNS)
-        .select_from(Aircraft)
+        .select_from(Aircraft if source is None else source)
         .outerjoin(AircraftMetadataResolved, AircraftMetadataResolved.icao24 == Aircraft.icao24)
         .outerjoin(OperatorGroup, OperatorGroup.id == AircraftMetadataResolved.operator_group_id)
         .outerjoin(AircraftClassification, AircraftClassification.icao24 == Aircraft.icao24)
     )
 
 
-def _search_condition(term: str) -> ColumnElement[bool]:
-    """``q``: the airframe matches ``term`` on any of the five identifiers.
+def _search_condition(
+    term: str, hit: type[Aircraft] | AliasedClass[Aircraft]
+) -> ColumnElement[bool]:
+    """``q``: the airframe ``hit`` matches ``term`` on any of the five identifiers.
 
-    Built as ``aircraft.id IN (<union of index-driven branches>)`` — see the
-    module docstring for why, and for the measurement behind it. Every table
-    inside the ``IN`` is an alias: an un-aliased ``Aircraft`` there would be
-    auto-correlated to the outer query's ``aircraft`` and turn each branch
-    into a per-row subquery, which is precisely the plan this shape exists to
-    avoid.
+    Built as ``hit.id IN (<union of index-driven branches>)``. See the module
+    docstring for why, and for the measurement behind it. ``hit`` is the
+    search's own alias of ``aircraft``, which :func:`_filtered_query` puts ahead
+    of the outer join. Every table inside the ``IN`` is an alias too: an
+    un-aliased ``Aircraft`` there would be auto-correlated to the outer query's
+    ``aircraft`` and turn each branch into a per-row subquery, which is
+    precisely the plan this shape exists to avoid.
 
     ``UNION ALL`` rather than ``UNION``: an airframe matching on two fields
     appears twice in the candidate list, which ``IN`` tolerates for free,
@@ -308,7 +381,8 @@ def _search_condition(term: str) -> ColumnElement[bool]:
         select(flown.aircraft_id).where(prefix_match(flown.callsign_last, term, fold="nocase")),
         select(flown.aircraft_id).where(prefix_match(flown.callsign_first, term, fold="nocase")),
     )
-    return Aircraft.id.in_(union_all(*branches))
+    hit_id: InstrumentedAttribute[int] = hit.id
+    return hit_id.in_(union_all(*branches))
 
 
 def _filters(
@@ -316,9 +390,8 @@ def _filters(
     classification: str | None,
     operator_group: str | None,
     type_code: str | None,
-    q: str | None = None,
 ) -> list[ColumnElement[bool]]:
-    """§3.5's documented filters as SQL predicates, combined with ``AND``.
+    """§3.5's documented equality filters as SQL predicates, combined with ``AND``.
 
     ``classification`` matches ``mission_category`` exactly — the same
     column the ``classification`` sort key orders by, so a filtered,
@@ -326,8 +399,8 @@ def _filters(
     two. ``operator_group`` matches the curated group's *slug* (the stable,
     URL-safe identifier — ``docs/DATA_MODEL.md`` §3.5), not its display name.
     ``type`` matches the resolved ICAO type designator, normalized to
-    upper case the way every stored one is. ``q`` is slice 083's prefix
-    search (:func:`_search_condition`), already trimmed by the caller.
+    upper case the way every stored one is. The ``q`` search is not one of
+    these: it changes the join itself (:func:`_filtered_query`).
     """
     conditions: list[ColumnElement[bool]] = []
     if classification is not None:
@@ -336,9 +409,34 @@ def _filters(
         conditions.append(OperatorGroup.slug == operator_group)
     if type_code is not None:
         conditions.append(AircraftMetadataResolved.type_code == type_code.upper())
-    if q is not None:
-        conditions.append(_search_condition(q))
     return conditions
+
+
+def _filtered_query(
+    *,
+    classification: str | None,
+    operator_group: str | None,
+    type_code: str | None,
+    q: str | None = None,
+) -> Select[Any]:
+    """The shared join with every §3.5 filter applied: what the page and count read.
+
+    ``q`` is slice 083's prefix search (:func:`_search_condition`), already
+    trimmed by the caller. With ``q``, the join starts from the search's own
+    alias of ``aircraft``, ``CROSS JOIN``ed to the outer one on ``id``, so the
+    candidate list drives the plan however many other filters there are (see
+    the module docstring, "``q`` with a second filter").
+    """
+    conditions = _filters(
+        classification=classification, operator_group=operator_group, type_code=type_code
+    )
+    if q is None:
+        query = _joined_query()
+    else:
+        hit = aliased(Aircraft, name="search_hit")
+        query = _joined_query(_CrossJoin(hit, Aircraft, hit.id == Aircraft.id))
+        conditions.append(_search_condition(q, hit))
+    return query.where(*conditions) if conditions else query
 
 
 class AircraftHistoryRepository:
@@ -373,7 +471,7 @@ class AircraftHistoryRepository:
                 here, and blank means no search
                 (:func:`flightsite.api.search.normalize_query`).
         """
-        conditions = _filters(
+        filtered = _filtered_query(
             classification=classification,
             operator_group=operator_group,
             type_code=type_code,
@@ -381,7 +479,6 @@ class AircraftHistoryRepository:
         )
         direction = _direction(SORT_COLUMNS[sort], order)
 
-        filtered = _joined_query().where(*conditions) if conditions else _joined_query()
         query = filtered.order_by(direction, Aircraft.icao24.asc()).limit(limit).offset(offset)
         # Counted from the same filtered join as a subquery, rather than a
         # bare `SELECT count(*) FROM aircraft`, so a filtered count always

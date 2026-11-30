@@ -10,7 +10,7 @@
  *
  * - `sw.js` — the worker never caches itself; the browser's own update
  *   check has to see the real file.
- * - `*.mjs` at the site root — MapLibre's worker scripts, copied un-hashed
+ * - `*.mjs` at the site root — MapLibre's worker script, copied un-hashed
  *   by `scripts/copy-maplibre-worker.mjs` and served `no-cache` by nginx; a
  *   cached copy could go out of step with the bundled library after an
  *   upgrade, and without tiles the map is not usable offline anyway (SPEC

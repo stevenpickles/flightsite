@@ -288,7 +288,7 @@ assumption ([ADR-0010](adr/0010-no-auth-trusted-lan.md), `docs/SECURITY.md`).
 
 ## 5. Frontend Architecture
 
-Vite + React 18 + TypeScript (strict), Tailwind CSS + shadcn/ui + Lucide, feature-folder
+Vite + React 19 + TypeScript (strict), Tailwind CSS + shadcn/ui + Lucide, feature-folder
 layout under `frontend/src/features/` (map, aircraft-detail, filters, setup, settings,
 analytics, receiver, activity, live, interesting, alerts, watchlists, health, …).
 
@@ -336,7 +336,7 @@ shell's bytes. Scope and rules:
   under `/api/` or `/ws/` — REST, the live WebSocket, and navigations into them —
   every cross-origin request (basemap tiles, glyphs, sprites, external links), every
   non-GET request, and any same-origin path the build did not list (such as the
-  un-hashed MapLibre worker scripts). For these the worker does not call
+  un-hashed MapLibre worker script). For these the worker does not call
   `respondWith`, so the browser handles them as if no worker existed. Live data is
   therefore never served from a cache, before or after a reinstall.
 - **Navigations:** network-first; the precached `index.html` only when the network

@@ -265,6 +265,25 @@ export function diagnostics(overrides: Partial<Diagnostics> = {}): Diagnostics {
       // Roadmap slice 077.
       feeder_poll_failures: 0,
     },
+    // Roadmap slice 117: the slice-111 webhook block, healthy by default.
+    webhook: {
+      enabled: true,
+      configured: true,
+      scope: "self_alerts",
+      running: true,
+      queued: 0,
+      deferred: 0,
+      sent: 4,
+      failed: 0,
+      retries: 0,
+      dropped: 0,
+      rate_limited: 0,
+      coalesced: 0,
+      last_success_at: "2026-08-31T13:50:00.000Z",
+      last_failure_at: null,
+      last_status: 200,
+      last_error: null,
+    },
     recent_errors: {
       ingestion: [],
       database: [],
