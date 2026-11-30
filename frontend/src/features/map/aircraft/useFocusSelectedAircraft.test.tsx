@@ -69,6 +69,61 @@ function snapshot(position: { lat: number; lon: number } | null): void {
   });
 }
 
+describe("useFocusSelectedAircraft: review follow-ups", () => {
+  it("drops a pending request once the aircraft's live record, seen before, disappears", () => {
+    const { map } = renderLayer();
+    act(() => snapshot(null));
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
+
+    act(() => {
+      useLiveAircraftStore
+        .getState()
+        .applySnapshot({ aircraft: [], receiver: null });
+    });
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
+
+    act(() => snapshot({ lat: 30.41, lon: -81.27 }));
+    expect(map.easeTo).not.toHaveBeenCalled();
+  });
+
+  it("keeps a request whose live record has not arrived yet", () => {
+    renderLayer();
+    act(() => focusAircraftOnMap("acc31a"));
+
+    act(() => {
+      useLiveAircraftStore
+        .getState()
+        .applySnapshot({ aircraft: [], receiver: null });
+    });
+
+    expect(useMapFocusRequestStore.getState().icao).toBe("acc31a");
+  });
+
+  it("pads the move on the phone layout so the aircraft lands above the half-open sheet", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    act(() => snapshot({ lat: 30.4, lon: -81.27 }));
+
+    act(() => focusAircraftOnMap("acc31a"));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-81.27, 30.4],
+      padding: { bottom: 400 },
+    });
+  });
+});
+
 describe("useFocusSelectedAircraft", () => {
   it("eases to a positioned aircraft once and spends the request", () => {
     const { map } = renderLayer();

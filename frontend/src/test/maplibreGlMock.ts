@@ -224,6 +224,15 @@ export class MapLibreMockMap {
     return this.canvas;
   }
 
+  /** `getContainer().clientHeight`'s value — the phone layout pads the
+   * aircraft focus move by a share of it (issue #358). jsdom lays nothing
+   * out, so tests that care set this directly. */
+  containerHeight = 0;
+
+  getContainer(): { clientHeight: number } {
+    return { clientHeight: this.containerHeight };
+  }
+
   isStyleLoaded(): boolean {
     return this.styleLoaded;
   }

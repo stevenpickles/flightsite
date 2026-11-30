@@ -82,6 +82,7 @@ import {
 } from "@/features/aircraft-detail/lib/format";
 import type { SheetSnap } from "@/features/aircraft-detail/lib/sheetSnap";
 import { useRelativeAge } from "@/features/aircraft-detail/lib/useRelativeAge";
+import { useFilteredLiveAircraft } from "@/features/filters/hooks/useFilteredLiveAircraft";
 import { lastKnownPosition } from "@/features/map/aircraft/lastKnown";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import type { MapCardPlacement } from "@/features/map/phone/placement";
@@ -133,6 +134,12 @@ export function AircraftDetailPanel({
   // The track's own point object, so this selector is stable between frames
   // that leave the track alone (`lastKnownPosition`).
   const lastKnown = useLiveAircraftStore(lastKnownPosition);
+  // The map draws the last-known marker only for an aircraft the live filters
+  // let through (`geojson.ts`), so the row says so only then — read from the
+  // same filter result the map draws from.
+  const { visibleIcaos } = useFilteredLiveAircraft();
+  const lastKnownOnMap =
+    selectedIcao !== null && visibleIcaos.has(selectedIcao);
   const selectAircraft = useLiveAircraftStore((state) => state.selectAircraft);
   // The URL already carries `?selected=<icao>` via `useSelectionUrlSync`
   // (mounted once at `LiveMapPage`), so sharing this panel is just sharing
@@ -342,7 +349,10 @@ export function AircraftDetailPanel({
                       label="Last known position"
                       value={
                         <span data-testid="last-known-position">
-                          {lastKnownAge} · shown dimmed on the map
+                          {lastKnownAge} ·{" "}
+                          {lastKnownOnMap
+                            ? "shown dimmed on the map"
+                            : "hidden by the current filters"}
                         </span>
                       }
                     />

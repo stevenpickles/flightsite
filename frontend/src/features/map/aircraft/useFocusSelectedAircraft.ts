@@ -16,6 +16,16 @@
  *   eases there, keeping its zoom, and the request is spent;
  * - there is none yet — it stays pending.
  *
+ * A pending request is also dropped when the aircraft's live record, once
+ * seen, disappears (it was removed from the live set: there is nothing left
+ * to wait for), and when the user recentres on the receiver
+ * (`RecenterButton`, an explicit camera action of their own).
+ *
+ * On the phone layout the detail sheet opens at its half snap over the bottom
+ * of the map, so the camera is padded by half the map's height at the bottom:
+ * the aircraft lands in the middle of the part of the map still visible above
+ * the sheet rather than underneath it.
+ *
  * A pending request yields to the user: a pan or zoom they make while waiting
  * cancels it, so an aircraft that only decodes a position minutes later does
  * not yank a map they have since moved somewhere else. Only user-initiated
@@ -27,7 +37,9 @@
  */
 
 import type { MapLibreEvent } from "maplibre-gl";
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
+
+import { useIsMobile } from "@/components/shell/useIsMobile";
 
 import { focusTarget } from "@/features/map/aircraft/lastKnown";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
@@ -38,13 +50,28 @@ type MoveStartEvent = MapLibreEvent<
   MouseEvent | TouchEvent | WheelEvent | undefined
 >;
 
+/** The share of the map's height the phone detail sheet covers at its default
+ * (half) snap — `SNAP_HEIGHT_CLASS.half` in `AircraftDetailPanel`. */
+const PHONE_SHEET_SHARE = 0.5;
+
 export function useFocusSelectedAircraft(): void {
   const { map } = useMapInstance();
+  const isMobile = useIsMobile();
+  // Read by the subscriptions below, which must not be re-created on a
+  // breakpoint crossing.
+  const isMobileRef = useRef(isMobile);
+  useEffect(() => {
+    isMobileRef.current = isMobile;
+  }, [isMobile]);
 
   useEffect(() => {
     if (!map) {
       return undefined;
     }
+    // Which request has had its live record seen, so a record that then
+    // disappears (removed from the live set) drops the request, while one
+    // that has not arrived yet does not.
+    let seenFor: string | null = null;
     const tryFocus = () => {
       const request = useMapFocusRequestStore.getState().icao;
       if (request === null) {
@@ -55,12 +82,27 @@ export function useFocusSelectedAircraft(): void {
         useMapFocusRequestStore.getState().clearFocus();
         return;
       }
+      if (live.aircraft[request] !== undefined) {
+        seenFor = request;
+      } else if (seenFor === request) {
+        useMapFocusRequestStore.getState().clearFocus();
+        return;
+      }
       const target = focusTarget(live);
       if (target === null) {
         return;
       }
       useMapFocusRequestStore.getState().clearFocus();
-      map.easeTo({ center: [target.lon, target.lat] });
+      const center: [number, number] = [target.lon, target.lat];
+      if (isMobileRef.current) {
+        const height = map.getContainer().clientHeight;
+        map.easeTo({
+          center,
+          padding: { bottom: Math.round(height * PHONE_SHEET_SHARE) },
+        });
+      } else {
+        map.easeTo({ center });
+      }
     };
     const handleMoveStart = (event: MoveStartEvent) => {
       if (event.originalEvent) {

@@ -4,15 +4,21 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { AircraftDetailPanel } from "@/features/aircraft-detail/AircraftDetailPanel";
+import { resetFilteredLiveAircraftCache } from "@/features/filters/lib/filteredLiveAircraftCache";
+import { useFilterStore } from "@/features/filters/store/useFilterStore";
+import { DEFAULT_FILTERS } from "@/features/filters/types";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { makeAircraft, makeNearestAirport } from "@/test/liveAircraftFixtures";
 
 beforeEach(() => {
+  resetFilteredLiveAircraftCache();
+  useFilterStore.setState({ filters: DEFAULT_FILTERS });
   useLiveAircraftStore.getState().reset();
 });
 
 afterEach(() => {
   useLiveAircraftStore.getState().reset();
+  useFilterStore.setState({ filters: DEFAULT_FILTERS });
 });
 
 /** The panel's History section links to `/aircraft/:icao` (roadmap slice
@@ -81,6 +87,32 @@ describe("AircraftDetailPanel", () => {
     expect(screen.getByTestId("last-known-position")).toHaveTextContent(
       "2m ago · shown dimmed on the map",
     );
+  });
+
+  it("does not claim the last known marker is on the map when the filters hide it", () => {
+    // `geojson.ts` draws the marker only for an aircraft the live filters
+    // let through; "hide non-positioned" excludes exactly this aircraft.
+    useFilterStore.getState().setHideNonPositioned(true);
+    renderPanel();
+    seedSnapshot([
+      makeAircraft({
+        icao: "aaaaaa",
+        position: null,
+        position_source: "none",
+      }),
+    ]);
+    act(() => {
+      useLiveAircraftStore.getState().selectAircraft("aaaaaa");
+      useLiveAircraftStore
+        .getState()
+        .backfillTrack("aaaaaa", 1, [
+          { lat: 30.45, lon: -81.28, at: Date.now() - 125_000 },
+        ]);
+    });
+
+    const row = screen.getByTestId("last-known-position");
+    expect(row).toHaveTextContent("2m ago · hidden by the current filters");
+    expect(row).not.toHaveTextContent(/shown dimmed/);
   });
 
   it("shows no last known row while the aircraft has a position", () => {

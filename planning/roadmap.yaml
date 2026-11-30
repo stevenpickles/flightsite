@@ -3633,7 +3633,12 @@ slices:
       - "clicking an alert notification for a positioned aircraft selects it and centres the map on it, whichever route the tab was on"
       - "for an aircraft with no position yet, the map flies to it when its first position arrives, unless the user has moved the map meanwhile"
       - "a selected aircraft whose live record has no position but whose track has points shows a dimmed, labelled last-known marker and the track; the panel says how old it is"
-    required_tests: [vitest for the focus store and hook, the dispatch click, the last-known feature, the non-positioned panel and the detail panel row]
+    required_tests:
+      - "vitest: the focus store and useFocusSelectedAircraft"
+      - "vitest: the notification click in dispatch.ts"
+      - "vitest: the last-known feature in geojson.ts"
+      - "vitest: the non-positioned panel and the detail panel row"
+      - "vitest: RecenterButton clears a pending focus request"
     expected_artifacts:
       - frontend/src/features/map/store/useMapFocusRequestStore.ts
       - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
@@ -3642,6 +3647,7 @@ slices:
       - frontend/src/features/notifications/lib/dispatch.ts
       - frontend/src/features/filters/components/NonPositionedPanel.tsx
       - frontend/src/features/aircraft-detail/AircraftDetailPanel.tsx
+      - frontend/src/features/map/RecenterButton.tsx
     preferred_agent: opus
     risk_level: low
     notes: "Closes #358."
