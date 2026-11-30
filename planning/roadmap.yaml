@@ -183,6 +183,11 @@ releases:
       while the decoder is down, a Health card and hardening for the host SDR watchdog,
       sightings query cost, faster parallel backend CI, frontend polish and a dependency
       refresh (slices 105-113; no migration). Recorded 2026-11-29."
+  - version: "v0.16.0"
+    after_phase: 9
+    theme: "Clean-up: aircraft search with a second filter, per-feeder local-decoder
+      override, Health webhook card, transport-error wording, React 19 and two
+      dependency waves (slices 114-119; no migration). Recorded 2026-11-29."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
