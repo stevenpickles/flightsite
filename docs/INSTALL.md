@@ -521,6 +521,7 @@ if docker compose exec -T flightsite-backend python -c \
   "import urllib.request as u; u.urlopen('http://127.0.0.1:8000/api/v1/ready', timeout=3)" \
   2>/dev/null; then
   docker compose up -d                       # now starts the frontend too
+  echo "READY: upgrade complete."
 else
   echo "NOT READY: the migration or the integrity check failed. Do not start the frontend."
 fi
@@ -533,9 +534,11 @@ migration succeeded, because a failed migration does not abort startup. So the l
 ending does not mean the upgrade worked. `/api/v1/ready` answers 200 when the database
 is ready. It answers 503 after a failed migration or a failed integrity check. `urlopen`
 then raises `HTTPError`, so python exits non-zero and the block does not start the
-frontend. In that case read the backend log for the error. A failed 0021 rolls back
-whole, so restoring the backup you took before the upgrade (see
-[BACKUP.md](BACKUP.md#before-upgrading)) is a precaution, not a repair.
+frontend. In that case read the backend log for the error. After a failed migration
+the database is unchanged, because a failed 0021 rolls back whole, so restoring the
+backup you took before the upgrade (see [BACKUP.md](BACKUP.md#before-upgrading)) is a
+precaution. After a failed integrity check the migration may already have committed:
+restore the backup.
 
 In the logs, `Found N false rarity alert matches` marks the start of the purge.
 `Purged N false rarity alert matches on M sightings` means the purge has finished.
