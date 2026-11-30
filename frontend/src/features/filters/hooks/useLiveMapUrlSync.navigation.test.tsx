@@ -12,7 +12,11 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { useLiveMapUrlSync } from "@/features/filters/hooks/useLiveMapUrlSync";
 import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
-import { focusAircraftOnMap } from "@/features/map/store/useMapFocusRequestStore";
+import { DEFAULT_FILTERS } from "@/features/filters/types";
+import {
+  focusAircraftOnMap,
+  useMapFocusRequestStore,
+} from "@/features/map/store/useMapFocusRequestStore";
 import { navigateTo, registerNavigator } from "@/lib/navigation";
 
 // Mirrors AppShell: registers the router's navigate, skipping a same-path hop.
@@ -56,7 +60,8 @@ function renderApp() {
 
 beforeEach(() => {
   useLiveAircraftStore.getState().reset();
-  useFilterStore.getState().replaceFilters(useFilterStore.getState().filters);
+  useFilterStore.setState({ filters: DEFAULT_FILTERS });
+  useMapFocusRequestStore.getState().clearFocus();
 });
 
 describe("selection URL after a notification click from another route", () => {

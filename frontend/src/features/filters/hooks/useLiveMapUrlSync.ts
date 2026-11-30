@@ -105,8 +105,12 @@ export function useLiveMapUrlSync(): void {
       (previous) => withOwnedParams(previous, currentFilters, currentSelected),
       { replace: true },
     );
-    // `searchParams` is read only to skip a no-op write; re-running on every
-    // URL change would just echo the stores back.
+    // `searchParams` is read only to skip a no-op write. It is deliberately
+    // not a dep, but react-router 7's `setSearchParams` is memoised on
+    // `searchParams`, so this effect re-runs on every URL change anyway. That
+    // re-run is load-bearing: it heals a skipped write and echoes the stores
+    // back after an external navigation. Do not "stabilise" the dep (a ref,
+    // a custom wrapper) or that healing is lost.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters, selectedIcao, setSearchParams]);
 }

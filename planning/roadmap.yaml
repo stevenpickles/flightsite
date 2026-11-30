@@ -4084,7 +4084,7 @@ slices:
       - "frontend/src/features/filters/hooks/useLiveMapUrlSync.ts: one combined store-to-URL write replaces useFilterUrlSync and useSelectionUrlSync; the root cause was two functional setSearchParams updaters in the same tick starting from the same stale query string, the last winning (not a race with navigateTo)"
       - "LiveMapPage mounts the single hook; hook, selection and filter tests retargeted; module docs corrected"
     out_of_scope:
-      - "useFocusSelectedAircraft.ts and the camera behaviour (slice 139)"
+      - "useFocusSelectedAircraft.ts and the camera behaviour (#374, desktop overlays)"
       - "any change to the notification click path in dispatch.ts"
     acceptance_criteria:
       - "after a notification click from /analytics the Live Map URL is /?selected=<icao>"
@@ -4092,7 +4092,7 @@ slices:
     required_tests: ["vitest (filters hooks, LiveMapPage)"]
     expected_artifacts:
       - frontend/src/features/filters/hooks/useLiveMapUrlSync.ts
-      - frontend/src/features/filters/hooks/selectionUrlAfterNavigation.test.tsx
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.navigation.test.tsx
       - frontend/src/pages/LiveMapPage.tsx
     preferred_agent: sonnet
     risk_level: low
