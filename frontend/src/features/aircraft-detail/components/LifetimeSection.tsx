@@ -57,7 +57,6 @@ export function LifetimeSection({
         <FieldRow
           label={`${aircraftType} airframes seen here`}
           value={typeCount === null ? null : String(typeCount)}
-          provenanceSource="derived"
         />
       )}
       {/* The total now includes a sighting still in progress, so it no

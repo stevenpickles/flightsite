@@ -133,6 +133,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -408,9 +409,9 @@ class MetadataCache:
         ``null``), and a :meth:`request_type_count` so a later request reads
         the count including this airframe (issue #380). Never touches SQLite
         on the caller's task. Not gated on a ``rare_type`` rule the way the
-        alert engine's requests are: a re-read happens at most once per
-        uncovered airframe and request, deduplicated per type while it runs,
-        and once the mark covers the airframe the answer is pure memory.
+        alert engine's requests are: one re-read per request for an uncovered
+        airframe, deduplicated per type, and once the mark covers the airframe
+        the answer is pure memory.
         """
         count = self.type_count_including(type_code, aircraft_id)
         if count is None:
@@ -424,6 +425,14 @@ class MetadataCache:
         alert engine can ask from its evaluation pass. A request while the
         type is already being re-read, or before the cache has started and
         made its first full load (which covers it anyway), is a no-op.
+
+        The task runs in a fresh :class:`contextvars.Context`, not a copy of
+        the caller's. A request from ``/api/v1`` runs inside
+        :func:`~flightsite.db.engine.bounded_read_checkout`, and a copied
+        context would hand the cache's own background read that request's
+        checkout bound, so under a saturated pool it would fail with
+        ``ReadPoolExhausted`` instead of waiting its turn like every other
+        background reader.
         """
         if not self.running or not self._type_counts_loaded:
             return
@@ -431,7 +440,9 @@ class MetadataCache:
             return
         self._idle.clear()
         self._type_refreshes[type_code] = asyncio.create_task(
-            self._refresh_type_count(type_code), name="flightsite-metadata-type-count"
+            self._refresh_type_count(type_code),
+            name="flightsite-metadata-type-count",
+            context=contextvars.Context(),
         )
 
     # -------------------------------------------------------------- lifecycle

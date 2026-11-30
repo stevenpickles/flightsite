@@ -13,7 +13,9 @@ import pytest
 from httpx import AsyncClient
 
 from flightsite.api.schemas import AircraftDetail, AircraftHistoryRow
+from flightsite.db import engine as db_engine
 from flightsite.db.clock import utc_now_ms
+from flightsite.metadata.repository import MetadataRepository, TypeCount
 
 from ..live.conftest import make_update
 from .aircraft_history_fixtures import SeedAircraft, seed_aircraft, seed_operator_groups
@@ -805,3 +807,32 @@ async def test_an_airframe_with_no_known_type_has_a_null_type_count(
 
     assert body["aircraft_type"] is None
     assert body["type_count"] is None
+
+
+async def test_a_re_read_started_by_a_detail_request_runs_without_its_read_bound(
+    live_app: LiveApp, rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request runs inside ``bounded_read_checkout``; the cache's background
+    re-read it starts must not inherit that bound (``db/engine.py``,
+    ``api/read_pool.py``), or a saturated pool would fail it with
+    ``ReadPoolExhausted`` instead of letting it wait like any background read."""
+    seen: list[float | None] = []
+    original = MetadataRepository.load_type_count
+
+    async def spy(self: MetadataRepository, type_code: str) -> TypeCount | None:
+        seen.append(db_engine._checkout_timeout_s.get())
+        return await original(self, type_code)
+
+    monkeypatch.setattr(MetadataRepository, "load_type_count", spy)
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] is None
+    await live_app.app.state.metadata.cache.wait_idle()
+
+    assert seen == [None]
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 1
