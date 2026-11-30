@@ -251,6 +251,20 @@ export async function createInertRule(
   request: APIRequestContext,
   name: string = A11Y_RULE_NAME,
 ): Promise<number> {
+  // Self-healing: a rule leaked by a timed-out earlier run would make the
+  // card ambiguous (strict-mode violation) on retry or in the other theme.
+  const existing = await request.get("/api/internal/alert-rules");
+  expect(
+    existing.ok(),
+    `GET /api/internal/alert-rules failed: ${existing.status()} ${await existing.text()}`,
+  ).toBe(true);
+  const { rules } = (await existing.json()) as {
+    rules: { id: number; name: string }[];
+  };
+  for (const stale of rules.filter((rule) => rule.name === name)) {
+    await deleteRule(request, stale.id);
+  }
+
   const rule = await postJson(
     request,
     "/api/internal/alert-rules",
@@ -284,14 +298,20 @@ export async function deleteRule(
 export async function findAddableTemplateName(
   request: APIRequestContext,
 ): Promise<string> {
-  const templates = (await (
-    await request.get("/api/internal/alert-templates")
-  ).json()) as {
-    templates: { key: string; name: string; builtin: boolean }[];
+  const getJson = async <T>(path: string): Promise<T> => {
+    const response = await request.get(path);
+    expect(
+      response.ok(),
+      `GET ${path} failed: ${response.status()} ${await response.text()}`,
+    ).toBe(true);
+    return (await response.json()) as T;
   };
-  const rules = (await (
-    await request.get("/api/internal/alert-rules")
-  ).json()) as { rules: { template_key: string | null }[] };
+  const templates = await getJson<{
+    templates: { key: string; name: string; builtin: boolean }[];
+  }>("/api/internal/alert-templates");
+  const rules = await getJson<{ rules: { template_key: string | null }[] }>(
+    "/api/internal/alert-rules",
+  );
   const used = new Set(rules.rules.map((rule) => rule.template_key));
   const addable = templates.templates.find(
     (template) => !template.builtin && !used.has(template.key),
