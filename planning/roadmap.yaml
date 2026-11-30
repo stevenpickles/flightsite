@@ -4121,6 +4121,39 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133). Reproduced first with a createMemoryRouter test that failed before the fix."
 
+  - id: "141"
+    title: "Diagnostics distinguishes a busy read pool"
+    phase: 9
+    branch: "141-diagnostics-busy-pool"
+    status: merged
+    depends_on: ["123"]
+    objective: "Issue #377 (slice 123 review follow-up): /api/v1/diagnostics caught every error around its database reads, so a ReadPoolExhausted read as database.reachable false and was not counted in read_pool_exhaustions; Database.current_revision() bypassed the bounded checkout."
+    scope:
+      - "diagnostics/service.py: catch ReadPoolExhausted before the generic except around the database probe; publish database.busy (reachable stays true, database.status degraded); count READ_POOL_EXHAUSTIONS once per request and log the warning the 503 handler would; skip the metadata read once the pool is found busy and treat a busy metadata read the same way; snapshot counters after the reads"
+      - "api/schemas.py: DiagnosticsDatabase.busy (additive, default false)"
+      - "diagnostics/service.py: the no-metadata-service path returned oldest_success_at, which DiagnosticsMetadata (extra keys forbidden) would reject as a 500; it now returns the schema key set (newest_success_at), tested"
+      - "db/engine.py: current_revision() uses read_session() instead of _read_sessions(), so it honours the bound inside /api/v1 and is unchanged at startup"
+      - "docs/API.md: remove the §2.5 #377 caveat (and its misnamed database_reachable field), document database.busy in §3.11; ADR-0020 decision 9 note updated"
+    out_of_scope:
+      - "a Health page 'busy' label and the busy-state datasets card and status explanation (#404)"
+      - "any change to the 5 s bound or the read pool size"
+    acceptance_criteria:
+      - "with every read connection held, /api/v1/diagnostics answers 200 with database.busy true, database.reachable true, database.status degraded, and read_pool_exhaustions incremented once"
+      - "a database failing for another reason is still reachable false, busy false, down, and not counted"
+      - "current_revision() raises ReadPoolExhausted inside the bound and still reads outside it"
+    required_tests: ["pytest (tests/api/test_read_pool_api.py, tests/diagnostics/test_service.py, tests/diagnostics/test_api.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/diagnostics/service.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/db/engine.py
+      - backend/tests/api/test_read_pool_api.py
+      - backend/tests/diagnostics/test_service.py
+      - docs/API.md
+      - docs/adr/0020-read-statement-budget.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Binding Fable plan review (2026-11-30) rulings for 141 implemented: nested database.busy, counting at the diagnostics catch, current_revision through read_session. Follows #373 (slice 123)."
+
   - id: "144"
     title: "Stream the Mictronics and routes downloads to disk"
     phase: 9
@@ -4150,6 +4183,7 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
+
 
 
 
