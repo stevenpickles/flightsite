@@ -103,8 +103,12 @@ key kept on `aircraft`.
    read session, not per request: each read a request makes waits at most 5 s.
    A broad `except` on an `/api/v1` read path must let `ReadPoolExhausted` through
    (as `LiveApiContext._t0` does), or the request waits a second bound or answers
-   `200` uncounted. `/api/v1/diagnostics` still reports a busy pool as unreachable
-   ([#377](https://github.com/stevenpickles/flightsite/issues/377)).
+   `200` uncounted. `/api/v1/diagnostics` is the one deliberate catcher: it answers
+   `200` with `database.busy: true`, counts and logs the exhaustion itself, and skips
+   its remaining reads (slice 141,
+   [#377](https://github.com/stevenpickles/flightsite/issues/377)).
+   `Database.current_revision()` goes through `read_session`, so it honours the bound
+   too.
    - **Background readers keep the long wait.** About a hundred background readers
      share the pool (rollups, maintenance, metadata, alerts), and a bound shorter than
      `query_budget_s` would fail them when waiting would succeed, with no client to tell.

@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 
-from flightsite.counters import CounterRegistry
+from flightsite.counters import READ_POOL_EXHAUSTIONS, CounterRegistry
+from flightsite.db import ReadPoolExhausted
 from flightsite.diagnostics import STATUS_DEGRADED, STATUS_DOWN, STATUS_OK
 from flightsite.diagnostics.errors import DATABASE, INGESTION, ErrorRing
 from flightsite.diagnostics.service import collect_diagnostics
@@ -370,11 +371,75 @@ class TestDatabaseHealth:
         payload = await _collect(database=_BrokenDatabase())
 
         assert payload["database"]["reachable"] is False
+        # Unreachable is not "busy": a broken file is down, not a full pool (#377).
+        assert payload["database"]["busy"] is False
         assert payload["database"]["status"] == STATUS_DOWN
         assert payload["database"]["storage"]["database_bytes"] is None
         # The key set stays stable even on the failure path (§2.7).
         assert "file_bytes" in payload["database"]["storage"]
         assert payload["versions"]["backend"]
+
+
+class _BusyMetadata:
+    """A metadata service whose status read finds the read pool busy."""
+
+    def __init__(self) -> None:
+        self.calls = 0
+
+    async def statuses(self) -> tuple[SourceStatusRecord, ...]:
+        self.calls += 1
+        raise ReadPoolExhausted(timeout_s=5.0, waited_s=5.0)
+
+
+class TestBusyReadPool:
+    """#377: a busy read pool is busy, not unreachable, and it is counted."""
+
+    @pytest.mark.asyncio
+    async def test_a_busy_probe_is_busy_counted_once_and_skips_the_metadata_read(self) -> None:
+        class _BusyDatabase:
+            def read_session(self) -> Any:
+                raise ReadPoolExhausted(timeout_s=5.0, waited_s=5.0)
+
+        metadata = _BusyMetadata()
+        registry = CounterRegistry()
+        payload = await collect_diagnostics(
+            _app(database=_BusyDatabase(), metadata=metadata, ingestion=_connected_decoder()),
+            counters=registry,
+            ring=ErrorRing(),
+            now=NOW,
+        )
+
+        assert payload["database"]["busy"] is True
+        assert payload["database"]["reachable"] is True
+        assert payload["database"]["status"] == STATUS_DEGRADED
+        assert payload["status"] == STATUS_DEGRADED
+        assert registry.snapshot()[READ_POOL_EXHAUSTIONS] == 1
+        assert payload["counters"][READ_POOL_EXHAUSTIONS] == 1
+        # No second wait on the same busy pool.
+        assert metadata.calls == 0
+        assert payload["metadata"] == {"sources": [], "newest_success_at": None, "age_s": None}
+
+    @pytest.mark.asyncio
+    async def test_a_busy_metadata_read_is_busy_too(self) -> None:
+        registry = CounterRegistry()
+        payload = await collect_diagnostics(
+            _app(metadata=_BusyMetadata(), ingestion=_connected_decoder()),
+            counters=registry,
+            ring=ErrorRing(),
+            now=NOW,
+        )
+
+        assert payload["database"]["busy"] is True
+        assert payload["database"]["reachable"] is True
+        assert payload["database"]["status"] == STATUS_DEGRADED
+        assert registry.snapshot()[READ_POOL_EXHAUSTIONS] == 1
+
+    @pytest.mark.asyncio
+    async def test_a_free_pool_is_not_busy(self) -> None:
+        payload = await _collect()
+
+        assert payload["database"]["busy"] is False
+        assert payload["counters"][READ_POOL_EXHAUSTIONS] == 0
 
 
 class TestMetadataAge:
