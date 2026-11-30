@@ -22,7 +22,9 @@ from flightsite.api import read_pool as read_pool_module
 from flightsite.api.read_pool import ApiReadCheckoutMiddleware
 from flightsite.counters import READ_POOL_EXHAUSTIONS, counters
 from flightsite.db import engine as engine_module
-from flightsite.db.engine import READ_POOL_SIZE
+from flightsite.db.engine import READ_POOL_SIZE, ReadPoolExhausted, bounded_read_checkout
+from flightsite.diagnostics import STATUS_DEGRADED, STATUS_OK
+from flightsite.diagnostics import service as diagnostics_service
 
 from ..analytics.test_api import Harness, build_harness, seed
 
@@ -141,6 +143,73 @@ async def test_the_counter_is_published_by_health_and_diagnostics(rest: AsyncCli
 
     assert READ_POOL_EXHAUSTIONS in health["counters"]
     assert READ_POOL_EXHAUSTIONS in diagnostics["counters"]
+
+
+async def test_diagnostics_shows_a_busy_pool_as_busy_and_counts_it(
+    harness: Harness, rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#377: busy is not unreachable. The page still answers, says busy, counts it."""
+    log = RecordingLogger()
+    monkeypatch.setattr(diagnostics_service, "logger", log)
+    monkeypatch.setattr(read_pool_module, "logger", log)
+    counters.reset()
+
+    async with AsyncExitStack() as stack:
+        await _hold_every_read_connection(harness, stack)
+        response = await rest.get("/api/v1/diagnostics")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["database"]["busy"] is True
+    assert payload["database"]["reachable"] is True
+    assert payload["database"]["status"] == STATUS_DEGRADED
+    assert payload["status"] != "down"
+    # Counted once, and already visible in the same payload.
+    assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 1
+    assert payload["counters"][READ_POOL_EXHAUSTIONS] == 1
+    [(level, event, fields)] = log.events
+    assert (level, event) == ("warning", "read_pool_exhausted")
+    assert fields["path"] == "/api/v1/diagnostics"
+    assert fields["timeout_s"] == TEST_BOUND_S
+
+
+async def test_diagnostics_on_a_free_pool_is_not_busy(rest: AsyncClient) -> None:
+    counters.reset()
+    payload = (await rest.get("/api/v1/diagnostics")).json()
+
+    assert payload["database"]["busy"] is False
+    assert payload["database"]["reachable"] is True
+    assert payload["database"]["status"] == STATUS_OK
+    assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 0
+
+
+async def test_diagnostics_still_shows_an_unreachable_database_as_unreachable(
+    rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken(_: Any) -> Any:
+        raise OSError("disk I/O error")
+
+    monkeypatch.setattr(diagnostics_service, "gather_stats", broken)
+    counters.reset()
+    payload = (await rest.get("/api/v1/diagnostics")).json()
+
+    assert payload["database"]["reachable"] is False
+    assert payload["database"]["busy"] is False
+    assert payload["status"] == "down"
+    assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 0
+
+
+async def test_current_revision_honours_the_bound_and_waits_outside_it(
+    harness: Harness,
+) -> None:
+    """#377: no longer an unbounded read inside ``/api/v1``; startup is unchanged."""
+    async with AsyncExitStack() as stack:
+        await _hold_every_read_connection(harness, stack)
+        with bounded_read_checkout(TEST_BOUND_S), pytest.raises(ReadPoolExhausted):
+            await harness.database.current_revision()
+
+    # Outside the bound (startup's path) it reads as before.
+    assert await harness.database.current_revision() is not None
 
 
 async def test_every_v1_operation_declares_the_503(rest: AsyncClient) -> None:
