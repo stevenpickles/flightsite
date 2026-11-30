@@ -5,6 +5,71 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.16.0] — 2026-11-29
+
+Clean-up release: every open pull request and every actionable issue left after
+v0.15.0. An aircraft search with a type or classification filter no longer runs
+for seconds on a long history, a feeder that has its own input can be told it does
+not depend on the local decoder, the Health page shows webhook delivery, and the
+frontend moves to React 19. No schema change.
+
+### Added
+- **Webhook card on the Health page** (#318): the alert webhook's state (Disabled,
+  Not configured, Not running, Ready, Delivering, Last delivery failed) with its
+  delivery counters and the backend's short last-error wording. "Last delivery failed"
+  clears on the next successful delivery; **Send test** does not clear it.
+- **"Fed by the local decoder" per feeder** (#320; ADR-0017 amended 2026-11-29): an
+  optional `feeders.entries[].uses_local_decoder: true | false` (Settings → Feeders →
+  Default / Yes / No). Leave it unset to keep the by-kind default. Set **No** for a
+  feeder with its own input, such as a piaware on its own dump1090-fa, so it is not
+  marked **Not sending** while the shared decoder is down. **Yes** on a container-health
+  feeder (adsb.lol, planefinder and the like) marks it not sending during a decoder
+  outage. `true` is rejected for `readsb` (the decoder itself) and `link_only`.
+
+### Changed
+- **Frontend on React 19** (#337): react and react-dom 19.3. No visible change; the
+  main bundle is about 23 kB (gzip) larger.
+- Transport failures on every page now read "FlightSite's backend is not responding."
+  instead of the browser's "Failed to fetch" (#316).
+- Dependencies refreshed: httpx 0.29, Playwright 1.65, axe-core 4.14, jsdom 31,
+  jest-dom 8, lucide-react, the node 24.22 frontend build image and GitHub Actions
+  artifact actions.
+
+### Fixed
+- **Aircraft search with a second filter** (#323): `q` combined with `type`,
+  `classification` or `operator_group` reads its candidate list once instead of once
+  per matching airframe. On a three-year history, `q=dal&type=b738` went from more
+  than 15 s to about 41 ms (query time) on a database without SQLite statistics.
+  Verified on SQLite 3.40.1 (the production Debian version), 3.49, 3.50, 3.53 and 3.54.
+- The sidebar theme toggle's accessible name now starts with its visible label
+  ("Dark theme — click to change theme"; WCAG 2.5.3, Label in Name).
+
+### Development
+- CI type-checks the end-to-end suite (`e2e`), which no job covered before.
+- Dependabot watches `/e2e`, groups react/react-dom/@types together and Playwright on
+  its own (its PR needs the visual image bump), keeps `/e2e` on the same TypeScript
+  major as `/frontend` (#309), and holds `@types/node` to the Node 24 runtime.
+- The MapLibre `maplibre-gl-shared.mjs` placeholder is no longer copied, cached or
+  required (#314), ahead of maplibre-gl 7.
+- Visual baselines regenerated on the Playwright 1.65.1 image: two images changed by
+  rounded-corner anti-aliasing only.
+
+### Upgrade notes
+- No migration and no required configuration change. Take a backup first as usual,
+  then `docker compose pull && docker compose up -d`.
+- The host SDR watchdog's version moves to 0.16.0 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
+- `uses_local_decoder` is a new optional key. After the next Settings save,
+  `config.yaml` lists it as `null` for every feeder, like the other optional fields.
+
+### Known issues
+- #321: text sorts (tail, type, operator) over the whole history have not yet been timed
+  at multi-year volume on the reference hardware.
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #348: Starlette's test client deprecates its httpx fallback (tests only).
+- #351: two Alerts buttons (template "Add rule", rule-card Edit/Close) have accessible
+  names that do not contain their visible text; the e2e scan does not reach those states.
+
 ## [0.15.0] — 2026-11-29
 
 Closes the gaps the 2026-11-27 decoder outage exposed. FlightSite can now tell you when
