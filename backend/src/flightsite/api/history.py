@@ -458,6 +458,7 @@ class AircraftHistoryRepository:
         operator_group: str | None = None,
         type_code: str | None = None,
         q: str | None = None,
+        budget_s: float | None = None,
     ) -> tuple[Sequence[RowMapping], int]:
         """One page of the historical aircraft list, plus the filtered total.
 
@@ -470,6 +471,9 @@ class AircraftHistoryRepository:
             q: the slice-083 prefix search, as the user typed it. Trimmed
                 here, and blank means no search
                 (:func:`flightsite.api.search.normalize_query`).
+            budget_s: ADR-0020's read-statement budget in seconds, shared by
+                every statement here; past it this raises
+                :exc:`~flightsite.db.QueryBudgetExceeded`. ``None`` runs unbudgeted.
         """
         filtered = _filtered_query(
             classification=classification,
@@ -485,7 +489,7 @@ class AircraftHistoryRepository:
         # agrees with what the filtered page actually contains.
         count_query = select(func.count()).select_from(filtered.subquery())
 
-        async with self._database.read_session() as session:
+        async with self._database.read_session(budget_s=budget_s) as session:
             rows = (await session.execute(query)).mappings().all()
             total = await session.scalar(count_query)
         return rows, int(total or 0)

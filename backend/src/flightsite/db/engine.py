@@ -51,11 +51,26 @@ file):
 ``query_only``        Read engine only — makes read sessions structurally
                       incapable of writing.
 ===================== ============================================================
+
+Read-statement budget
+---------------------
+
+A few list queries can sort every sighting in history (slice 110, #321): seconds
+on a desktop and tens of seconds on a Pi. ``read_session(budget_s=...)`` arms an
+SQLite progress handler on the session's pooled connection for the life of that
+one session, so every statement it runs shares one deadline; past it, SQLite
+interrupts the statement and the session raises :exc:`QueryBudgetExceeded`
+(ADR-0020). Only the list endpoints ADR-0020 names ask for a budget. Every
+other read session, and the writer engine, runs unbudgeted, and the handler is
+never installed on connect, because every reader shares the read pool.
 """
 
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import sqlite3
+import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -63,6 +78,7 @@ from typing import Any
 
 from sqlalchemy import event
 from sqlalchemy.engine.interfaces import DBAPIConnection
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import (
     AsyncConnection,
     AsyncEngine,
@@ -86,6 +102,102 @@ READ_POOL_SIZE = 5
 
 #: ``PRAGMA quick_check`` returns this single row on a healthy database.
 QUICK_CHECK_OK = "ok"
+
+#: SQLite virtual-machine instructions between progress-handler calls on a
+#: budgeted read session. A millisecond or so of work, so the deadline is
+#: honoured to within a few milliseconds, and the check itself (one clock
+#: read) costs nothing measurable (``docs/design/110-sightings-query-cost.md``
+#: §5).
+PROGRESS_HANDLER_OPCODES = 100_000
+
+
+class QueryBudgetExceeded(Exception):
+    """A budgeted read session ran past its deadline and SQLite interrupted it.
+
+    Carries the budget and how long the session had run when it was
+    interrupted. It never carries the statement or its parameters.
+    """
+
+    def __init__(self, *, budget_s: float, elapsed_s: float) -> None:
+        super().__init__(f"read statement budget of {budget_s:g} s exceeded")
+        self.budget_s = budget_s
+        self.elapsed_s = elapsed_s
+
+
+class _Deadline:
+    """The one value the progress handler reads: a monotonic deadline.
+
+    ``None`` makes the handler inert. The handler runs on aiosqlite's worker
+    thread; reading and assigning one attribute are atomic in CPython, so the
+    event loop can neutralise it without a lock.
+    """
+
+    __slots__ = ("at",)
+
+    def __init__(self, at: float | None) -> None:
+        self.at = at
+
+    def passed(self) -> bool:
+        at = self.at
+        return at is not None and time.monotonic() >= at
+
+
+def _is_interrupt(exc: OperationalError) -> bool:
+    """True when the DB-API error is SQLite's ``SQLITE_INTERRUPT``.
+
+    Matched on the error code, never on message text. Under SQLAlchemy's
+    aiosqlite adapter ``exc.orig`` is the raw :class:`sqlite3.OperationalError`.
+    """
+    orig = exc.orig
+    return (
+        isinstance(orig, sqlite3.Error)
+        and getattr(orig, "sqlite_errorcode", None) == sqlite3.SQLITE_INTERRUPT
+    )
+
+
+@asynccontextmanager
+async def _statement_budget(session: AsyncSession, budget_s: float) -> AsyncIterator[None]:
+    """Arm a progress handler on ``session``'s connection for ``budget_s`` seconds.
+
+    The deadline is fixed once, here, and spans every statement the session
+    runs: ``/aircraft`` issues a page query and then a count query, and the
+    second must not get a fresh allowance. The handler is a closure over a
+    :class:`_Deadline`, with no logging and no I/O, just a clock read.
+
+    On the way out the deadline is cleared synchronously *first*, then the
+    handler is removed best-effort. If removing it is cancelled or fails, the
+    pooled connection keeps an inert handler that never interrupts anything,
+    and the next budgeted session on that connection overwrites it.
+    """
+    connection = await session.connection()
+    raw = await connection.get_raw_connection()
+    driver = raw.driver_connection  # the aiosqlite.Connection
+    if driver is None:  # pragma: no cover - a checked-out connection always has one
+        raise RuntimeError("read session has no driver connection")
+    started = time.monotonic()
+    deadline = _Deadline(started + budget_s)
+
+    def handler() -> int:
+        return 1 if deadline.passed() else 0
+
+    try:
+        # Inside the `try`: if this await is cancelled, aiosqlite's thread may
+        # still install the handler, and only the `finally` below can make it
+        # inert again.
+        await driver.set_progress_handler(handler, PROGRESS_HANDLER_OPCODES)
+        yield
+    except OperationalError as exc:
+        if _is_interrupt(exc) and deadline.passed():
+            # `from None`: the chained DB-API error carries the statement text,
+            # which must not reach a log through this exception's traceback.
+            raise QueryBudgetExceeded(
+                budget_s=budget_s, elapsed_s=time.monotonic() - started
+            ) from None
+        raise
+    finally:
+        deadline.at = None
+        with contextlib.suppress(Exception):
+            await driver.set_progress_handler(None, 0)
 
 
 def database_path(data_dir: Path) -> Path:
@@ -149,7 +261,9 @@ class Database:
     so building a :class:`Database` in an app factory never touches the disk.
     """
 
-    def __init__(self, path: Path, *, echo: bool = False) -> None:
+    def __init__(
+        self, path: Path, *, echo: bool = False, read_pool_size: int = READ_POOL_SIZE
+    ) -> None:
         self._path = path
         url = sqlite_url(path)
         # pool_size=1/max_overflow=0 makes "one writer connection" a property of
@@ -158,7 +272,7 @@ class Database:
             url, read_only=False, echo=echo, pool_size=1, max_overflow=0
         )
         self._read_engine = create_sqlite_engine(
-            url, read_only=True, echo=echo, pool_size=READ_POOL_SIZE, max_overflow=0
+            url, read_only=True, echo=echo, pool_size=read_pool_size, max_overflow=0
         )
         self._writer_lock = asyncio.Lock()
         self._writer_sessions = async_sessionmaker(self._writer_engine, expire_on_commit=False)
@@ -220,10 +334,23 @@ class Database:
             yield await connection.execution_options(isolation_level="AUTOCOMMIT")
 
     @asynccontextmanager
-    async def read_session(self) -> AsyncIterator[AsyncSession]:
-        """A read-only session (``PRAGMA query_only=ON``) for queries."""
+    async def read_session(self, *, budget_s: float | None = None) -> AsyncIterator[AsyncSession]:
+        """A read-only session (``PRAGMA query_only=ON``) for queries.
+
+        Args:
+            budget_s: when given, the wall-clock seconds every statement of
+                this session may take *together* (ADR-0020). Past it SQLite
+                interrupts the running statement and this context raises
+                :exc:`QueryBudgetExceeded`; any other database error propagates
+                unchanged. ``None``, the default for every caller except the
+                list endpoints ADR-0020 names, runs unbudgeted.
+        """
         async with self._read_sessions() as session:
-            yield session
+            if budget_s is None:
+                yield session
+                return
+            async with _statement_budget(session, budget_s):
+                yield session
 
     async def upgrade_to(self, revision: str = "head") -> None:
         """Run Alembic migrations up to ``revision`` on the writer connection.

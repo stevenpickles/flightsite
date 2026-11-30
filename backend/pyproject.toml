@@ -1,6 +1,6 @@
 [project]
 name = "flightsite"
-version = "0.16.0"
+version = "0.17.0"
 description = "FlightSite backend: self-hosted ADS-B observatory API and ingestion service."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
@@ -37,6 +37,7 @@ packages = ["src/flightsite"]
 dev = [
     "ruff>=0.7.0",
     "mypy>=1.13.0",
+    "httpx2>=2.16.0",
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
     "pytest-cov>=6.0.0",
@@ -85,6 +86,7 @@ disallow_untyped_defs = true
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 asyncio_mode = "auto"
+filterwarnings = ["error::starlette.exceptions.StarletteDeprecationWarning"]
 addopts = "-m 'not load' --cov=flightsite --cov-report=term-missing --cov-fail-under=80"
 markers = [
     # Informal performance sanity checks. They run in the normal suite — a

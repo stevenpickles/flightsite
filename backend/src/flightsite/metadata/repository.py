@@ -183,6 +183,11 @@ class AircraftLookup:
 
     metadata: ResolvedMetadata | None = None
     sighting_count: int | None = None
+    #: The airframe's most recently started ``sightings`` row as of this read,
+    #: or ``None`` when it has none. Read beside :attr:`sighting_count` so a
+    #: consumer can tell whether that count already includes a sighting it
+    #: knows the id of (issue #360).
+    latest_sighting_id: int | None = None
     military_flag_source: str | None = None
     #: Display name of the curated operator group (``docs/API.md`` §3.3's
     #: ``operator_group``), or ``None`` when the operator matched no group.
@@ -695,11 +700,13 @@ class MetadataRepository:
                 for mapping in rows:
                     icao24 = str(mapping["icao24"])
                     count = mapping["sighting_count"]
+                    latest = mapping["latest_sighting_id"]
                     group = mapping["operator_group"]
                     military_src = mapping["military_src"]
                     found[icao24] = AircraftLookup(
                         metadata=_resolved_from_mapping(icao24, mapping),
                         sighting_count=None if count is None else int(count),
+                        latest_sighting_id=None if latest is None else int(latest),
                         military_flag_source=None if military_src is None else str(military_src),
                         operator_group=None if group is None else str(group),
                     )
@@ -812,6 +819,9 @@ _LIVE_VIEW_SQL: Final = """
 WITH wanted(icao24) AS (VALUES {values})
 SELECT w.icao24,
        a.sighting_count,
+       (SELECT s.id FROM sightings AS s
+         WHERE s.aircraft_id = a.id
+         ORDER BY s.started_ms DESC, s.id DESC LIMIT 1) AS latest_sighting_id,
        r.registration, r.registration_src,
        r.type_code, r.type_code_src,
        r.model, r.model_src,

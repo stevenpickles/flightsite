@@ -121,8 +121,13 @@ def _rarity_holds(conditions: RuleConditions, subject: AlertSubject) -> bool:
     must not use different inequalities.
     """
     rare_aircraft = conditions.rare_aircraft
-    if rare_aircraft is not None and subject.sightings_here > rare_aircraft.max_sightings:
-        return False
+    if rare_aircraft is not None:
+        # An unresolved airframe's count is unknown, and unknown fails — it
+        # must never read as "never seen here" (issue #360). The engine
+        # re-evaluates it once the cache resolves, with the real count.
+        here = subject.sightings_here
+        if here is None or here > rare_aircraft.max_sightings:
+            return False
     rare_type = conditions.rare_type
     if rare_type is None:
         return True

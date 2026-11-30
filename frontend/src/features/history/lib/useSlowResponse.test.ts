@@ -10,6 +10,7 @@ import {
 interface Props {
   isFetching: boolean;
   requestKey: string;
+  overBudget?: boolean;
 }
 
 /** Both hooks wired the way the Sightings page wires them, on a fake clock. */
@@ -17,20 +18,23 @@ function setup(initial: Props) {
   const clock = { now: 0 };
   const now = () => clock.now;
   const hook = renderHook(
-    ({ isFetching, requestKey }: Props) => {
+    ({ isFetching, requestKey, overBudget }: Props) => {
       const flag = useSlowResponseFlag(requestKey);
-      useResponseTimer(isFetching, requestKey, flag.record, now);
+      useResponseTimer(isFetching, requestKey, flag.record, {
+        overBudget,
+        now,
+      });
       return flag.slow;
     },
     { initialProps: initial },
   );
   /** One fetch of `requestKey` that takes `ms`. */
-  function fetchFor(requestKey: string, ms: number) {
+  function fetchFor(requestKey: string, ms: number, overBudget = false) {
     hook.rerender({ isFetching: true, requestKey });
     act(() => {
       clock.now += ms;
     });
-    hook.rerender({ isFetching: false, requestKey });
+    hook.rerender({ isFetching: false, requestKey, overBudget });
   }
   function advance(ms: number) {
     act(() => {
@@ -99,6 +103,26 @@ describe("useSlowResponseFlag + useResponseTimer", () => {
     expect(hook.result.current).toBe(false);
     // Going back to "a" reads as not slow until "a" has been timed again.
     hook.rerender({ isFetching: false, requestKey: "a" });
+    expect(hook.result.current).toBe(false);
+  });
+
+  it("pauses after a budget abort however fast the 503 came back (slice 122)", () => {
+    const { hook, fetchFor } = setup({ isFetching: false, requestKey: "a" });
+    fetchFor("a", 50, true);
+    expect(hook.result.current).toBe(true);
+  });
+
+  it("resumes after a budget abort once the same request answers in time", () => {
+    const { hook, fetchFor } = setup({ isFetching: false, requestKey: "a" });
+    fetchFor("a", 50, true);
+    fetchFor("a", 100);
+    expect(hook.result.current).toBe(false);
+  });
+
+  it("resumes after a budget abort when the request changes", () => {
+    const { hook, fetchFor } = setup({ isFetching: false, requestKey: "a" });
+    fetchFor("a", 50, true);
+    hook.rerender({ isFetching: false, requestKey: "b" });
     expect(hook.result.current).toBe(false);
   });
 });

@@ -238,3 +238,87 @@ export async function waitForAlertMatch(
     .toBe(true);
   return match!;
 }
+
+/** The rule the accessibility scan opens an editor on (slice 120). */
+export const A11Y_RULE_NAME = "E2E a11y editor rule";
+
+/**
+ * Creates a disabled, inert rule (it can never fire: disabled, and aimed at a
+ * type designator no demo aircraft carries) and returns its id. Used by the
+ * accessibility scan, which only needs a rule card to open an editor on.
+ */
+export async function createInertRule(
+  request: APIRequestContext,
+  name: string = A11Y_RULE_NAME,
+): Promise<number> {
+  // Self-healing: a rule leaked by a timed-out earlier run would make the
+  // card ambiguous (strict-mode violation) on retry or in the other theme.
+  const existing = await request.get("/api/internal/alert-rules");
+  expect(
+    existing.ok(),
+    `GET /api/internal/alert-rules failed: ${existing.status()} ${await existing.text()}`,
+  ).toBe(true);
+  const { rules } = (await existing.json()) as {
+    rules: { id: number; name: string }[];
+  };
+  for (const stale of rules.filter((rule) => rule.name === name)) {
+    await deleteRule(request, stale.id);
+  }
+
+  const rule = await postJson(
+    request,
+    "/api/internal/alert-rules",
+    {
+      name,
+      description: null,
+      severity: "info",
+      enabled: false,
+      conditions: { type_code: "ZZZZ" },
+    },
+    201,
+  );
+  return rule["id"] as number;
+}
+
+/** Best-effort removal of a rule made by `createInertRule`. */
+export async function deleteRule(
+  request: APIRequestContext,
+  ruleId: number,
+): Promise<void> {
+  await request
+    .delete(`/api/internal/alert-rules/${ruleId}`)
+    .catch(() => undefined);
+}
+
+/**
+ * The name of a shipped template that still offers an "Add rule" button: not
+ * built in, and with no rule carrying its `template_key`. Fails when there is
+ * none, so the scan that depends on the button cannot pass vacuously.
+ */
+export async function findAddableTemplateName(
+  request: APIRequestContext,
+): Promise<string> {
+  const getJson = async <T>(path: string): Promise<T> => {
+    const response = await request.get(path);
+    expect(
+      response.ok(),
+      `GET ${path} failed: ${response.status()} ${await response.text()}`,
+    ).toBe(true);
+    return (await response.json()) as T;
+  };
+  const templates = await getJson<{
+    templates: { key: string; name: string; builtin: boolean }[];
+  }>("/api/internal/alert-templates");
+  const rules = await getJson<{ rules: { template_key: string | null }[] }>(
+    "/api/internal/alert-rules",
+  );
+  const used = new Set(rules.rules.map((rule) => rule.template_key));
+  const addable = templates.templates.find(
+    (template) => !template.builtin && !used.has(template.key),
+  );
+  expect(
+    addable,
+    "no shipped template is left to add, so the Templates tab has no 'Add rule' button to scan",
+  ).toBeDefined();
+  return addable!.name;
+}

@@ -203,7 +203,24 @@ describe("AlertRulesSection", () => {
     renderWithProviders(<AlertRulesSection />);
     await screen.findByRole("article", { name: "Locally rare" });
 
-    await user.click(screen.getByRole("button", { name: "Edit Locally rare" }));
+    const edit = screen.getByRole("button", { name: "Edit Locally rare" });
+    expect(edit).toHaveTextContent("Edit");
+    expect(edit).toHaveAttribute("aria-expanded", "false");
+    expect(edit).not.toHaveAttribute("aria-controls");
+
+    await user.click(edit);
+    // WCAG 2.5.3: the name follows the visible text, which flips to "Close".
+    const close = screen.getByRole("button", {
+      name: "Close Locally rare editor",
+    });
+    expect(close).toHaveTextContent("Close");
+    expect(close).toHaveAttribute("aria-expanded", "true");
+    const editorId = close.getAttribute("aria-controls");
+    expect(editorId).toBeTruthy();
+    expect(document.getElementById(editorId!)).toContainElement(
+      screen.getByRole("button", { name: "Save changes" }),
+    );
+
     await user.clear(screen.getByLabelText("At most this many sightings here"));
     await user.type(
       screen.getByLabelText("At most this many sightings here"),

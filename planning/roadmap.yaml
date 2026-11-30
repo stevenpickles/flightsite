@@ -188,6 +188,14 @@ releases:
     theme: "Clean-up: aircraft search with a second filter, per-feeder local-decoder
       override, Health webhook card, transport-error wording, React 19 and two
       dependency waves (slices 114-119; no migration). Recorded 2026-11-29."
+  - version: "v0.17.0"
+    after_phase: 9
+    theme: "Trustworthy alerts and bounded list queries: rarity alerts wait for the real
+      sighting count and migration 0021 removes the false matches already recorded, a
+      notification click brings the aircraft into view with a last-known marker, a
+      read-statement budget for the four slow list queries, Alerts label-in-name fixes
+      and Starlette's test client on httpx2 (slices 120-122, 124-126; migration 0021).
+      Recorded 2026-11-29."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
@@ -3586,6 +3594,223 @@ slices:
     preferred_agent: sonnet
     risk_level: medium
     notes: "Closes nothing. #341 (TypeScript 7 in /e2e) and #343 (@types/node 26) are closed by the new ignore rules. backend/uv.lock moves httpx 0.28.1 -> 0.29.0 and types-pyyaml (patch) with no transitive movement (httpcore 1.0.9 and h11 0.16.0 unchanged)."
+
+  - id: "120"
+    title: "Alerts: accessible names contain the visible text (WCAG 2.5.3)"
+    phase: 9
+    branch: "120-alerts-label-in-name"
+    status: merged
+    depends_on: ["119"]
+    objective: "Fix the two Alerts buttons that fail axe 4.14 label-content-name-mismatch (the Templates tab 'Add rule' button and the rule card Edit/Close button) and extend the e2e accessibility spec so both states are scanned."
+    scope:
+      - "TemplateGallery: the accessible name is derived from the visible label ('Add rule: X template', 'Adding…: X template')"
+      - "RuleCard: the accessible name follows the visible Edit/Close text ('Edit X', 'Close X editor'); aria-controls points at the editor wrapper while it is open"
+      - "e2e 05-accessibility: scan the Alerts Templates tab and a rule card with its editor open, in both themes, asserting the target buttons are present first"
+      - "sweep the frontend for other aria-label values that do not contain their visible text"
+    out_of_scope:
+      - "fixing label-in-name mismatches found outside Alerts (reported separately)"
+    acceptance_criteria:
+      - "no Alerts button has an accessible name that omits its visible text"
+      - "the e2e accessibility spec scans the Templates tab and an open rule editor in both themes and CI is green"
+    required_tests: [targeted vitest for alerts, e2e typecheck, e2e accessibility spec in CI]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/TemplateGallery.tsx
+      - frontend/src/features/alerts/components/RuleCard.tsx
+      - e2e/tests/05-accessibility.spec.ts
+      - e2e/tests/support/alerts.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #351."
+
+  - id: "121"
+    title: "Starlette TestClient on httpx2; 422 constant rename"
+    phase: 9
+    branch: "121-starlette-httpx2"
+    status: merged
+    depends_on: ["119"]
+    objective: "Move the Starlette TestClient off the deprecated httpx fallback by adding httpx2 as a backend dev dependency, make StarletteDeprecationWarning an error in pytest, and replace the deprecated HTTP_422_UNPROCESSABLE_ENTITY constant."
+    scope:
+      - "backend/pyproject.toml: httpx2 in the dev dependency group; pytest filterwarnings error::starlette.exceptions.StarletteDeprecationWarning; backend/uv.lock regenerated"
+      - "api/alert_rules.py and api/internal.py: HTTP_422_UNPROCESSABLE_ENTITY -> HTTP_422_UNPROCESSABLE_CONTENT"
+      - "docs/DEVELOPMENT.md: note why httpx2 is a dev dependency"
+    out_of_scope:
+      - "removing the runtime httpx dependency"
+    acceptance_criteria:
+      - "no StarletteDeprecationWarning is raised by the targeted TestClient, alert_rules and internal API tests"
+      - "ruff and mypy are clean"
+    required_tests: [targeted backend tests under the new warning filter]
+    expected_artifacts:
+      - backend/pyproject.toml
+      - backend/uv.lock
+      - backend/src/flightsite/api/alert_rules.py
+      - backend/src/flightsite/api/internal.py
+      - docs/DEVELOPMENT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #348."
+
+  - id: "122"
+    title: "Read-statement budget for the slow list queries"
+    phase: 9
+    branch: "122-read-statement-budget"
+    status: merged
+    depends_on: ["110"]
+    objective: "Bound what one list request can cost the read pool: a per-request SQLite progress-handler budget on /sightings, /aircraft and the two seen lists, answered as 503 query_budget_exceeded, with the Sightings and Aircraft pages saying what to change and pausing auto-refresh (issue #321, ADR-0020)."
+    scope:
+      - "db/engine.py: Database.read_session(budget_s=...) arms a progress handler (every 100,000 instructions) on the session's pooled aiosqlite connection; one deadline spans every statement of the session; cleared in finally (deadline neutralised first, then best-effort handler removal)"
+      - "abort detected by sqlite_errorcode == SQLITE_INTERRUPT on the OperationalError's orig, plus a passed deadline, raised as the domain QueryBudgetExceeded; any other OperationalError propagates unchanged"
+      - "GET /api/v1/sightings, /api/v1/aircraft, /api/v1/analytics/aircraft and /api/v1/analytics/types: 503 {error: {code: query_budget_exceeded, message, detail: null}} via JSONResponse, declared in OpenAPI responses; one warning log (endpoint, sort, elapsed); query_budget_aborts counter in /health and /diagnostics"
+      - "config: history.query_budget_s (float, default 10, 1-120), read per request, no Settings-UI control"
+      - "frontend: the four hooks never retry query_budget_exceeded; AircraftPage gains the slice-110 slow-response pause; a budget abort counts as slow on both pages; inline messages chosen from error.code"
+      - "ADR-0020; docs/API.md §2.5/§3.5/§3.7/§3.8/§3.11; docs/CONFIGURATION.md; config.example.yaml; fermi measurements in docs/design/110-sightings-query-cost.md §5"
+    out_of_scope:
+      - "a per-airframe sort key on aircraft (write-path change, #115)"
+      - "budgeting any other endpoint, background reader or the writer engine"
+      - "read-pool checkout timeout / exhaustion mapping (slice 123)"
+      - "Pi 4 measurement (no hardware)"
+    acceptance_criteria:
+      - "a bounded slow statement under a tiny budget raises QueryBudgetExceeded; the pooled connection (pool_size=1) then runs an unbudgeted statement longer than the budget to completion"
+      - "a non-interrupt OperationalError is not mapped to 503"
+      - "the four endpoints answer the 503 envelope under a forced abort; unbudgeted endpoints answer 200 under the same conditions"
+      - "history.query_budget_s validates and round-trips through GET/PUT /api/internal/config"
+      - "frontend: no retry on the budget abort, the inline message, and the auto-refresh pause on both pages"
+    required_tests: [backend unit (db/test_read_budget.py), backend API (api/test_query_budget_api.py), config (test_config_history.py), slice-110 sightings plan and perf tests, frontend vitest (lib/api, features/history, features/sightings, features/aircraft-page)]
+    expected_artifacts:
+      - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/v1.py
+      - backend/src/flightsite/config/models.py
+      - backend/src/flightsite/counters.py
+      - frontend/src/lib/api/queryBudget.ts
+      - frontend/src/features/aircraft-page/AircraftPage.tsx
+      - frontend/src/features/sightings/SightingsPage.tsx
+      - docs/adr/0020-read-statement-budget.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #321."
+
+  - id: "123"
+    title: "Read-pool checkout timeout and exhaustion mapping"
+    phase: 9
+    branch: "123-read-pool-exhaustion"
+    status: planned
+    depends_on: ["122"]
+    objective: "Decide what happens when every read connection is busy. The read pool is five connections with max_overflow=0 and SQLAlchemy's default 30 s pool_timeout, and exhaustion surfaces as an unmapped 500 (sqlalchemy.exc.TimeoutError). Slice 122 bounds each list request, but five concurrent worst-case requests still fill the pool."
+    scope:
+      - "choose a pool_timeout for the read engine and map pool exhaustion on /api/v1 to a §2.5 envelope (e.g. 503 unavailable) rather than a 500"
+      - "count exhaustion in diagnostics"
+    out_of_scope:
+      - "changing READ_POOL_SIZE without a measurement"
+    acceptance_criteria:
+      - "a test that holds every read connection shows the documented envelope and a counter increment, not a 500"
+    required_tests: [backend unit and API tests for pool exhaustion]
+    expected_artifacts:
+      - backend/src/flightsite/db/engine.py
+      - backend/src/flightsite/api/v1.py
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Discovered in slice 122 (#321). Not started."
+
+  - id: "124"
+    title: "Notification click: fly to the selected aircraft, last known position when it has none"
+    phase: 9
+    branch: "124-notification-select-position"
+    status: merged
+    depends_on: []
+    objective: "Make a browser alert notification's click (SPEC §48) bring the selected aircraft into view on the Live Map, and give a selected aircraft with no current position something useful on the map: its last known position, dimmed and labelled with its age, plus the current sighting's recorded track."
+    scope:
+      - "a one-shot map focus request (features/map/store/useMapFocusRequestStore.ts) made by the notification click, the 'Live now — view on map' link and the non-positioned list; consumed by the Live Map (features/map/aircraft/useFocusSelectedAircraft.ts), which eases to the selected aircraft's position, or to its last known one, or waits for the first position to arrive; a user pan or zoom cancels a request still waiting"
+      - "the selected aircraft with no current position draws a dimmed last-known marker at the newest point of its track (live or backfilled from the open sighting), labelled 'Last known <age>'"
+      - "the aircraft detail panel shows a 'Last known position' age row for such an aircraft"
+    out_of_scope:
+      - "any new API: the last known position comes from the track the map already keeps and backfills"
+      - "continuous aircraft-follow (deferred, SPEC §79)"
+      - "a last known position from a previous, closed sighting"
+    acceptance_criteria:
+      - "clicking an alert notification for a positioned aircraft selects it and centres the map on it, whichever route the tab was on"
+      - "for an aircraft with no position yet, the map flies to it when its first position arrives, unless the user has moved the map meanwhile"
+      - "a selected aircraft whose live record has no position but whose track has points shows a dimmed, labelled last-known marker and the track; the panel says how old it is"
+    required_tests:
+      - "vitest: the focus store and useFocusSelectedAircraft"
+      - "vitest: the notification click in dispatch.ts"
+      - "vitest: the last-known feature in geojson.ts"
+      - "vitest: the non-positioned panel and the detail panel row"
+      - "vitest: RecenterButton clears a pending focus request"
+    expected_artifacts:
+      - frontend/src/features/map/store/useMapFocusRequestStore.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/map/aircraft/lastKnown.ts
+      - frontend/src/features/map/aircraft/geojson.ts
+      - frontend/src/features/notifications/lib/dispatch.ts
+      - frontend/src/features/filters/components/NonPositionedPanel.tsx
+      - frontend/src/features/aircraft-detail/AircraftDetailPanel.tsx
+      - frontend/src/features/map/RecenterButton.tsx
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #358."
+
+  - id: "125"
+    title: "Rarity alerts: an unresolved airframe is not first-ever"
+    phase: 9
+    branch: "125-rarity-alert-false-matches"
+    status: merged
+    depends_on: ["121"]
+    objective: "Stop the First-ever and Locally rare rules matching airframes already recorded here: a rarity count the metadata cache has not resolved yet is unknown and fails the condition, and the deferred evaluation then uses the real count, firing once per sighting."
+    scope:
+      - "alerts/engine.py: sightings_here is None while the cache has not resolved the airframe; once resolved it is the cache's count plus one, or the count itself when the cache read it after the worker opened this sighting"
+      - "alerts/evaluator.py and model.py: a rare_aircraft condition fails on an unknown count"
+      - "metadata repository/cache/service: carry the airframe's latest sighting id beside sighting_count so the engine can tell whether the count already includes the open sighting"
+      - "alerts/engine.py: an aircraft whose sighting has no ids yet stays in the re-evaluation set, so a count read between the worker's commit and its id assignment is re-answered"
+      - "regression tests for the appear-before-resolution ordering, exactly-once firing, locally_rare thresholds, a cache resolved after the sighting opened, a return inside the closure gap, a restart-recovered sighting and the commit-to-id window"
+    out_of_scope:
+      - "rewriting or deleting historical alert_matches (a clean-up is proposed in the PR only)"
+      - "re-validating pending proposals of non-rarity rules"
+    acceptance_criteria:
+      - "an airframe with earlier sightings never matches max_sightings=1, whether it is evaluated before or after the cache resolves"
+      - "a genuinely new airframe matches First-ever exactly once per sighting; locally_rare thresholds hold at and around the boundary"
+      - "GET /api/v1/analytics/rarity and the alert condition count the same sightings"
+    required_tests: [targeted pytest for tests/alerts and tests/metadata, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/alerts/evaluator.py
+      - backend/src/flightsite/alerts/model.py
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/repository.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/tests/alerts/test_engine.py
+      - backend/tests/alerts/test_evaluator.py
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #360."
+
+  - id: "126"
+    title: "Alerts: data migration removing the false rarity matches recorded by #360"
+    phase: 9
+    branch: "126-purge-false-rarity-matches"
+    status: merged
+    depends_on: ["125"]
+    objective: "Remove, by Alembic data migration rev 0021, every rare_aircraft alert match bug #360 recorded for an airframe already seen at least max_sightings times, with the sighting events, activity events, sightings.max_alert_severity and analytics rollups derived from them."
+    scope:
+      - "rev 0021 (down_revision 0020): select rule matches whose rule has $.rare_aircraft.max_sightings and whose airframe's sightings strictly earlier (started_ms, id) number at least it; built-in matches never touched"
+      - "per affected sighting, in bounded batches: delete the matches' alert_triggered activity events (dedupe key + match_id), reconcile the alert_matched/alert_severity_upgraded sighting events to what the engine would have written for the surviving matches, recompute max_alert_severity, delete the matches"
+      - "drop the analytics rollup watermark when anything was purged, so the startup repair rebuilds daily_stats.interesting from the corrected sightings"
+      - "downgrade is a documented no-op; caveats (edited thresholds, deleted rules, VACUUM, backup first) in docs/DATA_MODEL.md and docs/INSTALL.md"
+      - "migration tests in the tests/db style; timing and counts on a copy of the production database"
+    out_of_scope:
+      - "the engine fix (slice 125)"
+      - "browser notifications or webhooks already delivered"
+    acceptance_criteria:
+      - "exactly the false rarity matches and their derived rows are gone; true First-ever/Locally rare, built-in and other-rule matches are untouched"
+      - "the migration is one transaction (a failure rolls back whole) and idempotent; the rows held in Python are bounded by the batch size; disk headroom of about the database size is documented"
+    required_tests: [tests/db/test_migration_0021_purge_false_rarity_matches.py, tests/db/test_migrations.py, ruff, mypy]
+    expected_artifacts:
+      - backend/src/flightsite/db/migrations/versions/rev_0021_purge_false_rarity_matches.py
+      - backend/tests/db/test_migration_0021_purge_false_rarity_matches.py
+      - docs/DATA_MODEL.md
+      - docs/INSTALL.md
+    preferred_agent: opus
+    risk_level: high
+    notes: "Follows #360 (fixed by slice 125, PR #363). The owner approved the permanent deletion of this history."
+
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding

@@ -52,7 +52,7 @@ describe("TemplateGallery", () => {
 
     await user.click(
       within(card).getByRole("button", {
-        name: "Add a rule from the Military aircraft template",
+        name: "Add rule: Military aircraft template",
       }),
     );
 
@@ -61,7 +61,7 @@ describe("TemplateGallery", () => {
     // Rules tab, and there is nothing left to do here.
     expect(
       within(card).queryByRole("button", {
-        name: "Add a rule from the Military aircraft template",
+        name: "Add rule: Military aircraft template",
       }),
     ).toBeNull();
   });
@@ -84,6 +84,57 @@ describe("TemplateGallery", () => {
     expect(
       screen.getByRole("article", { name: "Military aircraft" }),
     ).not.toHaveTextContent("Added");
+  });
+
+  it("names the pending button from its visible text (WCAG 2.5.3)", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = typeof input === "string" ? input : input.toString();
+        const method = (init?.method ?? "GET").toUpperCase();
+        const json = (body: unknown) =>
+          new Response(JSON.stringify(body), {
+            status: 200,
+            headers: { "Content-Type": "application/json" },
+          });
+        if (url === "/api/internal/alert-templates") {
+          return json({
+            templates: [
+              {
+                key: "military",
+                name: "Military aircraft",
+                description: "Any military aircraft.",
+                severity: "high",
+                builtin: false,
+                conditions: { version: 2 },
+              },
+            ],
+          });
+        }
+        if (url === "/api/internal/alert-rules" && method === "GET") {
+          return json({ rules: [] });
+        }
+        // The instantiation never settles, so the button stays pending.
+        return new Promise<Response>(() => undefined);
+      }),
+    );
+
+    renderWithProviders(<TemplateGallery />);
+    const card = await screen.findByRole("article", {
+      name: "Military aircraft",
+    });
+    const add = within(card).getByRole("button", {
+      name: "Add rule: Military aircraft template",
+    });
+    expect(add).toHaveTextContent("Add rule");
+    await user.click(add);
+
+    const pending = await within(card).findByRole("button", {
+      name: "Adding…: Military aircraft template",
+    });
+    expect(pending).toHaveTextContent("Adding…");
+    expect(pending).toBeDisabled();
   });
 
   it("surfaces the backend's refusal to instantiate twice", async () => {
@@ -134,7 +185,7 @@ describe("TemplateGallery", () => {
 
     await user.click(
       within(card).getByRole("button", {
-        name: "Add a rule from the Military aircraft template",
+        name: "Add rule: Military aircraft template",
       }),
     );
 

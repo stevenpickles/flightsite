@@ -7,12 +7,14 @@ import { NonPositionedPanel } from "@/features/filters/components/NonPositionedP
 import { useFilterStore } from "@/features/filters/store/useFilterStore";
 import { DEFAULT_FILTERS } from "@/features/filters/types";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 import { defaultReceiverInfo } from "@/test/aircraftApiMock";
 import { makeAircraft } from "@/test/liveAircraftFixtures";
 
 beforeEach(() => {
   resetFilteredLiveAircraftCache();
   useLiveAircraftStore.getState().reset();
+  useMapFocusRequestStore.getState().clearFocus();
   useFilterStore.setState({ filters: DEFAULT_FILTERS });
 });
 
@@ -96,6 +98,18 @@ describe("NonPositionedPanel", () => {
     );
     await userEvent.click(screen.getByText("RCH471"));
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("aaaaaa");
+  });
+
+  it("asks the map to bring the selected row into view (#358)", async () => {
+    // The map flies to the last known position if the sighting has one, or
+    // when the first position decodes (`useFocusSelectedAircraft`).
+    seed();
+    render(<NonPositionedPanel />);
+    await userEvent.click(
+      screen.getByRole("button", { name: /non-positioned/i }),
+    );
+    await userEvent.click(screen.getByText("RCH471"));
+    expect(useMapFocusRequestStore.getState().icao).toBe("aaaaaa");
   });
 
   it("is hidden entirely when hide-non-positioned is on", () => {

@@ -780,8 +780,11 @@ class AlertSubject:
     watchlists: tuple[str, ...] = ()
 
     #: Lifetime sightings of this airframe *including the one happening now*
-    #: (SPEC §44). ``1`` means never seen here before.
-    sightings_here: int = 1
+    #: (SPEC §44). ``1`` means never seen here before. ``None`` while the
+    #: metadata cache has not resolved the airframe: the count is then
+    #: *unknown*, not one, so a ``rare_aircraft`` condition cannot be
+    #: satisfied until it is known (issue #360).
+    sightings_here: int | None = None
     #: Distinct airframes of this aircraft's type ever recorded here,
     #: including this one. ``None`` when no metadata source has resolved a
     #: type, in which case a ``rare_type`` condition cannot be satisfied.

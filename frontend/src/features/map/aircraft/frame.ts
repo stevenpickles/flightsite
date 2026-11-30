@@ -100,6 +100,7 @@ export function drawAircraftFrame(
       aircraft: state.aircraft,
       departing: state.departing,
       selectedIcao: state.selectedIcao,
+      track: state.track,
       now,
       zoom: map.getZoom(),
       visibleIcaos: filterResult.visibleIcaos,

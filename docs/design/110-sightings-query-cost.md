@@ -178,7 +178,8 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
   the cost:
   - **Volume.** fermi's real rate is ~4M sightings in three years, not Scenario A's
     1.64M. A Since T0 `tail` sort is then ≈ 11.6 s on a Pi 5 and an estimated 23–35 s on
-    a Pi 4.
+    a Pi 4. Both figures are desktop-derived estimates; §5 has the fermi measurement and
+    its extrapolation (≈ 6 s).
   - **A long window is no better.** A one-year two-sided window is *worse* than Since T0
     for the text keys: 3.4–3.6 s on the desktop (3.49.1). The lookups arrive in time
     order rather than airframe order (§3).
@@ -197,7 +198,8 @@ all history in airframe order (local), ~10 µs against ~1–2 µs a row.
 - **Still open (#321).** Measure on a Pi 4. The remaining server-side option is a
   statement budget: an SQLite progress handler on read connections that aborts a list
   query past N seconds with a clear 503-style error. That would bound what any one request
-  can cost the pool, and is a backend design change for a later slice.
+  can cost the pool, and is a backend design change for a later slice. *Done in slice
+  122 (§5, ADR-0020).*
 
 ### SQLite 3.54.1
 
@@ -263,8 +265,62 @@ and the sightings API tests pass on all three versions: 3.40.1 in the production
   `SightingsPage.test.tsx` — auto-refresh pauses after a slow response and resumes
   on a fast one or a changed request.
 
-## 5. Not done here
+## 5. Follow-up: the read-statement budget (slice 122, #321)
 
-- Pi 4 timings, and a server-side statement budget (#321).
+#321's open decision went to a **server-side statement budget**
+([ADR-0020](../adr/0020-read-statement-budget.md)). `/sightings`, `/aircraft`,
+`/analytics/aircraft` and `/analytics/types` run their queries in a read session armed
+with an SQLite progress handler. Past `history.query_budget_s` (default 10 s) the
+statement is interrupted, and the endpoint answers `503 query_budget_exceeded`. The
+per-airframe sort key was rejected for now as a write-path change (#115).
+
+**Handler overhead** (development machine, SQLite 3.54.1, the 1.64M-sighting three-year
+dataset without statistics, `/sightings`'s `tail` desc page query through
+`Database.read_session`, three alternating single runs after one warm-up):
+
+| | Runs (ms) | Median |
+|---|---|---|
+| unarmed | 5,027 / 4,680 / 4,457 | 4,680 ms |
+| armed (handler every 100,000 instructions, budget 600 s) | 4,662 / 4,407 / 4,978 | 4,662 ms |
+
+The difference is inside run-to-run noise. With a 1 s budget the same query was
+interrupted at 1.000 s (1.002 s wall clock including the 503 path's exception).
+
+**fermi** (Raspberry Pi 5, FlightSite v0.16.0, SQLite 3.40.1, 378,815 sightings, 27,475
+airframes and 527 types since 2026-09-01). Read-only, against the live API on
+2026-11-30 at about 03:30 UTC: single sequential `curl` requests with a 2 s pause,
+`limit=50`, `time_total`, one run each. "Year" is
+`from=2025-11-30T00:00:00Z&to=2026-11-30T00:00:00Z`, a two-sided window that covers all
+of fermi's history.
+
+| Endpoint | Sort | `preset=t0` asc / desc | Year asc / desc |
+|---|---|---|---|
+| `/sightings` | `tail` | 570 / 577 ms | 2,434 / 2,459 ms |
+| `/sightings` | `aircraft_type` | 552 / 572 ms | 2,435 / 2,473 ms |
+| `/sightings` | `operator` | 575 / 551 ms | 2,559 / 2,559 ms |
+| `/analytics/aircraft` | `registration` | 134 / 110 ms | 111 / 130 ms |
+| `/analytics/aircraft` | `type` | 112 / 110 ms | 107 / 109 ms |
+| `/analytics/aircraft` | `operator` | 108 / 111 ms | 109 / 111 ms |
+| `/analytics/types` | `type` | 1,717 / 1,710 ms | 1,712 / 1,736 ms |
+
+- **The window shape matters more than the volume.** The one-year window is about 4.3×
+  Since T0 for every `/sightings` text key, as §3 predicted from the desktop. The lookups
+  arrive in time order rather than airframe order.
+- **Headroom.** The slowest request is 2.6 s, about a quarter of the 10 s default.
+  The following are *fermi extrapolations*, scaling this measurement linearly in
+  sightings. A full year at fermi's rate (~1.3M sightings) puts the year-window text
+  sorts near 9 s, so they reach the 10 s default at about a year of history. Since T0
+  at three years (~4M) comes out near 6 s on the Pi 5. §3's "≈ 11.6 s on a Pi 5" for
+  the same Since T0 case is the *desktop-derived* estimate. fermi's SQLite 3.40.1 ran
+  the Since T0 text sorts faster than the desktop's 3.49/3.54 did (§3, "SQLite 3.40.1"),
+  which accounts for most of the gap.
+- **The seen lists.** `/analytics/aircraft` is grouped per airframe and stays near
+  110 ms. `/analytics/types` costs 1.7 s at any window here, because it groups every
+  airframe's metadata.
+- **Pi 4 not measured** (no hardware). The budget bounds the worst case on any hardware.
+
+## 6. Not done here
+
 - `/analytics/types` and `/analytics/aircraft` (#272's first comment) — bounded by
   distinct types and airframes rather than sightings, and out of #272's stated scope.
+  They now run under the slice-122 budget.
