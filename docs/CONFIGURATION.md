@@ -274,8 +274,8 @@ no Settings-page control. The default leaves fermi's slowest list (2.6 s on a Pi
 ~380k sightings) a wide margin. Raise it only if slow storage makes ordinary sorts hit
 it; `query_budget_aborts` in the diagnostics counters says how often that happens.
 
-Separately, an `/api/v1` request waits at most 5 s for a free read connection and is
-otherwise answered `503 read_pool_exhausted` (slice 123, [API.md §2.5](API.md)). That
+Separately, each read an `/api/v1` request makes waits at most 5 s for a free read
+connection, and the request is otherwise answered `503 read_pool_exhausted` (slice 123, [API.md §2.5](API.md)). That
 wait is fixed, not a setting; `read_pool_exhaustions` in the diagnostics counters says
 how often it runs out.
 

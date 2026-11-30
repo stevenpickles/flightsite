@@ -149,8 +149,9 @@ text and may be reworded. Each abort is counted in `counters.query_budget_aborts
 
 **`503 read_pool_exhausted`** (slice 123, [ADR-0020](adr/0020-read-statement-budget.md)
 as amended). Every `/api/v1` HTTP endpoint that reads the database shares a small pool of
-read connections with FlightSite's background work. A request waits at most 5 s for a
-free one; if every connection stays busy that long, it is answered with:
+read connections with FlightSite's background work. Each read a request makes waits at
+most 5 s for a free connection; if every connection stays busy that long, the request is
+answered with:
 
 ```json
 {
@@ -168,6 +169,11 @@ request succeeds once a connection is free, so clients keep their normal retry. 
 `counters.read_pool_exhaustions` (§3.1, §3.11). The WebSocket (§4) and background work
 are not bounded this way; they wait for a connection as long as the pool allows. Before
 slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
+
+One exception for now: `GET /api/v1/diagnostics` (§3.11) catches every failure of its
+database probe, so a busy pool shows there as `database_reachable: false` with a `200`
+rather than as this `503`, until issue
+[#377](https://github.com/stevenpickles/flightsite/issues/377) is resolved.
 
 ### 2.6 Provenance representation
 
@@ -1203,8 +1209,8 @@ Two contract details worth knowing:
   is in the warning log line (endpoint, sort key, elapsed time), and the statement and
   its parameters are recorded nowhere.
 - `counters.read_pool_exhaustions` (slice 123) counts the `/api/v1` requests answered
-  `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for the
-  request's 5 s checkout bound. A rising value means the read pool is saturated; the
+  `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for one
+  of the request's reads for its whole 5 s checkout bound. A rising value means the read pool is saturated; the
   warning log line names the method, the path (never the query string) and the wait.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:

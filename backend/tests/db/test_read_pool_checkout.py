@@ -21,6 +21,9 @@ from flightsite.db import engine as engine_module
 
 SHORT_BOUND_S = 0.05
 
+#: Bounded checkouts that give up on a saturated pool in the no-leak test.
+TIMEOUTS_WHILE_SATURATED = 25
+
 
 @pytest.fixture
 async def single_reader(db_path: Path) -> AsyncIterator[Database]:
@@ -90,6 +93,33 @@ async def test_the_pool_is_intact_after_an_exhausted_checkout(single_reader: Dat
     with bounded_read_checkout(SHORT_BOUND_S):
         async with single_reader.read_session() as session:
             assert await session.scalar(text("SELECT 1")) == 1
+
+
+async def test_repeated_timeouts_on_a_full_size_pool_leak_no_connection(db_path: Path) -> None:
+    database = Database(db_path, read_pool_size=engine_module.READ_POOL_SIZE)
+    pool = database._read_engine.pool
+    try:
+        async with AsyncExitStack() as stack:
+            for _ in range(engine_module.READ_POOL_SIZE):
+                await _hold_every_connection(database, stack)
+            for _ in range(TIMEOUTS_WHILE_SATURATED):
+                with pytest.raises(ReadPoolExhausted), bounded_read_checkout(0.005):
+                    async with database.read_session():
+                        pytest.fail("the session must not open")  # pragma: no cover
+
+        # Every connection is still the pool's to hand out: all of them at
+        # once, each within the bound.
+        async with AsyncExitStack() as stack:
+            with bounded_read_checkout(SHORT_BOUND_S * 20):
+                sessions = [
+                    await stack.enter_async_context(database.read_session())
+                    for _ in range(engine_module.READ_POOL_SIZE)
+                ]
+            for session in sessions:
+                assert await session.scalar(text("SELECT 1")) == 1
+        assert pool.checkedout() == 0  # type: ignore[attr-defined]
+    finally:
+        await database.dispose()
 
 
 async def test_the_bound_also_maps_the_pools_own_timeout(single_reader: Database) -> None:

@@ -17,6 +17,7 @@ import pytest
 from httpx import ASGITransport, AsyncClient
 from starlette.types import Receive, Scope, Send
 
+from flightsite.api import context as context_module
 from flightsite.api import read_pool as read_pool_module
 from flightsite.api.read_pool import ApiReadCheckoutMiddleware
 from flightsite.counters import READ_POOL_EXHAUSTIONS, counters
@@ -27,11 +28,14 @@ from ..analytics.test_api import Harness, build_harness, seed
 
 TEST_BOUND_S = 0.1
 
-#: Reads of several shapes: a detail, a budgeted list, an analytics card.
+#: Reads of several shapes: a detail, a budgeted list, an analytics card, and
+#: the receiver block, whose only read is T0 behind a broad ``except`` that
+#: must let a busy pool through (it would otherwise answer 200, T0 unknown).
 READS = [
     "/api/v1/aircraft/a00001",
     "/api/v1/sightings?preset=t0",
     "/api/v1/analytics/summary?preset=t0",
+    "/api/v1/receiver",
 ]
 
 
@@ -95,6 +99,23 @@ async def test_a_request_that_finds_the_pool_exhausted_answers_503_in_the_envelo
     # The path only: the query string can carry user input (`q`).
     assert fields["path"] == path.split("?")[0]
     assert fields["timeout_s"] == TEST_BOUND_S
+
+
+async def test_a_busy_pool_is_not_reported_as_an_unreadable_t0(
+    harness: Harness, rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    log = RecordingLogger()
+    monkeypatch.setattr(context_module, "logger", log)
+    counters.reset()
+
+    async with AsyncExitStack() as stack:
+        await _hold_every_read_connection(harness, stack)
+        response = await rest.get("/api/v1/receiver")
+
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "read_pool_exhausted"
+    assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 1
+    assert [event for _, event, _ in log.events if event == "t0_unavailable"] == []
 
 
 async def test_the_same_request_succeeds_once_a_connection_is_free(

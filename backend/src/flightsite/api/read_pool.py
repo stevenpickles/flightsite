@@ -27,6 +27,7 @@ documented answer when it runs out (ADR-0020, amended by slice 123):
 
 from __future__ import annotations
 
+import math
 from typing import Any, Final
 
 import structlog
@@ -63,8 +64,8 @@ READ_POOL_EXHAUSTED_MESSAGE: Final = (
     "The server is busy reading the database. Try again in a few seconds."
 )
 
-#: ``Retry-After`` on the answer, in seconds: one checkout bound.
-RETRY_AFTER_S: Final = 5
+#: ``Retry-After`` on the answer, in whole seconds: one checkout bound.
+RETRY_AFTER_S: Final = math.ceil(API_READ_CHECKOUT_TIMEOUT_S)
 
 #: The OpenAPI entry the ``/api/v1`` router declares for every route.
 READ_POOL_RESPONSES: Final[dict[int | str, dict[str, Any]]] = {
