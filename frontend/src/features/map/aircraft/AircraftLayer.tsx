@@ -18,7 +18,8 @@
  * down here, is the map's own session state:
  *
  * - **The selection**, and with it the track and the backfill bookkeeping that
- *   hang off it (`selectAircraft(null)` clears all three). Leaving the map is
+ *   hang off it (`selectAircraft(null)` clears all three), and any map focus
+ *   request still waiting on it (`useFocusSelectedAircraft`, issue #358). Leaving the map is
  *   leaving the thing that lets a user select anything, so a selection must
  *   not outlive it — and this is also the live store's memory bound on a
  *   non-map route, since it accumulates track points only for a selected
@@ -40,16 +41,20 @@ import { ConnectionStatusChip } from "@/features/map/aircraft/ConnectionStatusCh
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import { resetTrails } from "@/features/map/aircraft/trails";
 import { useAircraftLayer } from "@/features/map/aircraft/useAircraftLayer";
+import { useFocusSelectedAircraft } from "@/features/map/aircraft/useFocusSelectedAircraft";
 import { useTrackBackfill } from "@/features/map/aircraft/useTrackBackfill";
 import { resetDensityLatch } from "@/features/map/labels/densityLatch";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 
 export function AircraftLayer() {
   useAircraftLayer();
   useTrackBackfill();
+  useFocusSelectedAircraft();
 
   useEffect(
     () => () => {
       useLiveAircraftStore.getState().selectAircraft(null);
+      useMapFocusRequestStore.getState().clearFocus();
       resetDensityLatch();
       resetTrails();
     },

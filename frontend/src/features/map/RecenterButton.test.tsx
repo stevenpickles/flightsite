@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MapInstanceContext } from "@/features/map/MapInstanceContext";
 import { RecenterButton } from "@/features/map/RecenterButton";
 import { useMapCenterRequestStore } from "@/features/map/store/useMapCenterRequestStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 
 const RECEIVER = { lat: 47.6, lon: -122.3, label: "Home" };
 
 afterEach(() => {
   useMapCenterRequestStore.setState({ nonce: 0 });
+  useMapFocusRequestStore.getState().clearFocus();
 });
 
 function renderButton(map: Pick<MapLibreGlMap, "easeTo"> | null) {
@@ -36,6 +38,18 @@ describe("RecenterButton", () => {
     expect(easeTo).toHaveBeenCalledWith({
       center: [RECEIVER.lon, RECEIVER.lat],
     });
+  });
+
+  it("cancels a pending aircraft focus request, an explicit camera action (#358)", async () => {
+    const user = userEvent.setup();
+    useMapFocusRequestStore.getState().requestFocus("acc31a");
+    renderButton({ easeTo: vi.fn() });
+
+    await user.click(
+      screen.getByRole("button", { name: /recentre the map on the receiver/i }),
+    );
+
+    expect(useMapFocusRequestStore.getState().icao).toBeNull();
   });
 
   it("does nothing on mount — only an actual request recentres", () => {

@@ -537,6 +537,7 @@ class SightingsRepository:
         interesting: bool | None = None,
         open_only: bool | None = None,
         q: str | None = None,
+        budget_s: float | None = None,
     ) -> Sequence[RowMapping]:
         """One page of the sightings log — chronological by default (§3.6).
 
@@ -547,6 +548,9 @@ class SightingsRepository:
             q: the slice-083 ICAO-or-callsign prefix, as the user typed it.
                 Trimmed here, and blank means no search
                 (:func:`flightsite.api.search.normalize_query`).
+            budget_s: ADR-0020's read-statement budget in seconds, shared by
+                every statement here; past it this raises
+                :exc:`~flightsite.db.QueryBudgetExceeded`. ``None`` runs unbudgeted.
         """
         query = page_query(
             limit=limit,
@@ -560,7 +564,7 @@ class SightingsRepository:
             open_only=open_only,
             q=q,
         )
-        async with self._database.read_session() as session:
+        async with self._database.read_session(budget_s=budget_s) as session:
             return (await session.execute(query)).mappings().all()
 
     # ---------------------------------------------------------------- detail

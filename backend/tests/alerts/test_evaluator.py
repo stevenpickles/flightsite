@@ -175,6 +175,16 @@ def test_rare_type_thresholds_are_inclusive(threshold: int, airframes: int, expe
     assert fires(conditions, subject(type_aircraft_here=airframes)) is expected
 
 
+def test_a_rare_aircraft_condition_does_not_match_an_unknown_count() -> None:
+    """Issue #360: an airframe the metadata cache has not resolved yet has an
+    *unknown* sighting count, which is not "never seen here" — even for the
+    loosest threshold."""
+    for threshold in (1, 2, 1_000):
+        conditions = RuleConditions(rare_aircraft=RarityCondition(max_sightings=threshold))
+
+        assert not fires(conditions, subject(sightings_here=None, metadata_resolved=False))
+
+
 def test_a_rare_type_condition_does_not_match_an_unresolved_type() -> None:
     """No resolved type means the question has no answer, and an unanswered
     requirement fails — the same rule every other condition follows."""

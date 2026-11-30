@@ -29,19 +29,26 @@ of arithmetic rather than of a database being fast today.
 Incremental, and what that actually means
 ------------------------------------------
 
-A cycle evaluates the aircraft **this cycle heard about**, never the live set:
-the union of the addresses named by the drained events and a small
-*re-evaluation* set (below). At a 1 Hz decoder poll those two sets are similar
-in size, and that is fine — the property that matters is that a burst of ten
-updates for one aircraft costs one evaluation, and that evaluating one aircraft
-never costs a pass over the other 499. Cost is ``O(changed * rules)``.
+A cycle evaluates the aircraft **this cycle heard about**, not the live set:
+the union of the addresses named by the drained events and a re-evaluation set
+(below) that is normally small. At a 1 Hz decoder poll the event set and the
+live set are similar in size, and that is fine — the property that matters is
+that a burst of ten updates for one aircraft costs one evaluation, and that
+evaluating one aircraft never costs a pass over the other 499. Cost is
+``O(changed * rules)``.
 
-The re-evaluation set is the aircraft whose metadata the cache had not resolved
-when they were last looked at. Every condition is a requirement and an unknown
-input fails it (:mod:`flightsite.alerts.evaluator`), so a military aircraft
-must not be decided against on the half-second before its classification
-arrives. Keeping the set explicit rather than re-scanning the live set is what
-keeps "no full rescan per update" true even for that repair.
+While persistence is degraded the re-evaluation set is not small: no sighting
+gets ids, so every live aircraft stays in it and each cycle evaluates the whole
+live set. That is still bounded by the live set, and it stays inside the
+≤50 ms/500-aircraft budget above, which is measured on a full live set.
+
+The re-evaluation set is the aircraft whose metadata the cache had not resolved,
+or whose sighting the persistence worker had not given ids yet, when they were
+last looked at. Every condition is a requirement and an unknown input fails
+it (:mod:`flightsite.alerts.evaluator`), so a military aircraft must not be
+decided against on the half-second before its classification arrives. Keeping
+the set explicit rather than re-scanning the live set is what keeps "no full
+rescan per update" true even for that repair.
 
 The match lifecycle
 -------------------
@@ -136,7 +143,8 @@ from flightsite.live import (
     LiveEvent,
     LiveStore,
 )
-from flightsite.metadata.cache import MetadataCache
+from flightsite.metadata.cache import AircraftMetadataView, MetadataCache
+from flightsite.sightings.state import ActiveSighting
 from flightsite.sightings.worker import PersistenceWorker
 from flightsite.watchlists.matcher import WatchlistMatcher
 
@@ -194,6 +202,14 @@ class AircraftAlertState:
     #: True while the metadata cache had not resolved this airframe at the last
     #: evaluation, which is what puts it in the re-evaluation set.
     awaiting_metadata: bool = True
+    #: True while the persistence worker had not assigned this sighting its
+    #: ids at the last evaluation. Also a re-evaluation reason: until the id
+    #: is known the engine cannot tell whether the cache's sighting count
+    #: already includes this sighting (:func:`_sightings_here`), so a count
+    #: read in the instant between the worker's commit and its id assignment
+    #: comes out one high — and an aircraft that then never updates again must
+    #: still get its rarity answered with the right figure (issue #360).
+    awaiting_sighting: bool = True
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,18 +247,29 @@ def subject_for(
     (SPEC §44) and both come from counters that trail live state:
 
     ``sightings_here`` is the airframe's lifetime sighting count **including
-    the sighting happening now**. The cache's own figure is the count as of
-    population, and population precedes the current sighting's ``INSERT``: the
-    cache resolves on the appear event it is woken by, while the persistence
-    worker opens the sighting on its next one-second cycle and increments
-    ``aircraft.sighting_count`` there (021 documents this as "the figure can
-    trail the current sighting by one"). Adding one therefore produces exactly
-    the value ``aircraft.sighting_count`` will hold a moment later — which is
-    what makes a ``rare_aircraft`` condition and ``GET
-    /api/v1/analytics/rarity`` answer "rare here" identically, and what makes
-    ``max_sightings=1`` mean *never seen before*. An airframe with no persisted
-    row at all reads ``None`` from the cache and lands on 1, which is the same
-    answer by the same arithmetic.
+    the sighting happening now** — the value ``aircraft.sighting_count`` holds
+    once the worker has opened this sighting, which is what makes a
+    ``rare_aircraft`` condition and ``GET /api/v1/analytics/rarity`` answer
+    "rare here" identically, and what makes ``max_sightings=1`` mean *never
+    recorded here before*. It is derived from the cache's figure in one of
+    three ways (:func:`_sightings_here`):
+
+    * **Not resolved yet** — ``None``, never 1. The engine evaluates an appear
+      event before the cache's read of it lands, so an unresolved airframe is
+      the normal state of the first cycle, and reading it as "never seen" made
+      every sighting match "First-ever aircraft" (issue #360). Unknown fails
+      the condition, the airframe stays in the re-evaluation set, and the
+      question is answered with the real count once the cache has it.
+    * **Read before this sighting was opened** — the usual order: the cache
+      resolves on the appear event, the worker opens the sighting on its next
+      one-second cycle and increments the count there (021's "the figure can
+      trail the current sighting by one"). Adding one gives the value the
+      column will hold a moment later. An airframe with no persisted row reads
+      ``None`` from the cache and lands on 1 by the same arithmetic.
+    * **Read after it was opened** — an import invalidation, or an aircraft
+      re-entering the live set inside its closure gap. The cache's latest
+      sighting id is then the open sighting's own, the count already includes
+      it, and adding one would count it twice.
 
     ``type_aircraft_here`` is distinct airframes of this type ever recorded,
     floored at one because *this* aircraft is one of them: the resident type
@@ -279,10 +306,26 @@ def subject_for(
         model=None if resolved is None else resolved.model,
         registration=None if resolved is None else resolved.registration,
         watchlists=watchlists.matches(icao),
-        sightings_here=1 if view is None else (view.sighting_count or 0) + 1,
+        sightings_here=_sightings_here(view, active),
         type_aircraft_here=None if type_count is None else max(1, type_count),
         metadata_resolved=view is not None,
     )
+
+
+def _sightings_here(view: AircraftMetadataView | None, active: ActiveSighting | None) -> int | None:
+    """Lifetime sightings including this one, or ``None`` while unknown.
+
+    See :func:`subject_for` for the three cases.
+    """
+    if view is None:
+        return None
+    count = view.sighting_count or 0
+    counted = (
+        active is not None
+        and active.sighting_id is not None
+        and active.sighting_id == view.latest_sighting_id
+    )
+    return max(count, 1) if counted else count + 1
 
 
 class AlertEngine:
@@ -616,10 +659,11 @@ class AlertEngine:
                 continue
             else:
                 wanted[event.icao] = None
-        # The repair pass: aircraft whose metadata was still unresolved when
-        # they were last looked at. See the module docstring.
+        # The repair pass: aircraft whose metadata was still unresolved, or
+        # whose sighting had no ids yet, when they were last looked at. See
+        # the module docstring.
         for icao, state in self._states.items():
-            if state.awaiting_metadata or state.pending:
+            if state.awaiting_metadata or state.awaiting_sighting or state.pending:
                 wanted.setdefault(icao, None)
         return list(wanted)
 
@@ -697,6 +741,7 @@ class AlertEngine:
             )
             state.sighting_id = sighting_id
         state.awaiting_metadata = not subject.metadata_resolved
+        state.awaiting_sighting = sighting_id is None
         return state
 
     # --------------------------------------------------------- the write leg

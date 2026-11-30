@@ -44,13 +44,25 @@ function wallClockNow(): number {
   return Date.now();
 }
 
+export interface ResponseTimerOptions {
+  /** Whether the fetch that just ended was stopped by the server's
+   * read-statement budget (`503 query_budget_exceeded`, slice 122). Such a
+   * fetch counts as slow however quickly the 503 came back: the request is
+   * known to cost more than the server allows, so polling it again would only
+   * spend another budget's worth of a read connection. */
+  overBudget?: boolean;
+  /** The clock, injectable for tests. */
+  now?: () => number;
+}
+
 /** Time every fetch of `key` (an `isFetching` true → false transition) and
- * report whether it exceeded {@link SLOW_RESPONSE_MS}. */
+ * report whether it exceeded {@link SLOW_RESPONSE_MS}, or ended over the
+ * server's budget. */
 export function useResponseTimer(
   isFetching: boolean,
   key: string,
   record: SlowResponseFlag["record"],
-  now: () => number = wallClockNow,
+  { overBudget = false, now = wallClockNow }: ResponseTimerOptions = {},
 ): void {
   const started = useRef<{ key: string; at: number } | null>(null);
   useEffect(() => {
@@ -64,7 +76,7 @@ export function useResponseTimer(
     const fetch = started.current;
     started.current = null;
     if (fetch !== null) {
-      record(fetch.key, now() - fetch.at > SLOW_RESPONSE_MS);
+      record(fetch.key, overBudget || now() - fetch.at > SLOW_RESPONSE_MS);
     }
-  }, [isFetching, key, record, now]);
+  }, [isFetching, key, record, overBudget, now]);
 }

@@ -150,6 +150,7 @@ class MetadataService:
             icao24=icao24,
             metadata=metadata,
             sighting_count=lookup.sighting_count,
+            latest_sighting_id=lookup.latest_sighting_id,
             type_count=None if type_code is None else self._cache.type_count(type_code),
             operator_group=lookup.operator_group,
             evidence=evidence,

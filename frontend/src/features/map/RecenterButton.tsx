@@ -3,6 +3,7 @@ import { useEffect } from "react";
 
 import { useMapInstance } from "@/features/map/MapInstanceContext";
 import { useMapCenterRequestStore } from "@/features/map/store/useMapCenterRequestStore";
+import { useMapFocusRequestStore } from "@/features/map/store/useMapFocusRequestStore";
 import type { ReceiverPosition } from "@/features/map/types";
 
 /**
@@ -30,6 +31,10 @@ export function RecenterButton({ receiver }: { receiver: ReceiverPosition }) {
     if (nonce === 0 || !map) {
       return;
     }
+    // An explicit camera action of the user's own: a focus request still
+    // waiting for an aircraft's first position (issue #358) must not later
+    // pull the map away from the receiver they just asked for.
+    useMapFocusRequestStore.getState().clearFocus();
     map.easeTo({ center: [receiver.lon, receiver.lat] });
     // Deliberately keyed on `nonce` alone: this recentres once per request,
     // not once per render or per `receiver`/`map` identity change — the

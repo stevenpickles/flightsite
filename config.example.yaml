@@ -79,6 +79,13 @@ retention:
   # Valid range: 7-30.
   high_res_metric_days: 14
 
+# History lists (slice 122, ADR-0020). Seconds one request to /sightings,
+# /aircraft or the two seen lists may spend in the database before it is
+# stopped with "503 query_budget_exceeded". Read on every request, so a change
+# needs no restart. Valid range: 1-120.
+history:
+  query_budget_s: 10.0
+
 map:
   # Basemap style id from the basemap registry.
   basemap: dark-aviation
