@@ -1,6 +1,6 @@
 # FlightSite Frontend
 
-Vite + React 18 + TypeScript (strict) frontend for FlightSite. See
+Vite + React 19 + TypeScript (strict) frontend for FlightSite. See
 [`../docs/ARCHITECTURE.md`](../docs/ARCHITECTURE.md) (§5) and
 [`../docs/DEVELOPMENT.md`](../docs/DEVELOPMENT.md) for project-wide context.
 

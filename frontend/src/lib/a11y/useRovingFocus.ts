@@ -55,7 +55,7 @@ export interface UseRovingFocusOptions {
  * reading a ref off a returned object during render.
  */
 export function useRovingFocus<T extends HTMLElement = HTMLDivElement>(
-  containerRef: RefObject<T>,
+  containerRef: RefObject<T | null>,
   { itemRole, orientation = "horizontal" }: UseRovingFocusOptions,
 ): (event: KeyboardEvent<T>) => void {
   return useCallback(
