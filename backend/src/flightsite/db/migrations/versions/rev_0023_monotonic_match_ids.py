@@ -38,7 +38,7 @@ Copying the rows sets the table's ``sqlite_sequence`` entry to its largest
 surviving id. Ids freed *before* this revision ran can still be held, though,
 so the mark is raised to the largest ``match_id`` any ``alert_triggered`` or
 ``emergency_squawk`` activity event names. Only values from 1 to
-:data:`MATCH_ID_CEILING` (``2**53``) count. The ceiling is absolute, not
+:data:`MATCH_ID_CEILING` (``2**52``) count. The ceiling is absolute, not
 relative to the ids in the table, so it cannot reject a real id: a rule that
 recorded millions of matches and was then deleted leaves an empty table whose
 events still name them all. Anything outside the range (a corrupt or
@@ -167,10 +167,11 @@ MATCH_EVENT_TYPES: tuple[str, ...] = ("alert_triggered", "emergency_squawk")
 
 #: The largest payload ``match_id`` taken as a real, since-deleted match.
 #: Absolute rather than relative to the surviving ids, so no real id is ever
-#: rejected: ``2**53`` is far beyond any count of matches a receiver records
-#: (and the largest integer a JavaScript client holds exactly), yet far enough
-#: below ``2**63 - 1`` that a sequence raised to it still has room to grow.
-MATCH_ID_CEILING = 2**53
+#: rejected: ``2**52`` is far beyond any count of matches a receiver records.
+#: Match ids reach the browser as JavaScript numbers, whose largest exactly
+#: held integer (``Number.MAX_SAFE_INTEGER``) is ``2**53 - 1``; a sequence
+#: raised to ``2**52`` leaves ``2**52 - 1`` later ids that are all still safe.
+MATCH_ID_CEILING = 2**52
 
 
 def create_alert_matches(name: str, *, autoincrement: bool) -> None:

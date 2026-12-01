@@ -276,10 +276,10 @@ async def test_an_emergency_event_raises_the_mark_too(db_path: Path) -> None:
     assert _sequence(db_path)[TABLE] == DELETED_MATCH_IN_EMERGENCY_EVENT
 
 
-@pytest.mark.parametrize("implausible", [2**63 - 1, 2**53 + 1, -5, 0])
+@pytest.mark.parametrize("implausible", [2**63 - 1, 2**52 + 1, -5, 0])
 async def test_an_implausible_payload_match_id_is_ignored(db_path: Path, implausible: int) -> None:
     """A corrupt payload must not pin the sequence: near 2**63 the next insert
-    would fail with SQLITE_FULL. Values above 2**53, and non-positive ones,
+    would fail with SQLITE_FULL. Values above 2**52, and non-positive ones,
     are ignored; the plausible one wins."""
     async with database_at(db_path, PREVIOUS):
         pass
@@ -301,7 +301,7 @@ async def test_an_implausible_payload_match_id_is_ignored(db_path: Path, implaus
     assert _new_match_id(db_path) == DELETED_MATCH_IN_ALERT_EVENT + 1
 
 
-@pytest.mark.parametrize("referenced", [1_500_000, 2**53])
+@pytest.mark.parametrize("referenced", [1_500_000, 2**52])
 async def test_a_large_payload_id_over_an_empty_table_is_honoured(
     db_path: Path, referenced: int
 ) -> None:
