@@ -44,7 +44,7 @@ import { useDiagnosticsQuery } from "@/lib/api/diagnostics";
 import { rowNoun, sourceLabel } from "@/lib/metadata/sources";
 
 /** What a part of the page says when the read pool was busy (slice 148). */
-const NOT_CHECKED_BUSY = "not checked: database busy";
+const NOT_CHECKED_BUSY = "Not checked: database busy";
 
 /**
  * The health and diagnostics area — SPEC §67, roadmap slice 042.
@@ -252,7 +252,7 @@ export function HealthPage() {
           secondary={
             <span className="flex flex-wrap items-center gap-1.5">
               <span>
-                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · Schema ${data.versions.schema_revision ?? "—"}`}
+                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · Schema ${busy ? NOT_CHECKED_BUSY : (data.versions.schema_revision ?? "—")}`}
               </span>
               {data.versions.frontend !== data.versions.backend && (
                 <StatusPill
@@ -376,11 +376,12 @@ export function HealthPage() {
           title="Database"
           description="Integrity, size and maintenance (SPEC §67, §70)."
           status={
-            busy ? (
-              <StatusPill tone="warn" label="Busy" />
-            ) : (
+            // quick_check comes from app state, not the read pool, so it is
+            // still valid when busy; show both pills.
+            <span className="flex flex-wrap items-center justify-end gap-1.5">
+              {busy && <StatusPill tone="warn" label="Busy" />}
               <StatusPill tone={integrity.tone} label={integrity.label} />
-            )
+            </span>
           }
         >
           {busy && (
