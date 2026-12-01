@@ -4580,8 +4580,28 @@ slices:
     risk_level: low
     notes: "Closes #411. Follows slice 139."
 
-
-
+  - id: "152"
+    title: "cross-spawn advisory fix"
+    phase: 9
+    branch: "152-cross-spawn-advisory"
+    status: merged
+    depends_on: ["151"]
+    objective: "Security fix: clear GHSA-ghv9-86vm-4v8m (critical; cross-spawn 7.0.0-7.0.6) that fails security/audit on every PR; cross-spawn is a transitive dev dependency under eslint."
+    scope:
+      - "frontend/package-lock.json: only the node_modules/cross-spawn stanza moves, to 7.1.2 (`npm update cross-spawn`); no package.json change"
+    out_of_scope:
+      - "any other dependency bump"
+      - "cross-spawn 8.x"
+      - "e2e/ (audited clean, unchanged)"
+    acceptance_criteria:
+      - "`npm audit --audit-level=high` reports 0 vulnerabilities in frontend/"
+      - "`npm run lint` and `npm run typecheck` pass"
+    required_tests: [frontend lint, frontend typecheck]
+    expected_artifacts:
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #426. Security fix added by Fable outside the phase plan, following slice 093's precedent."
 
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
