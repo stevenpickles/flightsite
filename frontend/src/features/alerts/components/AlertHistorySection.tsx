@@ -294,7 +294,10 @@ export function AlertHistorySection({
   return (
     <div
       className="flex flex-col gap-4"
-      aria-labelledby={ruleFilter === null ? undefined : headingId}
+      {...(ruleFilter === null
+        ? {}
+        : // A name needs a role that accepts one (#398).
+          { role: "region", "aria-labelledby": headingId })}
     >
       {ruleFilter !== null && (
         <div className="flex flex-wrap items-baseline justify-between gap-2">

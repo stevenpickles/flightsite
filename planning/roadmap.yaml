@@ -4371,6 +4371,31 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "146"
+    title: "Alerts history wrapper gets a role when filtered by rule"
+    phase: 9
+    branch: "146-alert-history-region"
+    status: merged
+    depends_on: ["137"]
+    objective: "Issue #398: AlertHistorySection's wrapper div gets aria-labelledby when the history is filtered by rule, but has no role, so the name is never exposed and axe reports aria-prohibited-attr (same class as #386). Give the wrapper role=region only when filtered."
+    scope:
+      - "frontend/src/features/alerts/components/AlertHistorySection.tsx: role=region plus aria-labelledby on the wrapper only when ruleFilter is set; unfiltered it carries neither"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: an axe check of the filtered history, asserting the named region"
+      - "sweep of features/alerts for the same pattern: RuleCard and TemplateGallery use aria-labelledby on an article (role article accepts a name), RuleBuilderForm names a form; no change needed"
+    out_of_scope:
+      - "any visual or behavioural change to the history"
+    acceptance_criteria:
+      - "the filtered history exposes a region named 'Alert history: <rule>' and axe reports no violations"
+      - "the unfiltered history has no aria-labelledby and no role on the wrapper"
+      - "the new axe test fails without the fix"
+    required_tests: ["vitest (components.a11y, AlertHistorySection)"]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/AlertHistorySection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #398."
+
 
 
 
