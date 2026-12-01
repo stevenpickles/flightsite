@@ -203,6 +203,14 @@ releases:
       no longer marks a Beast output down, live rare-type counts, every selection path brings
       the aircraft into view, a mapped 503 for an exhausted read pool, and the upgrade check
       checks /ready, plus a Playwright pin for a Firefox crash in CI (slices 123, 127-132; no migration). Recorded 2026-11-30."
+  - version: "v0.19.0"
+    after_phase: 9
+    theme: "Notifications that land on the plane and v0.18.0's follow-ups: browser alert
+      notifications wait for a position at every severity (SPEC §48 owner amendments),
+      monotonic rule and watchlist ids (migration 0022), feeder DNS and loss-line handling,
+      streamed metadata downloads, a Settings control for the update interval, a live type
+      count, a diagnostics busy state, desktop overlays on the Live Map, and the WebKit e2e
+      flake fixed (slices 133-144; migration 0022). Recorded 2026-12-01."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
