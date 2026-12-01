@@ -4375,7 +4375,7 @@ slices:
     title: "Feeder log matcher: whole-token host and port"
     phase: 9
     branch: "149-feeder-token-matching"
-    status: in_progress
+    status: merged
     depends_on: ["140"]
     objective: "Issue #406: beast_line_matcher selected readsb lines with substring tests (host in line, 'port {n}' in line), so a feed on port 3000 read port 30004's lines and a host contained in another host (example.com in feed.example.com, feed.example.com in feed.example.com.au) read that host's lines. Match host and port as whole tokens in readsb's exact shapes (net_io.c at bc57f2dd)."
     scope:
