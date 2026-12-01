@@ -354,6 +354,19 @@ describe("AlertHistorySection", () => {
     expect(screen.queryByRole("heading", { level: 2 })).toBeNull();
   });
 
+  it("leaves the wrapper unnamed and role-less while unfiltered (#398)", async () => {
+    installAlertsApiMock({ matches: [alertMatch()] });
+
+    const { container } = renderHistory();
+
+    await screen.findByRole("list", { name: "Alert history" });
+    expect(screen.queryByRole("region")).toBeNull();
+    const wrapper = container.firstElementChild;
+    expect(wrapper).not.toBeNull();
+    expect(wrapper).not.toHaveAttribute("role");
+    expect(wrapper).not.toHaveAttribute("aria-labelledby");
+  });
+
   it("asks the endpoint for one rule's matches", async () => {
     // Server-side, not a filter of the page already on screen: the rule the
     // user asked about may not have fired inside the newest 25 matches.

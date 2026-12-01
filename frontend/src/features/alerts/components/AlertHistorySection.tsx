@@ -296,9 +296,7 @@ export function AlertHistorySection({
       className="flex flex-col gap-4"
       {...(ruleFilter === null
         ? {}
-        : // aria-labelledby is prohibited on a generic div, so the name needs
-          // a role that accepts one (#398). Only when filtered: unfiltered
-          // there is no heading to name it.
+        : // A name needs a role that accepts one (#398).
           { role: "region", "aria-labelledby": headingId })}
     >
       {ruleFilter !== null && (
