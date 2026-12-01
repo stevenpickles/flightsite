@@ -4713,6 +4713,31 @@ slices:
     risk_level: low
     notes: "Closes #427. security/audit may stay red until slice 152 (#426, the frontend cross-spawn advisory) merges."
 
+  - id: "157"
+    title: "Independent audit steps in security/audit"
+    phase: 9
+    branch: "157-independent-audits"
+    status: merged
+    depends_on: ["156"]
+    objective: "Issue #432: the security/audit job ran pip-audit, the frontend audit and the e2e audit as one sequential chain, so a failing earlier audit skipped every later one and hid their findings. Make every audit independent while keeping the job red when any blocking audit fails."
+    scope:
+      - ".github/workflows/security.yml: every step after pip-audit runs under if !cancelled(); each npm audit step additionally requires its own install step (given an id) to have succeeded; non-blocking full-report steps keep continue-on-error"
+      - "a workflow comment and a docs/SECURITY.md sentence recording that e2e/ is dev tooling, never shipped, so security/licenses stays frontend-only"
+    out_of_scope:
+      - "any dependency bump"
+      - "adding e2e/ to security/licenses"
+    acceptance_criteria:
+      - "a failing pip-audit or frontend audit no longer prevents the later audits from running"
+      - "the security/audit job still fails when any blocking audit step fails"
+      - "an audit step does not run when its own install step failed"
+    required_tests: ["security.yml parses as YAML (python yaml.safe_load)"]
+    expected_artifacts:
+      - .github/workflows/security.yml
+      - docs/SECURITY.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #432. Discovered in Fable's review of PR #428."
+
 
 
 
