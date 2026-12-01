@@ -650,7 +650,8 @@ names cannot coexist with the old table's) with foreign keys suspended and check
 afterwards, and it is resumable from any interrupted step. It raises the table's
 `sqlite_sequence` mark to the largest `match_id` any `alert_triggered` or
 `emergency_squawk` event names, so an id freed before the upgrade but still named by
-the feed is not handed out again. Its cost scales with `alert_matches` and the alert
+the feed is not handed out again (a payload value that is not positive, or more than a
+million above the largest surviving id, is taken as corrupt and ignored). Its cost scales with `alert_matches` and the alert
 activity events: 200,000 of each upgrade in about 0.8 s on a desktop SSD. The old
 table's pages go to the freelist (about 6.6 MB at 80,000 matches) and are reused by
 later writes; no `VACUUM` is run.

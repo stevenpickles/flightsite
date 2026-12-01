@@ -37,7 +37,11 @@ The high-water mark
 Copying the rows sets the table's ``sqlite_sequence`` entry to its largest
 surviving id. Ids freed *before* this revision ran can still be held, though,
 so the mark is raised to the largest ``match_id`` any ``alert_triggered`` or
-``emergency_squawk`` activity event names. Read through
+``emergency_squawk`` activity event names. A payload value is plausible only
+if it is positive and at most :data:`MATCH_ID_MARGIN` above the largest id in
+the table; anything else (a corrupt or hand-edited payload naming, say, an id
+near ``2**63``) is ignored rather than pinning the sequence where the next
+insert would fail with ``SQLITE_FULL``. Read through
 ``ix_activity_type_ts`` as two type ranges, so it touches only the alert
 events. A notification held across the upgrade by a tab that was already open
 names an id at most that large (the event it shows was written before the
@@ -74,6 +78,16 @@ re-runs this revision over whatever the failure left. The step is decided from
 * a staging table and *no* original table → the crash landed between the drop
   and the rename, and the staging table **is** the data: rename it into place
   and create the indexes.
+
+In practice only the first two states, and only with an empty staging table,
+come out of a real crash. On the production path (one revision stepped over,
+entered outside a transaction) the staging table's ``CREATE`` commits on its
+own, and pysqlite then opens a transaction at the copy's ``INSERT`` that the
+drop, the rename and the index builds join: the copy, drop, rename and index
+sequence commits as one transaction. A crash therefore leaves either the intact
+original (beside, at most, an empty staging table) or the finished table. The
+other states are handled defensively, for a driver or a run that commits
+between the steps.
 
 Cost
 ----
@@ -147,6 +161,12 @@ COLUMNS: tuple[str, ...] = (
 
 #: The activity event types whose payload names a match (issue #104).
 MATCH_EVENT_TYPES: tuple[str, ...] = ("alert_triggered", "emergency_squawk")
+
+#: How far above the largest surviving match id a payload ``match_id`` may be
+#: and still be taken as a real, since-deleted match. Production records about
+#: a hundred matches a day, so a million is decades of matches deleted from the
+#: top of the table; a value beyond it is corrupt, not history.
+MATCH_ID_MARGIN = 1_000_000
 
 
 def create_alert_matches(name: str, *, autoincrement: bool) -> None:
@@ -250,13 +270,21 @@ def rebuild_table(*, autoincrement: bool) -> None:
 
 
 def referenced_match_id_floor(bind: Connection) -> int:
-    """The largest match id any alert activity event's payload names, or 0."""
+    """The largest plausible match id an alert activity event's payload names, or 0.
+
+    Plausible: positive and at most :data:`MATCH_ID_MARGIN` above the largest
+    id in the table. Implausible values are ignored, not clamped to the bound.
+    """
+    surviving = bind.exec_driver_sql(f"SELECT COALESCE(MAX(id), 0) FROM {TABLE}").scalar()
+    ceiling = int(surviving or 0) + MATCH_ID_MARGIN
     placeholders = ", ".join("?" for _ in MATCH_EVENT_TYPES)
     value = bind.exec_driver_sql(
-        "SELECT MAX(CAST(json_extract(payload_json, '$.match_id') AS INTEGER)) "
+        "SELECT MAX(match_id) FROM ("
+        "SELECT CAST(json_extract(payload_json, '$.match_id') AS INTEGER) AS match_id "
         f"FROM activity_events WHERE type IN ({placeholders}) "
-        "AND json_valid(payload_json)",
-        MATCH_EVENT_TYPES,
+        "AND json_valid(payload_json)"
+        ") WHERE match_id BETWEEN 1 AND ?",
+        (*MATCH_EVENT_TYPES, ceiling),
     ).scalar()
     return int(value or 0)
 

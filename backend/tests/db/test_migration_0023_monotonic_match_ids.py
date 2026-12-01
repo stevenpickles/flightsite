@@ -276,6 +276,50 @@ async def test_an_emergency_event_raises_the_mark_too(db_path: Path) -> None:
     assert _sequence(db_path)[TABLE] == DELETED_MATCH_IN_EMERGENCY_EVENT
 
 
+@pytest.mark.parametrize("implausible", [2**63 - 1, SURVIVING_MAX_ID + 1_000_001, -5, 0])
+async def test_an_implausible_payload_match_id_is_ignored(db_path: Path, implausible: int) -> None:
+    """A corrupt payload must not pin the sequence: near 2**63 the next insert
+    would fail with SQLITE_FULL. Values beyond the margin above the largest
+    surviving id, and non-positive ones, are ignored; the plausible one wins."""
+    async with database_at(db_path, PREVIOUS):
+        pass
+    _seed(db_path, events=False)
+    with sqlite3.connect(db_path) as connection:
+        connection.executemany(
+            "INSERT INTO activity_events (ts_ms, type, severity, dedupe_key, payload_json) "
+            "VALUES (1, 'alert_triggered', 'high', ?, ?)",
+            [
+                ("alert_triggered:1:1", _payload(implausible)),
+                ("alert_triggered:1:2", _payload(DELETED_MATCH_IN_ALERT_EVENT)),
+            ],
+        )
+
+    async with database_at(db_path, REVISION):
+        pass
+
+    assert _sequence(db_path)[TABLE] == DELETED_MATCH_IN_ALERT_EVENT
+    assert _new_match_id(db_path) == DELETED_MATCH_IN_ALERT_EVENT + 1
+
+
+async def test_a_payload_id_just_inside_the_margin_still_counts(db_path: Path) -> None:
+    async with database_at(db_path, PREVIOUS):
+        pass
+    _seed(db_path, events=False)
+    module = _module()
+    edge = SURVIVING_MAX_ID + module.MATCH_ID_MARGIN
+    with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO activity_events (ts_ms, type, severity, dedupe_key, payload_json) "
+            "VALUES (1, 'alert_triggered', 'high', 'alert_triggered:1:1', ?)",
+            (_payload(edge),),
+        )
+
+    async with database_at(db_path, REVISION):
+        pass
+
+    assert _sequence(db_path)[TABLE] == edge
+
+
 async def test_without_events_the_mark_is_the_largest_surviving_id(db_path: Path) -> None:
     """The newest match was deleted before the upgrade and nothing names it, so
     its id is not protected; every id still in the table is."""
@@ -466,42 +510,67 @@ def _replay(db_path: Path, steps: Callable[[ModuleType, Operations], None]) -> N
     engine.dispose()
 
 
-def _staging_created(module: ModuleType, operations: Operations) -> None:
-    module.create_alert_matches(STAGING, autoincrement=True)
+Step = Callable[[ModuleType, Operations], None]
 
 
-def _staging_filled(module: ModuleType, operations: Operations) -> None:
-    _staging_created(module, operations)
-    carried = ", ".join(module.COLUMNS)
-    operations.execute(f"INSERT INTO {STAGING} ({carried}) SELECT {carried} FROM {TABLE}")
+def _staging_created(autoincrement: bool) -> Step:
+    def steps(module: ModuleType, operations: Operations) -> None:
+        module.create_alert_matches(STAGING, autoincrement=autoincrement)
+
+    return steps
 
 
-def _original_dropped(module: ModuleType, operations: Operations) -> None:
-    _staging_filled(module, operations)
-    operations.drop_table(TABLE)
+def _staging_filled(autoincrement: bool) -> Step:
+    def steps(module: ModuleType, operations: Operations) -> None:
+        _staging_created(autoincrement)(module, operations)
+        carried = ", ".join(module.COLUMNS)
+        operations.execute(f"INSERT INTO {STAGING} ({carried}) SELECT {carried} FROM {TABLE}")
+
+    return steps
 
 
-def _renamed(module: ModuleType, operations: Operations) -> None:
-    _original_dropped(module, operations)
-    operations.rename_table(STAGING, TABLE)
+def _original_dropped(autoincrement: bool) -> Step:
+    def steps(module: ModuleType, operations: Operations) -> None:
+        _staging_filled(autoincrement)(module, operations)
+        operations.drop_table(TABLE)
+
+    return steps
 
 
-def _renamed_one_index(module: ModuleType, operations: Operations) -> None:
-    _renamed(module, operations)
-    module.INDEXES["ux_amatch_rule_sighting"]()
+def _renamed(autoincrement: bool) -> Step:
+    def steps(module: ModuleType, operations: Operations) -> None:
+        _original_dropped(autoincrement)(module, operations)
+        operations.rename_table(STAGING, TABLE)
+
+    return steps
+
+
+def _renamed_one_index(autoincrement: bool) -> Step:
+    def steps(module: ModuleType, operations: Operations) -> None:
+        _renamed(autoincrement)(module, operations)
+        module.INDEXES["ux_amatch_rule_sighting"]()
+
+    return steps
 
 
 def _rebuilt_no_mark(module: ModuleType, operations: Operations) -> None:
     module.rebuild_table(autoincrement=True)
 
 
-INTERRUPTIONS: dict[str, Callable[[ModuleType, Operations], None]] = {
-    "staging created": _staging_created,
-    "staging filled": _staging_filled,
-    "original dropped, not renamed": _original_dropped,
-    "renamed, no indexes": _renamed,
-    "renamed, one index of three": _renamed_one_index,
+INTERRUPTIONS: dict[str, Step] = {
+    "staging created": _staging_created(True),
+    "staging filled": _staging_filled(True),
+    "original dropped, not renamed": _original_dropped(True),
+    "renamed, no indexes": _renamed(True),
+    "renamed, one index of three": _renamed_one_index(True),
     "rebuilt, high-water mark not raised": _rebuilt_no_mark,
+}
+
+DOWNGRADE_INTERRUPTIONS: dict[str, Step] = {
+    "staging created": _staging_created(False),
+    "staging filled": _staging_filled(False),
+    "original dropped, not renamed": _original_dropped(False),
+    "renamed, one index of three": _renamed_one_index(False),
 }
 
 
@@ -526,6 +595,38 @@ async def test_a_rerun_after_an_interruption_matches_a_clean_upgrade(
     async with database_at(db_path, REVISION) as database:
         assert await database.current_revision() == REVISION
 
+    assert _schema(db_path) == _schema(clean)
+    assert _snapshot(db_path) == _snapshot(clean)
+    assert _sequence(db_path) == _sequence(clean)
+    assert _violations(db_path) == []
+    assert STAGING not in table_names(db_path)
+
+
+@pytest.mark.parametrize("interruption", list(DOWNGRADE_INTERRUPTIONS))
+async def test_a_downgrade_rerun_after_an_interruption_matches_a_clean_downgrade(
+    db_path: Path, tmp_path: Path, interruption: str
+) -> None:
+    """The downgrade is a rebuild too, and resumes the same way."""
+    clean = tmp_path / "clean.sqlite3"
+    async with database_at(clean, PREVIOUS):
+        pass
+    _seed(clean)
+    async with database_at(clean, REVISION) as database:
+        await database.downgrade_to(PREVIOUS)
+
+    async with database_at(db_path, PREVIOUS):
+        pass
+    _seed(db_path)
+    async with database_at(db_path, REVISION):
+        pass
+    _replay(db_path, DOWNGRADE_INTERRUPTIONS[interruption])
+
+    async with database_at(db_path, REVISION) as database:
+        assert await database.current_revision() == REVISION
+        await database.downgrade_to(PREVIOUS)
+        assert await database.current_revision() == PREVIOUS
+
+    assert "AUTOINCREMENT" not in create_sql(db_path, TABLE).upper()
     assert _schema(db_path) == _schema(clean)
     assert _snapshot(db_path) == _snapshot(clean)
     assert _sequence(db_path) == _sequence(clean)

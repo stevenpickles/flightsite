@@ -4389,7 +4389,9 @@ slices:
       - "a late notified POST for a deleted match is a 404 and the next match gets a higher id"
       - "every match keeps its id; the references are checked and enforcement restored; a dangling match stops the upgrade at 0022"
       - "an interruption at each step of the rebuild, rerun, matches a clean upgrade's schema, rows and sequence"
-      - "the upgrade of 200,000 matches and 200,000 alert events is measured and bounded by a test"
+      - "the upgrade is measured by hand at 200,000 matches and 200,000 alert events (0.8 s, desktop SSD) and bounded in CI by a 20,000-match test (30 s budget)"
+      - "an implausible payload match_id (non-positive, or more than MATCH_ID_MARGIN above the largest surviving id) is ignored by the high-water mark"
+      - "an interrupted downgrade, rerun, matches a clean downgrade"
     required_tests: ["pytest (tests/db/test_migration_0023_monotonic_match_ids.py, tests/api/test_alerts_api.py, tests/db/test_migrations.py)"]
     expected_artifacts:
       - backend/src/flightsite/db/migrations/versions/rev_0023_monotonic_match_ids.py
