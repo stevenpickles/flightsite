@@ -160,7 +160,11 @@ function edges(
  * in the centre of the largest uncovered rectangle instead: the candidate
  * edges are the container inset by `margin` plus the inflated overlay edges.
  * Ties go to the rectangle nearest the map centre, then the leftmost, then
- * the topmost. With no uncovered rectangle the slice-139 target stands.
+ * the topmost. Edges are sorted and de-duplicated, so on a full tie the first
+ * rectangle found wins (the smaller right edge, i.e. narrower and taller); the
+ * result does not depend on DOM order. With no uncovered rectangle, or a
+ * container narrower or shorter than twice the margin, the slice-139 target
+ * stands.
  */
 export function computeFocusOffset(
   width: number,
@@ -170,6 +174,9 @@ export function computeFocusOffset(
   margin: number,
 ): [number, number] {
   const fallback: [number, number] = [-Math.round(detailWidth / 2), 0];
+  if (width < 2 * margin || height < 2 * margin) {
+    return fallback;
+  }
   const targetX = width / 2 - detailWidth / 2;
   const targetY = height / 2;
   const inflated = rects.map((rect) => ({

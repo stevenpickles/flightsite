@@ -30,9 +30,9 @@ describe("computeFocusOffset (issue #411)", () => {
   it("falls back to the largest uncovered rectangle under the Interesting panel", () => {
     // 800x600; detail 400 wide: target (200, 300) sits under a tall panel.
     const rects = [rect(400, 0, 800, 600), rect(12, 100, 300, 588)];
-    // Uncovered: above the panel (x 24..376, y 24..76) is small; right of
-    // the panel (x 324..376 inflated) is small; the best is the strip above
-    // 24..376 x 24..76 = 352*52 vs 324..376 x 24..576 = 52*552 (larger).
+    // Two strips are uncovered: above the panel (24..376 x 24..76, area
+    // 352*52) and the one right of it (324..376 x 24..576, area 52*552).
+    // The taller strip is larger and wins, centred at (350, 300).
     const [dx, dy] = computeFocusOffset(800, 600, rects, 400, M);
     expect([dx, dy]).toEqual([350 - 400, 300 - 300]);
   });
@@ -50,9 +50,28 @@ describe("computeFocusOffset (issue #411)", () => {
     expect([dx, dy]).toEqual([300 - 500, 150 - 400]);
   });
 
+  it("returns the slice-139 target for a container narrower than twice the margin", () => {
+    const rects = [rect(0, 0, 40, 40)];
+    expect(computeFocusOffset(40, 400, rects, 0, M)).toEqual([-0, 0]);
+    expect(computeFocusOffset(400, 40, rects, 0, M)).toEqual([-0, 0]);
+  });
+
   it("returns the slice-139 target when nothing is uncovered", () => {
     const rects = [rect(0, 0, 1000, 800)];
     expect(computeFocusOffset(1000, 800, rects, 400, M)).toEqual([-200, 0]);
+  });
+
+  it("prefers the equal-area band nearest the map centre over the leftmost", () => {
+    // Full-height blockers leave three 200 px bands (24..224, 300..500,
+    // 576..776); the target (500, 200) is covered by the second blocker. The
+    // middle band is nearest the centre, so it beats the leftmost one.
+    const rects = [
+      rect(248, 0, 276, 400),
+      rect(524, 0, 552, 400),
+      rect(800, 0, 952, 400),
+    ];
+    // Middle band centre x = 400; the leftmost would give 124 - 500 = -376.
+    expect(computeFocusOffset(1000, 400, rects, 0, M)).toEqual([-100, 0]);
   });
 
   it("breaks an equal-area, equal-distance tie leftmost", () => {
