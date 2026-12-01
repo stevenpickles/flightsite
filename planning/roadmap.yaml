@@ -203,6 +203,14 @@ releases:
       no longer marks a Beast output down, live rare-type counts, every selection path brings
       the aircraft into view, a mapped 503 for an exhausted read pool, and the upgrade check
       checks /ready, plus a Playwright pin for a Firefox crash in CI (slices 123, 127-132; no migration). Recorded 2026-11-30."
+  - version: "v0.19.0"
+    after_phase: 9
+    theme: "Notifications that land on the plane and v0.18.0's follow-ups: browser alert
+      notifications wait for a position at every severity (SPEC §48 owner amendments),
+      monotonic rule and watchlist ids (migration 0022), feeder DNS and loss-line handling,
+      streamed metadata downloads, a Settings control for the update interval, a live type
+      count, a diagnostics busy state, desktop overlays on the Live Map, and the WebKit e2e
+      flake fixed (slices 133-144; migration 0022). Recorded 2026-12-01."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
@@ -4013,6 +4021,356 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Closes #383. Repro runs 46457017062 and 46458395261: Firefox 159 (build 1572) crashed 11 of 216 Receiver/Health scans (axe 4.13.0 and 4.14.1 alike, and with color-contrast disabled); Firefox 153, 157 and 160 (1.66.0 alpha) crashed 0 of 72 each. Proof run 46459997765 on the pin: 300 Firefox tests of 05-accessibility.spec.ts --repeat-each=10, 0 crashes (one unrelated Settings loading-state violation, filed as #386). Revisit when Playwright 1.66.0 is released."
+
+  - id: "133"
+    title: "Alert notifications wait for the aircraft's first position"
+    phase: 9
+    branch: "133-notification-click-focus"
+    status: merged
+    depends_on: ["124", "129"]
+    objective: "Owner report on v0.18.0: clicking an alert notification still does not show the aircraft on the Live Map. Reproduced in Chromium on the demo stack: for a positioned aircraft the click selects it and centres the map in every scenario tried (visible tab, another route, background tab, hidden tab with rAF paused, filters, another aircraft selected, a panned map, phone). The owner's case is a Mode S-only aircraft: on fermi 70 of 74 notified 'Locally rare aircraft' matches in 6 h had no position at alert time (first position a median ~94 s later), so the click opens a 'No position' panel with nowhere to fly. Owner decision (SPEC §48 amendment, 2026-11-30): 'Wait for a position'."
+    scope:
+      - "frontend/src/features/notifications/lib/pending.ts: hold an aircraft alert, keyed by ICAO, until focusTarget can place it (current position, or the selected aircraft's backfilled last known point); release it to the dispatcher on the live-store change that gives it one; keep it through a removal from the live set (remove_s < close_s, same sighting) and drop it only after the aircraft has been continuously absent for sighting.close_s (mirrored from config, default 600 s), i.e. once the sighting has ended"
+      - "dispatch.ts: aircraft alerts without a position are held (non-critical only in this slice; every severity since slice 134) (outcome 'held'); dedupe claimed and the match marked notified only when shown; every gate re-checked on release; a released notification's body gives the alert's clock time in the receiver's timezone"
+      - "critical-severity alerts (such as emergency squawks) shown at once, position or not (Fable ruling; reversed by the owner in slice 134); receiver self-alerts and the webhook unaffected"
+      - "planning/SPEC.md §48 owner amendment; docs/PRODUCT.md, docs/API.md (notified), the Settings notifications description"
+      - "e2e 06: clicking the delivered notification selects the aircraft and centres the map on it"
+    out_of_scope:
+      - "persisting held notifications across a reload (accepted loss, documented)"
+      - "the rule-id reuse dedupe bug found while reproducing (#390)"
+    acceptance_criteria:
+      - "an alert for an aircraft without a position is shown once, when its first position arrives, and its click lands on the aircraft"
+      - "an alert whose sighting ends with no position is never shown, and never marked notified; one whose aircraft is removed and returns positioned within the sighting is shown once"
+      - "a critical alert is shown at once without a position (superseded by slice 134)"
+      - "a repeated frame or a second delivery shows one notification"
+    required_tests: ["vitest (dispatch)", "e2e 06 (Chromium)"]
+    expected_artifacts:
+      - frontend/src/features/notifications/lib/pending.ts
+      - frontend/src/features/notifications/lib/dispatch.ts
+      - frontend/src/features/notifications/lib/dispatch.test.ts
+      - e2e/tests/06-interesting-aircraft-alert.spec.ts
+      - planning/SPEC.md
+      - docs/PRODUCT.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Follows #358 (slice 124) and #362 (slice 129). Counters: a held or dropped alert counts as neither delivered nor suppressed (suppressed means the browser refused something the user wanted; a hold is the owner's own rule). Found while reproducing: deleting a rule frees its id for the next one, which then inherits the old rule's per-sighting dedupe and stays silent (#390)."
+
+  - id: "134"
+    title: "Every alert notification waits for the aircraft's first position"
+    phase: 9
+    branch: "134-hold-all-notifications-for-position"
+    status: merged
+    depends_on: ["133"]
+    objective: "Owner decision, 2026-11-30, on the slice 133 critical-severity exception: 'No, the notification alert should be able to pinpoint a plane on the live view map regardless of level.' Remove the exception: a critical aircraft alert is held until the aircraft has a position, with the same hold and drop rules as any other severity."
+    scope:
+      - "frontend/src/features/notifications/lib/dispatch.ts: remove SHOWN_WITHOUT_POSITION and its comments; critical aircraft alerts without a position are held; receiver self-alerts and the webhook unaffected"
+      - "dispatch.test.ts: the critical 'shown at once' test becomes 'held until a position, like any other severity'"
+      - "planning/SPEC.md §48: the Fable ruling is replaced by an owner amendment; docs/PRODUCT.md, docs/API.md, the Settings notifications description, roadmap 133 notes"
+    out_of_scope:
+      - "any change to the hold, drop or release rules themselves"
+    acceptance_criteria:
+      - "a critical alert for an aircraft without a position is held, then shown once its first position arrives"
+      - "no doc or code comment describes a critical exception"
+    required_tests: ["vitest (dispatch)"]
+    expected_artifacts:
+      - frontend/src/features/notifications/lib/dispatch.ts
+      - frontend/src/features/notifications/lib/dispatch.test.ts
+      - planning/SPEC.md
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Follows #391 (slice 133)."
+
+  - id: "135"
+    title: "Alert rule and watchlist ids are never reused"
+    phase: 9
+    branch: "135-monotonic-rule-ids"
+    status: merged
+    depends_on: ["134"]
+    objective: "Issue #390: a rule created after the newest rule was deleted took the deleted rule's id (plain INTEGER PRIMARY KEY hands out max(id)+1) and inherited its per-sighting dedupe key rule:{id}, so it stayed silent for every aircraft the deleted rule had matched in its open sighting. Fix both layers: the engine forgets a deleted rule's keys, and rule and watchlist ids become monotonic."
+    scope:
+      - "alerts/engine.py: set_rules drops rule:{id} keys absent from the new set from every fired set, pending set and the adopted boot-time keys (delete only; an edited rule keeps its id and dedupe); docstring corrected"
+      - "alerts/model.py: rule_key()/RULE_KEY_PREFIX shared by the evaluator, the repository and the engine"
+      - "db/models.py: sqlite_autoincrement=True on AlertRule and Watchlist"
+      - "Alembic revision 0022: rebuild alert_rules and watchlists with AUTOINCREMENT inside rebuild.rebuilding() (foreign keys off outside a transaction, foreign_key_check, restored in a finally); resumable from sqlite_master (already AUTOINCREMENT: no-op; staging plus original: drop staging and restart; staging without original: rename only); sqlite_sequence raised over ids still referenced (alert_triggered dedupe keys, rule watchlist_id conditions); downgrade rebuilds back"
+      - "docs/DATA_MODEL.md §4.2 and the migration table; docs/DEVELOPMENT.md cascade note"
+    out_of_scope:
+      - "alert_matches.id reuse (a held notification can mark a reused match id up to 600 s later): filed separately"
+      - "e2e helper changes: each probe arms a fresh rule, which now always gets a new id"
+    acceptance_criteria:
+      - "deleting the newest rule and creating another gives a new id, and the new rule fires for an aircraft whose open sighting the deleted rule had matched"
+      - "an edited rule keeps its dedupe; a deleted rule's held proposal is dropped rather than failing its foreign key"
+      - "revision 0022 from the 0021 shape keeps every rule, watchlist, entry and match with its id, leaves no dangling reference, runs with foreign keys off and restores them"
+      - "a rerun after an interruption at each step lands on the clean upgrade's schema, rows and sequence marks"
+    required_tests: ["pytest (tests/db/test_migration_0022_monotonic_ids.py, tests/alerts/test_engine.py, tests/alerts/test_service.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/db/migrations/versions/rev_0022_monotonic_rule_and_watchlist_ids.py
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/db/models.py
+      - backend/tests/db/test_migration_0022_monotonic_ids.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Migration-bearing (rev 0022): fermi has alert_matches rows and runs foreign_keys=ON; backup first. Measured 0.22 s for 400,000 matches and 400,000 alert events on a desktop SSD; cost does not scale with the 1.3 GB file."
+
+  - id: "137"
+    title: "Settings metadata skeleton is a named status"
+    phase: 9
+    branch: "137-metadata-skeleton-status"
+    status: merged
+    depends_on: []
+    objective: "The metadata sources loading skeleton carried an aria-label on a role-less div, which ARIA prohibits (axe aria-prohibited-attr), so the Settings accessibility scan failed intermittently whenever it landed before the status request resolved. Give the skeleton role=status so the skeleton is a named status region and the violation goes away (the skeleton children are aria-hidden, so most screen readers will not announce it)."
+    scope:
+      - "frontend/src/features/settings/sections/MetadataSection.tsx: role=status on the pending skeleton grid"
+      - "MetadataSection.test.tsx: assert the skeleton by role and name"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: axe check on the pending state"
+    out_of_scope:
+      - "role-less aria-labelledby on the alert history wrapper (reported, not fixed here)"
+    acceptance_criteria:
+      - "the pending skeleton is a status named 'Loading metadata sources' and axe reports no violations on it"
+    required_tests: ["vitest (MetadataSection, components.a11y)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Fixes #386 (found while proving #383, slice 132)."
+
+  - id: "138"
+    title: "A notification click from another page leaves ?selected= in the Live Map URL"
+    phase: 9
+    branch: "138-selected-url-after-notification"
+    status: merged
+    depends_on: ["133"]
+    objective: "After a notification click from another route the Live Map selected and focused the aircraft but the URL stayed at / without ?selected=<icao>, so a reload or shared link lost the selection (#392). Make the URL carry the selection."
+    scope:
+      - "frontend/src/features/filters/hooks/useLiveMapUrlSync.ts: one combined store-to-URL write replaces useFilterUrlSync and useSelectionUrlSync; the root cause was two functional setSearchParams updaters in the same tick starting from the same stale query string, the last winning (not a race with navigateTo)"
+      - "LiveMapPage mounts the single hook; hook, selection and filter tests retargeted; module docs corrected"
+    out_of_scope:
+      - "useFocusSelectedAircraft.ts and the camera behaviour (#374, desktop overlays)"
+      - "any change to the notification click path in dispatch.ts"
+    acceptance_criteria:
+      - "after a notification click from /analytics the Live Map URL is /?selected=<icao>"
+      - "filter and selection URL round-tripping, replace-not-push and unrelated-param preservation are unchanged"
+    required_tests: ["vitest (filters hooks, LiveMapPage)"]
+    expected_artifacts:
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.ts
+      - frontend/src/features/filters/hooks/useLiveMapUrlSync.navigation.test.tsx
+      - frontend/src/pages/LiveMapPage.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Follows #391 (slice 133). Reproduced first with a createMemoryRouter test that failed before the fix."
+
+  - id: "140"
+    title: "Feeder log matching: recent lossy lines, host-only DNS lines, benign lines"
+    phase: 9
+    branch: "140-feeder-loss-window-dns"
+    status: merged
+    depends_on: ["127"]
+    objective: "Issues #375 and #376, follow-ups of slice 127. #375: readsb's 'Bad connection, dropping data (connection lost N% of data)' reports N as a lifetime share of the connection, so the 1.0% threshold on it was coarse. #376: readsb's host-only 'Name resolution for <host> failed' line was never matched, and 'Ignoring this DNS reply' warned indefinitely as unrecognised. Fable ruling: a per-interval rate is not derivable from readsb's lines (the bytes offered are not logged; the print precision swamps it), so publish no current %; keep adsb_out_loss_pct as the lifetime figure, add a windowed lossy-line count, and degrade on the count or on a rise in N."
+    scope:
+      - "backend/src/flightsite/feeders/ultrafeeder.py: keep the current connection's lossy lines; degraded while connected when >= 2 of them are within LOSSY_RECENT_MS, or the newest is within it and its N rose over the previous lossy line's on the same connection; LOSSY_DEGRADED_PCT removed; detail.adsb_out_lossy_lines_recent added; message names the reason"
+      - "beast_line_matcher selects 'Name resolution for <host> failed:' by host alone (every feed on that host); classify_beast_line classes it closed; it never replaces an established state (held or earlier in the same read), since readsb resolves only for a connector that is not connected"
+      - "'Ignoring this DNS reply' (host and port; an abandoned connect attempt) classed closed"
+      - "new BENIGN kind for 'Attempting connection', 'Unable to set TCP_NODELAY' / 'Unable to set keepalive': ignored without a warning"
+      - "fixtures/readsb_beast_lines.tsv extended from readsb net_io.c at bc57f2dd (cited by line)"
+      - "docs: module docstring, docs/API.md feeder section, ADR-0017 amendment note"
+    out_of_scope:
+      - "any numeric current loss rate"
+      - "frontend changes (detail is rendered generically)"
+      - "the 'port <n>' / host substring matching (a port or host that is a prefix of another): #406"
+    acceptance_criteria:
+      - "a single lossy line, whatever its N, leaves an open output up"
+      - "two lossy lines of the current connection within 15 min, or a recent line whose N rose, read degraded with the reason in the message"
+      - "the read overlap neither double-counts a lossy line nor compares it with itself"
+      - "a host-only DNS failure reads every feed on that host that is not established as down, leaves an open feed on that host up, and leaves other hosts alone"
+      - "an 'Ignoring this DNS reply' line reads a sinkholed feed as down"
+      - "benign lines keep the verdict and log no warning"
+    required_tests: ["pytest tests/feeders"]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Follows #372 (slice 127). readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: dropHalfUntil (:1530-1551) prints N with %4.1f, when now > dropHalfAntiSpam (then +300 s; 10 s --debug net; 2 s --debug flush) and, without those debug flags, the connection is over 10 s old (:1534); Name resolution failure (:626-633) is printed on every failed attempt unless silent_fail, not subject to the connect-error suppression. serviceConnect runs only for a connector that is not connected (:740, :755), so a DNS line never describes a feed held as established: Fable review of PR #403 ruled it must not replace an established state. 'Ignoring this DNS reply' (:662-672) abandons the attempt; Fable ruled it closed, not benign (a sinkholed feed logs nothing else). The rise rule needs a recent newest line (endorsed); the previous line may be outside the window."
+
+  - id: "141"
+    title: "Diagnostics distinguishes a busy read pool"
+    phase: 9
+    branch: "141-diagnostics-busy-pool"
+    status: merged
+    depends_on: ["123"]
+    objective: "Issue #377 (slice 123 review follow-up): /api/v1/diagnostics caught every error around its database reads, so a ReadPoolExhausted read as database.reachable false and was not counted in read_pool_exhaustions; Database.current_revision() bypassed the bounded checkout."
+    scope:
+      - "diagnostics/service.py: catch ReadPoolExhausted before the generic except around the database probe; publish database.busy (reachable stays true, database.status degraded); count READ_POOL_EXHAUSTIONS once per request and log the warning the 503 handler would; skip the metadata read once the pool is found busy and treat a busy metadata read the same way; snapshot counters after the reads"
+      - "api/schemas.py: DiagnosticsDatabase.busy (additive, default false)"
+      - "diagnostics/service.py: the no-metadata-service path returned oldest_success_at, which DiagnosticsMetadata (extra keys forbidden) would reject as a 500; it now returns the schema key set (newest_success_at), tested"
+      - "db/engine.py: current_revision() uses read_session() instead of _read_sessions(), so it honours the bound inside /api/v1 and is unchanged at startup"
+      - "docs/API.md: remove the §2.5 #377 caveat (and its misnamed database_reachable field), document database.busy in §3.11; ADR-0020 decision 9 note updated"
+    out_of_scope:
+      - "a Health page 'busy' label and the busy-state datasets card and status explanation (#404)"
+      - "any change to the 5 s bound or the read pool size"
+    acceptance_criteria:
+      - "with every read connection held, /api/v1/diagnostics answers 200 with database.busy true, database.reachable true, database.status degraded, and read_pool_exhaustions incremented once"
+      - "a database failing for another reason is still reachable false, busy false, down, and not counted"
+      - "current_revision() raises ReadPoolExhausted inside the bound and still reads outside it"
+    required_tests: ["pytest (tests/api/test_read_pool_api.py, tests/diagnostics/test_service.py, tests/diagnostics/test_api.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/diagnostics/service.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/db/engine.py
+      - backend/tests/api/test_read_pool_api.py
+      - backend/tests/diagnostics/test_service.py
+      - docs/API.md
+      - docs/adr/0020-read-statement-budget.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Binding Fable plan review (2026-11-30) rulings for 141 implemented: nested database.busy, counting at the diagnostics catch, current_revision through read_session. Follows #373 (slice 123)."
+
+  - id: "142"
+    title: "Type count on a newly heard type stays live in the detail view"
+    phase: 9
+    branch: "142-live-type-count-display"
+    status: merged
+    depends_on: ["128"]
+    objective: "Issue #380, follow-up to slice 128: the display type count was a snapshot frozen into the metadata cache's view when it was installed, so a type first heard since the last metadata load read 0 until the next reload. Resolve the count at read time from the live per-type map instead, and serve it on the aircraft detail."
+    scope:
+      - "metadata/cache.py: drop AircraftMetadataView.type_count (no frozen display snapshot); add display_type_count(type, aircraft_id): type_count_including when the map covers the airframe, otherwise None plus request_type_count, never a false 0 and never a database read on the caller's task"
+      - "metadata/service.py lookup: no type count copied into the view"
+      - "GET /api/v1/aircraft/{icao}: new nullable type_count resolved per request (history detail query also selects aircraft.id); docs/API.md §3.5"
+      - "frontend Aircraft page History section: '<TYPE> airframes seen here' row, null rendered as Unknown"
+    out_of_scope:
+      - "the live detail panel and the WebSocket aircraft payload (no type count there)"
+      - "/analytics/rarity semantics (still type_stats)"
+      - "rule gating of the alert engine's re-reads (unchanged)"
+    acceptance_criteria:
+      - "with no rare_type rule, a type first heard since the load reads null on the detail, then at least 1 after the re-read the request started"
+      - "a second airframe of the type reads null, then 2, while the first stays covered"
+      - "the frontend renders a null type count as Unknown, never 0"
+    required_tests: ["pytest (tests/api/test_aircraft_history_api.py, tests/metadata/test_cache.py)", "vitest (AircraftDetailPage)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/src/flightsite/api/context.py
+      - backend/src/flightsite/api/serializers.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/api/history.py
+      - frontend/src/features/aircraft-detail/components/LifetimeSection.tsx
+      - docs/API.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #380. Before this slice no API served the view's type_count, so the field is new on the detail rather than a changed value. A detail request for an uncovered airframe starts at most one re-read per type at a time (deduplicated in the cache); once the type's mark covers the airframe the answer is pure memory."
+
+  - id: "143"
+    title: "Settings control for the automatic-update interval"
+    phase: 9
+    branch: "143-settings-auto-update-days"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #381: metadata.auto_update_days could only be changed in config.yaml or through PUT /config. Add the field to the Settings metadata card."
+    scope:
+      - "Settings metadata card: an integer field for metadata.auto_update_days, validated client-side to 0 or 7-365 like the backend; 0 turns automatic updates off"
+      - "pickMetadata / buildMetadataPatch carry the field through the existing config PUT; server field errors surface through fieldErrorsFrom; the metadata status query is invalidated on save so 'next automatic update' refreshes"
+      - "copy explains that 0 = off and advises 0 for installs without internet access; docs/CONFIGURATION.md and docs/PRODUCT.md updated"
+    out_of_scope:
+      - "any backend change (the field, its validation and live apply exist since slice 131)"
+    acceptance_criteria:
+      - "the field shows the stored interval, rejects 6, 366, non-integers and blanks, and accepts 0, 7 and 365"
+      - "saving applies live and refreshes the next-automatic-update line"
+    required_tests: ["vitest (MetadataSection, draft, axe)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/features/settings/lib/draft.ts
+      - frontend/src/features/settings/lib/validation.ts
+      - docs/CONFIGURATION.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #381. Follows slice 131 (PR #379)."
+
+
+  - id: "144"
+    title: "Stream the Mictronics and routes downloads to disk"
+    phase: 9
+    branch: "144-stream-metadata-downloads"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #382, an ADR-0021 unattended risk: Mictronics and the route directory buffered the whole download in memory (caps 200 MB and 128 MB), and scheduled updates now run that unattended on a Pi. Stream both to workdir / ARTIFACT_FILENAME, hashing incrementally, in the pattern OpenSky and FAA already use, keeping MAX_ARTIFACT_BYTES."
+    scope:
+      - "backend/src/flightsite/metadata/sources/_download.py: stream_to_file writes each chunk to disk and the hash as it arrives, enforces the cap, and deletes the partial file on error or cancel"
+      - "mictronics.py and routes.py: download via stream_to_file; the buffering _fetch helpers are removed; version, content_hash and size_bytes are unchanged"
+      - "docs/adr/0021 'Unattended risks': the memory risk is resolved"
+    out_of_scope:
+      - "FAA and OpenSky, which already stream to the workdir"
+      - "the 2 GiB free-space guard (unchanged), validation, transform and the transactional swap"
+    acceptance_criteria:
+      - "neither provider reads a response body whole; each chunk reaches disk before the next is read"
+      - "the size cap still aborts the read as soon as it is crossed"
+      - "a partial file is gone after a transport error, an oversize abort and a cancel; the importer's workdir is gone after a cancelled run"
+      - "artifact bytes, version, hash, validation and transformed records are identical to the buffered implementation's"
+    required_tests: ["pytest (tests/metadata/sources/test_streamed_download.py, test_mictronics.py, test_routes.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/_download.py
+      - backend/src/flightsite/metadata/sources/mictronics.py
+      - backend/src/flightsite/metadata/sources/routes.py
+      - backend/tests/metadata/sources/test_streamed_download.py
+      - docs/adr/0021-scheduled-metadata-updates.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
+
+  - id: "136"
+    title: "WebKit wheel timeout in 08-history-scroll on the Live Map"
+    phase: 9
+    branch: "136-webkit-wheel-flake"
+    status: merged
+    depends_on: ["134"]
+    objective: "Issue #394: tests/08-history-scroll.spec.ts '/ scrolls inside <main>, never the document' intermittently times out in WebKit inside mouse.wheel. On '/', <main> is the full-height map with nothing to scroll, so 40 wheel notches zoom the MapLibre canvas 40 times under software GL. Fix the test structurally."
+    scope:
+      - "e2e/tests/08-history-scroll.spec.ts: the 'a page has one scrollbar' block scrolls <main> to its end through the scroll API instead of the mouse wheel"
+    out_of_scope:
+      - "any app change; the 'long pages scroll to their end' wheel tests are unchanged"
+    acceptance_criteria:
+      - "the block still asserts the document never overflows, before and after <main> is scrolled to its end"
+      - "no mouse.wheel on the Live Map in that block"
+      - "the 'a page has one scrollbar' block of 08-history-scroll.spec.ts passes on WebKit under --repeat-each 60 in CI (660 passed, run 46537731213)"
+    required_tests: ["e2e (08-history-scroll, WebKit repeat run in CI)"]
+    expected_artifacts:
+      - e2e/tests/08-history-scroll.spec.ts
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #394."
+
+  - id: "139"
+    title: "'Only if off-screen' focus accounts for the desktop overlays"
+    phase: 9
+    branch: "139-desktop-overlays-in-view"
+    status: merged
+    depends_on: ["138"]
+    objective: "Keyboard cycling and Interesting-list clicks move the map only when the selected aircraft is off screen, but an aircraft hidden under the desktop detail panel or the Interesting panel counted as in view (#374). Subtract the overlay rectangles from the in-view area, and centre a plain focus in the area the detail panel leaves uncovered."
+    scope:
+      - "frontend/src/features/map/aircraft/mapOverlays.ts: overlays mark themselves with data-map-overlay and are measured with getBoundingClientRect against the map container; the detail panel's last-known width (default 400 px) stands in when it is not mounted yet"
+      - "useFocusSelectedAircraft.ts: isInView excludes the overlay rectangles; a desktop focus is offset by [-detailWidth/2, 0] (never padding); measured synchronously from the store subscription, no rAF"
+      - "AircraftDetailPanel (floating) and InterestingPanel carry the data attribute; docs/PRODUCT.md"
+    out_of_scope:
+      - "the phone layout (sheet logic unchanged)"
+      - "any camera offset for the Interesting panel"
+    acceptance_criteria:
+      - "an aircraft under the detail panel or the Interesting panel counts as off screen"
+      - "a first selection, before the detail panel is mounted, still accounts for it"
+      - "a desktop focus is centred in the uncovered area with an offset; the phone path is unchanged"
+    required_tests: ["vitest (useFocusSelectedAircraft)"]
+    expected_artifacts:
+      - frontend/src/features/map/aircraft/mapOverlays.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.test.tsx
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #374. Follows slice 138."
+
 
 
 

@@ -514,7 +514,7 @@ in code. At 80k rows this needs no R*Tree dependency.
 
 ```sql
 CREATE TABLE watchlists (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,   -- migration 0022: ids never reused
   name        TEXT NOT NULL UNIQUE,
   description TEXT,
   created_ms  INTEGER NOT NULL
@@ -546,7 +546,7 @@ migrates explicitly.
 
 ```sql
 CREATE TABLE alert_rules (
-  id              INTEGER PRIMARY KEY,
+  id              INTEGER PRIMARY KEY AUTOINCREMENT,  -- migration 0022: ids never reused
   name            TEXT NOT NULL,
   description     TEXT,
   severity        TEXT NOT NULL CHECK (severity IN
@@ -572,6 +572,25 @@ migration:** the v1 key set is a strict subset of v2's, so a stored `"version": 
 document is upgraded on read by bumping the number alone and evaluates identically; its
 text is rewritten as v2 only when the rule is next saved. A `squawk_in` rule is an
 ordinary rule beside the built-in emergency detection, never a replacement for it.
+
+**Ids are never reused** (slice 135, issue #390, migration 0022). A rule id keys state
+that outlives the rule: the alert engine's per-sighting dedupe key `rule:{id}` and the
+activity feed's `alert_triggered:{rule_id}:{sighting_id}` dedupe key. A watchlist id is
+held in a rule's `conditions_json` (`watchlist_id`) after the watchlist is deleted. With
+a plain `INTEGER PRIMARY KEY`, SQLite hands out `max(id) + 1`, so a rule created after
+the newest was deleted took its id and inherited its dedupe: it stayed silent for every
+aircraft the deleted rule had matched in its open sighting. Both tables are therefore
+`AUTOINCREMENT`, and the engine also drops a deleted rule's `rule:{id}` keys when the
+rule set reloads (an edited rule keeps its id and its dedupe).
+
+Migration 0022 rebuilds both tables (copy, drop, rename) with foreign keys suspended
+and checked afterwards (`alert_matches.rule_id` and the cascading
+`watchlist_entries.watchlist_id` reference them), and it is resumable from any
+interrupted step. It raises each table's `sqlite_sequence` mark to cover ids freed
+before the upgrade that are still referenced: the largest rule id named by an
+`alert_triggered` dedupe key, and the largest `watchlist_id` in any rule's conditions.
+Its cost scales with `alert_matches` and the alert activity events, not with the file:
+400,000 of each upgrade in about 0.2 s on a desktop SSD.
 
 ### 4.3 `alert_matches` — slice 038
 
@@ -1338,3 +1357,4 @@ field names; ingest normalizes before anything is persisted.
 | 086 | `aircraft` gains `emitter_category` (rev 0019 — one nullable `TEXT` column by plain `ADD COLUMN`, no rebuild, no data movement; the downgrade drops it the same way) |
 | 087 | `range_by_bearing_band_daily` (rev 0020 — one new `WITHOUT ROWID` table, no backfill and no data movement; history starts on upgrade; §6.3.1) |
 | 126 | no table: rev 0021 is a data migration deleting the false rarity `alert_matches` of issue #360 with their activity and sighting events, recomputing `sightings.max_alert_severity` and marking the rollups for rebuild (§4.3.1) |
+| 135 | `alert_rules`, `watchlists` become `AUTOINCREMENT` so ids are never reused (rev 0022 — a **rebuild of both tables** with foreign keys suspended and checked, resumable, `sqlite_sequence` raised over ids still referenced; §4.2) |

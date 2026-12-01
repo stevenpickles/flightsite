@@ -6,7 +6,7 @@
  * than an implicit "everything," and sharing a filtered view's link stays
  * short.
  *
- * Pure `URLSearchParams` in and out: `hooks/useFilterUrlSync.ts` is the
+ * Pure `URLSearchParams` in and out: `hooks/useLiveMapUrlSync.ts` is the
  * only thing that touches `react-router`'s `useSearchParams`, so this half
  * is unit-testable without a router.
  */
@@ -67,7 +67,7 @@ function parseList(value: string | null): string[] {
 
 /** Builds the query-string representation of `filters` — only the fields
  * that differ from `DEFAULT_FILTERS`. Any other params already in the URL
- * are the caller's concern (`useFilterUrlSync` merges rather than
+ * are the caller's concern (`useLiveMapUrlSync` merges rather than
  * replaces wholesale). */
 export function serializeFiltersToSearchParams(
   filters: LiveFilters,
@@ -168,6 +168,6 @@ export function parseFiltersFromSearchParams(
 }
 
 /** All keys `serializeFiltersToSearchParams` may write — used by
- * `useFilterUrlSync` to strip stale filter params from the URL before
+ * `useLiveMapUrlSync` to strip stale filter params from the URL before
  * writing the current set, without disturbing any unrelated param. */
 export const FILTER_URL_KEYS: readonly string[] = Object.values(KEYS);

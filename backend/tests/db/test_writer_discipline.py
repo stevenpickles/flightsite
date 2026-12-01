@@ -15,6 +15,7 @@ from sqlalchemy import func, select, text
 
 from flightsite.db import Database, Meta
 from flightsite.db.clock import utc_now_ms
+from tests.db.harness import HEAD_FREELIST_PAGES
 
 
 async def _count_rows(database: Database) -> int:
@@ -136,7 +137,9 @@ async def test_a_maintenance_connection_takes_the_writer_lock(
     """
     async with migrated_database.maintenance_connection() as connection:
         assert migrated_database.writer_busy is True
-        assert (await connection.exec_driver_sql("PRAGMA freelist_count")).scalar_one() == 0
+        # Only the pages revision 0022's rebuilds free (HEAD_FREELIST_PAGES).
+        freelist = (await connection.exec_driver_sql("PRAGMA freelist_count")).scalar_one()
+        assert freelist == HEAD_FREELIST_PAGES
 
     assert migrated_database.writer_busy is False
 

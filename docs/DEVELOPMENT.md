@@ -469,7 +469,9 @@ Every FlightSite connection — the app writer, the readers, and the engine
 `DROP TABLE` is an implicit `DELETE` of every row, each checked against every child
 table that references it. On a table with unindexed children that is a full scan per
 parent row, and it fails anyway with `FOREIGN KEY constraint failed`. This took down a
-v0.6.0 upgrade (issue #178).
+v0.6.0 upgrade (issue #178). A child declared `ON DELETE CASCADE` is worse: the drop
+succeeds and silently deletes every child row (`watchlist_entries` under `watchlists`,
+revision 0022).
 
 A rebuild therefore goes through `flightsite.db.migrations.rebuild.rebuilding()`, which:
 
@@ -485,6 +487,12 @@ A rebuild therefore goes through `flightsite.db.migrations.rebuild.rebuilding()`
    raised.
 
 The same applies to `downgrade()`, which rebuilds the same table.
+
+A rebuild leaves the old table's pages on the freelist (the database runs with
+`auto_vacuum=NONE`, and a migration never runs `VACUUM`). A revision that allocates or
+frees pages on an empty database must update `HEAD_FREELIST_PAGES` in
+`backend/tests/db/harness.py`, which the dead-space tests assert exactly (revision 0022
+leaves 2).
 
 ### Measure migrations against populated data
 

@@ -108,7 +108,10 @@ export function NotificationsSection({ config }: NotificationsSectionProps) {
               Enable browser notifications
             </span>
             <span className="text-xs text-muted-foreground">
-              Once per sighting per matched alert rule (SPEC §48).
+              Once per sighting per matched alert rule (SPEC §48). An alert for
+              an aircraft with no position yet waits for its first one, so
+              clicking the notification shows the aircraft, whatever the alert's
+              severity.
             </span>
           </span>
         </label>

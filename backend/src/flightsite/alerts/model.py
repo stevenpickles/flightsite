@@ -812,6 +812,15 @@ class AlertSubject:
         return self.ground_state is GroundState.ON_GROUND
 
 
+#: The prefix of a user rule's dedupe key, ``rule:{id}``.
+RULE_KEY_PREFIX: Final = "rule:"
+
+
+def rule_key(rule_id: int) -> str:
+    """The dedupe key of a match produced by the user rule ``rule_id``."""
+    return f"{RULE_KEY_PREFIX}{rule_id}"
+
+
 @dataclass(frozen=True, slots=True)
 class MatchProposal:
     """One thing that matched, before anything has been deduplicated or stored.
@@ -921,6 +930,7 @@ __all__ = [
     "MIN_ALTITUDE_FT",
     "MIN_AREA_VERTICES",
     "READABLE_CONDITIONS_VERSIONS",
+    "RULE_KEY_PREFIX",
     "V2_CONDITION_KEYS",
     "AlertRuleRecord",
     "AlertSubject",
@@ -934,4 +944,5 @@ __all__ = [
     "RuleConditions",
     "StoredAlertMatch",
     "compile_glob",
+    "rule_key",
 ]

@@ -24,10 +24,11 @@ from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final
 
+import structlog
 from sqlalchemy import func, select
 
 from flightsite import __version__
-from flightsite.counters import CounterRegistry
+from flightsite.counters import READ_POOL_EXHAUSTIONS, CounterRegistry
 from flightsite.counters import counters as default_counters
 from flightsite.db import (
     ActivityEvent,
@@ -36,6 +37,7 @@ from flightsite.db import (
     Airport,
     AlertMatch,
     Database,
+    ReadPoolExhausted,
     ReceiverMetricRaw,
     Sighting,
     SightingTrack,
@@ -58,6 +60,8 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from fastapi import FastAPI
 
     from flightsite.config.models import Settings
+
+logger = structlog.get_logger(__name__)
 
 #: Overall roll-up states, worst last. The UI renders a single banner from this
 #: so a user does not have to read every card to learn something is wrong.
@@ -419,11 +423,22 @@ def _recovery_section(app: FastAPI) -> tuple[dict[str, Any], str]:
     return (section, STATUS_DEGRADED if report.anomalies else STATUS_OK)
 
 
+def _unread_metadata_section() -> dict[str, Any]:
+    """The metadata section when no read was made.
+
+    Used when the app has no metadata service, and when the read pool was busy
+    (#377). In the busy case it is unknown, not empty of sources:
+    ``database.busy`` on the same payload says why. The key set matches the
+    read section's and ``DiagnosticsMetadata`` (§2.7).
+    """
+    return {"sources": [], "newest_success_at": None, "age_s": None}
+
+
 async def _metadata_section(app: FastAPI, now: datetime) -> tuple[dict[str, Any], str]:
     """SPEC §67: metadata database age, per source and overall."""
     service = _state(app, "metadata")
     if service is None:
-        return ({"sources": [], "oldest_success_at": None, "age_s": None}, STATUS_OK)
+        return (_unread_metadata_section(), STATUS_OK)
 
     records: Sequence[Any] = await service.statuses()
     sources: list[dict[str, Any]] = []
@@ -779,7 +794,6 @@ async def collect_diagnostics(
     moment = now or datetime.now(UTC)
     registry = counters if counters is not None else default_counters
     buffer = ring if ring is not None else default_error_ring
-    counter_values = registry.snapshot()
 
     settings: Settings | None = _state(app, "settings")
     database: Database | None = _state(app, "database")
@@ -801,6 +815,7 @@ async def collect_diagnostics(
     }
     row_counts: dict[str, int | None] = {}
     database_reachable = True
+    exhausted: ReadPoolExhausted | None = None
 
     if database is not None:
         try:
@@ -817,6 +832,11 @@ async def collect_diagnostics(
             }
             row_counts = await _row_counts(database)
             schema_revision = await database.current_revision()
+        except ReadPoolExhausted as exc:
+            # #377: every read connection stayed busy for this request's
+            # checkout bound. That is not an unreachable database, so it is
+            # reported (below) as busy, not down.
+            exhausted = exc
         except Exception:
             # An unreadable database is itself a diagnostic, and the rest of
             # the page is still worth rendering.
@@ -826,15 +846,45 @@ async def collect_diagnostics(
     maintenance, maintenance_status = _maintenance_section(app)
     quick_check, quick_check_status = _quick_check_section(app)
     recovery, recovery_status = _recovery_section(app)
-    metadata, metadata_status = await _metadata_section(app, moment)
+    # A pool the probe just found busy is not asked again: a second wait would
+    # double this request's time for the same answer.
+    metadata, metadata_status = _unread_metadata_section(), STATUS_OK
+    if exhausted is None:
+        try:
+            metadata, metadata_status = await _metadata_section(app, moment)
+        except ReadPoolExhausted as exc:
+            exhausted = exc
+
+    database_busy = exhausted is not None
+    if exhausted is not None:
+        # The app's 503 handler never sees an exhaustion caught here, so this
+        # request counts and logs it the way that handler would: once.
+        registry.increment(READ_POOL_EXHAUSTIONS)
+        logger.warning(
+            "read_pool_exhausted",
+            method="GET",
+            path="/api/v1/diagnostics",
+            waited_s=round(exhausted.waited_s, 3),
+            timeout_s=exhausted.timeout_s,
+        )
+    # Snapshot after the reads, so an exhaustion just counted is already in
+    # this payload's ``counters``.
+    counter_values = registry.snapshot()
     feeders, feeders_status = _feeders_section(app)
     sdr_watchdog = await _sdr_watchdog_section(app, moment)
 
+    # A busy pool is degraded, not down: the database is there and answering
+    # other readers; this request just found no connection free in time.
+    probe_status = STATUS_OK
+    if not database_reachable:
+        probe_status = STATUS_DOWN
+    elif database_busy:
+        probe_status = STATUS_DEGRADED
     database_status = _worst(
         quick_check_status,
         maintenance_status,
         recovery_status,
-        STATUS_OK if database_reachable else STATUS_DOWN,
+        probe_status,
     )
 
     payload: dict[str, Any] = {
@@ -850,6 +900,7 @@ async def collect_diagnostics(
         "database": {
             "status": database_status,
             "reachable": database_reachable,
+            "busy": database_busy,
             "quick_check": quick_check,
             "storage": storage,
             "row_counts": row_counts,

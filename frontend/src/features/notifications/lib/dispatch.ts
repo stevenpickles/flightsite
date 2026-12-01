@@ -35,13 +35,30 @@
  * parked on any FlightSite route — Analytics, Settings, the map — which is
  * the case SPEC §48 describes: a tab left open and then backgrounded. Only
  * the setup wizard, which renders outside the shell, delivers nothing.
+ *
+ * **Waiting for a position** (roadmap slice 133, SPEC §48 owner amendment of
+ * 2026-11-30). An aircraft alert whose aircraft the map cannot show yet — a
+ * Mode S-only contact with no position, current or last known — is not shown
+ * at once: it is held (`lib/pending.ts`) and shown when the first position
+ * arrives, so a click always lands on the aircraft. If its sighting ends
+ * without one, the notification is never shown; the alert itself is still
+ * recorded and listed as before. This applies to every severity, critical
+ * included (owner amendment, SPEC §48); the one exception is receiver
+ * self-alerts, which have no aircraft and are never held.
  */
 
 import {
   composeAlertNotification,
   composeSelfAlertNotification,
 } from "@/features/notifications/lib/compose";
-import { claimNotification } from "@/features/notifications/lib/dedupe";
+import {
+  claimNotification,
+  hasNotified,
+} from "@/features/notifications/lib/dedupe";
+import {
+  canShowOnMap,
+  holdUntilPositioned,
+} from "@/features/notifications/lib/pending";
 import { canNotify } from "@/features/notifications/lib/permission";
 import {
   useNotificationStore,
@@ -66,6 +83,7 @@ export type DispatchOutcome =
   | "muted"
   | "duplicate"
   | "blocked"
+  | "held"
   | "failed"
   | "delivered";
 
@@ -96,10 +114,13 @@ function notificationApi(): typeof Notification | null {
  * The focus request is what issue #358 added. Before it, the click selected
  * the aircraft and left the camera wherever it was: an alert is usually for
  * an aircraft the user is *not* looking at, so the highlighted marker was
- * typically off screen. And the rules that fire at sighting open (first-ever,
- * locally rare) often fire before the decoder has a position at all — the
- * map then flies there when the first one arrives, and meanwhile draws the
- * sighting's last known position if it has one (`map/aircraft/lastKnown.ts`).
+ * typically off screen. The rules that fire at sighting open (first-ever,
+ * locally rare) often fire before the decoder has a position at all; since
+ * slice 133 those notifications wait for one (see the module comment), so by
+ * the time such a notification can be clicked there is somewhere to fly. The
+ * map still flies to the first position if it arrives after the click, and
+ * meanwhile draws the sighting's last known position if it has one
+ * (`map/aircraft/lastKnown.ts`).
  */
 function focusAircraft(icao: string | null, path: string): void {
   try {
@@ -148,16 +169,71 @@ function reportNotified(matchId: number | null): void {
 }
 
 /**
+ * The body of a notification shown after being held for a position, with a
+ * last line saying when the alert was actually raised. A notification reads
+ * as "this is happening now"; one held for a couple of minutes (the usual case
+ * for an alert that fires at sighting open, before the first position) should
+ * say that it is not.
+ *
+ * A clock time, not an age: the text is frozen once shown, so "2m ago" would
+ * keep saying so in the notification centre an hour later, and an age would
+ * also mix the browser's clock with the receiver's. The time is in the
+ * receiver's configured timezone (§3.2), like every other time FlightSite
+ * shows, or the browser's own until the live picture has said which that is.
+ * An unparseable `at` leaves the body as it was.
+ */
+function withAlertTime(body: string, at: string): string {
+  const raised = new Date(at);
+  if (Number.isNaN(raised.getTime())) {
+    return body;
+  }
+  const timezone = useLiveAircraftStore.getState().receiver?.timezone;
+  let clock: string;
+  try {
+    clock = new Intl.DateTimeFormat(undefined, {
+      timeZone: timezone,
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(raised);
+  } catch {
+    // An IANA name this browser does not know: its own zone is the honest
+    // fallback for a wall-clock time.
+    clock = new Intl.DateTimeFormat(undefined, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    }).format(raised);
+  }
+  const line = `Alert raised ${clock}`;
+  return body === "" ? line : `${body}\n${line}`;
+}
+
+/**
  * Delivers one activity event as a notification if it should be, and reports
  * what happened.
+ *
+ * `released` is set only by the hold in `lib/pending.ts`, when it hands back
+ * an event it held for a position: the body then also says at what time the
+ * alert was raised.
  *
  * The gates run cheapest-first and, deliberately, **dedupe last among the
  * checks that consume it**: an event the user has muted or has no permission
  * for does not claim its id, so nothing is silently swallowed by a preference
  * that changes a moment later.
+ *
+ * A **held** event (no position yet, see the module comment) has not claimed
+ * its id either, and is not counted anywhere: it is not delivered, and it is
+ * not *suppressed* in the Settings sense — that counter means "the browser
+ * would not let FlightSite show something the user wanted", and a hold is the
+ * owner's own delivery rule. When it is released, `lib/pending.ts` calls back
+ * into this function, so every gate above is re-checked at the moment of
+ * showing; one that is dropped instead (its sighting ended with no position)
+ * is likewise counted nowhere and never reported as notified.
  */
 export function dispatchAlertNotification(
   event: ActivityEvent,
+  released: boolean = false,
 ): DispatchOutcome {
   const store = useNotificationStore.getState();
   const units = useLiveAircraftStore.getState().receiver?.units ?? "aviation";
@@ -193,13 +269,24 @@ export function dispatchAlertNotification(
     return "blocked";
   }
 
+  if (hasNotified(event.id)) {
+    return "duplicate";
+  }
+
+  if (content.icao !== null && !canShowOnMap(content.icao)) {
+    holdUntilPositioned(content.icao, event, (ready) => {
+      dispatchAlertNotification(ready, true);
+    });
+    return "held";
+  }
+
   if (!claimNotification(event.id)) {
     return "duplicate";
   }
 
   try {
     const notification = new api(content.title, {
-      body: content.body,
+      body: released ? withAlertTime(content.body, event.at) : content.body,
       tag: content.tag,
     });
     notification.onclick = () => {

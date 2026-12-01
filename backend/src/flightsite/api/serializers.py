@@ -942,7 +942,7 @@ def aircraft_history_row_payload(row: RowMapping) -> dict[str, Any]:
 
 
 def aircraft_detail_payload(
-    row: RowMapping, *, live: bool, now_ms: int | None = None
+    row: RowMapping, *, live: bool, now_ms: int | None = None, type_count: int | None = None
 ) -> dict[str, Any]:
     """One aircraft's full detail — ``docs/API.md`` §3.5: identity, metadata
     with provenance, classification, and the SPEC §53 lifetime block.
@@ -957,6 +957,10 @@ def aircraft_detail_payload(
             showing a live section it has no data for.
         now_ms: the instant an open sighting's elapsed time is measured
             against — see :func:`lifetime_payload`.
+        type_count: unique airframes of this type the receiver has recorded,
+            resolved by the caller at request time
+            (:meth:`~flightsite.metadata.cache.MetadataCache.display_type_count`);
+            ``None`` when the type or its count is unknown (issue #380).
     """
     classification, classification_source = _classification_from_row(row)
     provenance = _resolved_provenance_from_row(row)
@@ -977,6 +981,7 @@ def aircraft_detail_payload(
         "owner": row["owner"],
         "classification": classification,
         "emitter_category": row["emitter_category"],
+        "type_count": type_count,
         "live": live,
         "lifetime": lifetime_payload(row, now_ms=now_ms),
         "provenance": provenance,

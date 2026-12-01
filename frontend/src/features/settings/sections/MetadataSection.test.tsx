@@ -218,7 +218,7 @@ describe("MetadataSection", () => {
     // Skeleton cards, not "no sources are registered" (empty sources and
     // unknown sources must not render identically).
     expect(
-      screen.getByLabelText("Loading metadata sources"),
+      screen.getByRole("status", { name: "Loading metadata sources" }),
     ).toBeInTheDocument();
 
     resolveStatus(
@@ -446,6 +446,86 @@ describe("MetadataSection — the opt-in OpenSky source (ADR-0013)", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("metadata-opensky-toggle")).toBeChecked();
+    });
+  });
+
+  describe("automatic update interval (slice 143)", () => {
+    function daysInput() {
+      return screen.findByRole("textbox", {
+        name: /automatic update interval/i,
+      });
+    }
+
+    it("shows the stored interval and explains 0 and offline installs", async () => {
+      installConfigApiMock({
+        config: { metadata: { opensky_enabled: false, auto_update_days: 14 } },
+      });
+      renderSection(
+        defaultFlightSiteConfig({
+          metadata: { opensky_enabled: false, auto_update_days: 14 },
+        }),
+      );
+
+      expect(await daysInput()).toHaveValue("14");
+      expect(
+        screen.getByText(/enter 0 to turn automatic updates off/i),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/without internet access, set 0/i),
+      ).toBeInTheDocument();
+    });
+
+    it.each([
+      ["0", true],
+      ["7", true],
+      ["365", true],
+      ["6", false],
+      ["366", false],
+      ["10.5", false],
+      ["abc", false],
+      ["", false],
+    ])("validates %j (valid: %s)", async (value, valid) => {
+      installConfigApiMock();
+      const user = userEvent.setup();
+      renderSection();
+
+      const input = await daysInput();
+      await user.clear(input);
+      if (value !== "") {
+        await user.type(input, value);
+      }
+
+      expect(input).toHaveAttribute("aria-invalid", valid ? "false" : "true");
+      expect(screen.getByRole("button", { name: /save/i })).toHaveProperty(
+        "disabled",
+        !valid || value === "30",
+      );
+    });
+
+    it("saves the new interval and refreshes the metadata status", async () => {
+      const mock = installConfigApiMock();
+      const user = userEvent.setup();
+      renderSection();
+
+      const input = await daysInput();
+      await user.clear(input);
+      await user.type(input, "0");
+      const statusReads = () =>
+        mock.fetchMock.mock.calls.filter(
+          ([url]) => String(url) === "/api/internal/metadata/status",
+        ).length;
+      const before = statusReads();
+      await user.click(screen.getByRole("button", { name: /save/i }));
+
+      await waitFor(() => {
+        expect(mock.getCurrentConfig().config.metadata.auto_update_days).toBe(
+          0,
+        );
+      });
+      await waitFor(() => {
+        expect(statusReads()).toBeGreaterThan(before);
+      });
+      expect(await daysInput()).toHaveValue("0");
     });
   });
 

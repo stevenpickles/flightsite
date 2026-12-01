@@ -170,10 +170,9 @@ request succeeds once a connection is free, so clients keep their normal retry. 
 are not bounded this way; they wait for a connection as long as the pool allows. Before
 slice 123 a saturated pool surfaced, after 30 s, as an unmapped `500`.
 
-One exception for now: `GET /api/v1/diagnostics` (§3.11) catches every failure of its
-database probe, so a busy pool shows there as `database_reachable: false` with a `200`
-rather than as this `503`, until issue
-[#377](https://github.com/stevenpickles/flightsite/issues/377) is resolved.
+`GET /api/v1/diagnostics` (§3.11) reports a busy pool in its body rather than as this
+`503`: it still answers `200` and sets `database.busy: true`, with `database.reachable`
+left `true` (slice 141). It is counted in `counters.read_pool_exhaustions` the same way.
 
 ### 2.6 Provenance representation
 
@@ -476,6 +475,17 @@ Both the list rows and the detail carry `emitter_category` (slice 086): the last
 emitter category the airframe transmitted (`A0`–`D7`, §3.3 lists them), or `null` if
 it never sent one. It is decoder-reported, so it has no `provenance` entry, and it
 answers "what is this" for an airframe no metadata registry describes.
+
+The detail also carries `type_count` (slice 142, issue #380): how many unique airframes
+of its `aircraft_type` this receiver has recorded, this one included (SPEC §44 type
+rarity). It is read from the metadata cache's live per-type map when the request is
+served, never from a figure frozen when the aircraft was resolved, so a type first heard
+since the last metadata load does not read `0`. It is `null` when the type is unknown,
+and for the short while the map does not yet count this airframe: that request starts
+a background re-read of the type, and a later request (the page's own refresh) has the
+count. It is the same count a `rare_type` alert condition uses; `GET /analytics/rarity`
+reads `type_stats`, which trails a newly heard airframe by one rollup pass
+(`docs/DATA_MODEL.md` §6.5).
 
 **Search: `q`** (slice 083). Finds airframes whose **ICAO address, registration, any
 callsign it has flown, ICAO type designator or operator name** starts with `q`:
@@ -1141,8 +1151,10 @@ asserted by that client, once, immediately after the notification was constructe
 (`POST /api/internal/alerts/matches/{id}/notified`, §5) — never by the server when it
 broadcasts the event. A frame accepted by a socket is not a notification a person
 saw: permission may be denied, the severity may be muted, the tab may already have
-shown that event. A match that was recorded but never notified therefore stays
-`false`, which is the honest answer rather than a missing one.
+shown that event, or — since slices 133–134 (SPEC §48 owner amendment, 2026-11-30) — the
+client may be holding a notification (of any severity) until the aircraft has a position,
+and drops it if the sighting ends without one. A match that was recorded but never
+notified therefore stays `false`, which is the honest answer rather than a missing one.
 
 The `alert_triggered` and `emergency_squawk` activity events carry `match_id` on
 their payload — the `alert_matches` row the event is about. It is what lets a client
@@ -1212,6 +1224,17 @@ Two contract details worth knowing:
   `503 read_pool_exhausted` (§2.5) because every read connection stayed busy for one
   of the request's reads for its whole 5 s checkout bound. A rising value means the read pool is saturated; the
   warning log line names the method, the path (never the query string) and the wait.
+  Since slice 141 it also counts, once per request, a diagnostics request that found the
+  pool busy (below).
+- `database.busy` (slice 141) is `true` when this request's database reads found every
+  read connection busy for the whole 5 s checkout bound. The endpoint still answers
+  `200`. `database.reachable` stays `true`: the database is there and serving other
+  readers. `database.status` is `degraded`, not `down`. A read that was not made
+  publishes its unknown value for this response: `storage` fields `null`, `row_counts`
+  empty, `versions.schema_revision` `null`, and `metadata` with no sources. Once the probe finds the
+  pool busy, the metadata read is skipped, so the request waits one bound, not two. A
+  database that fails for any other reason is `reachable: false`, `busy: false` and
+  `down`, as before.
 - `self_alerts` (slice 088) reports each receiver self-alert condition and what is
   active now — thresholds, states and timestamps only:
 
@@ -1477,18 +1500,30 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   ultrafeeder's `LOGLEVEL` stops it logging the next one). The feeder is then judged
   on MLAT and `message` says so; `since` keeps the last transition's time.
   Only readsb's "Connection established" and its real close/failure lines (remote
-  disconnect, send error or timeout, failed or timed-out connect) set `connected` and
-  `since`; any other matched line leaves them as they were. readsb's periodic
-  "Bad connection, dropping data (connection lost N% of data)" warning is on an open
-  connection and never makes the feed `down` (slice 127, issue #369): `N` — cumulative
-  since that connection opened — is reported as `detail.adsb_out_loss_pct`, and the
-  feeder reads `degraded` ("ADS-B output dropping data (N% lost since it connected)")
-  while such a line is at most 15 minutes old and `N` is at least 1.0. `N` is a
-  lifetime share of the connection, not a current rate: on a long-lived connection a
-  fresh, severe episode may never reach 1.0% and reads `up` (ten minutes of half-drop
-  on a two-day connection is about 0.2%); a connection that lost data early reads
-  `degraded` for 15 minutes on any later two-second hiccup; a young connection
-  overstates its loss.
+  disconnect, send error or timeout, failed or timed-out connect, an abandoned attempt
+  on an "Ignoring this DNS reply" answer such as a 0.0.0.0 sinkhole, and "Name
+  resolution for <host> failed") set `connected` and `since`; any other matched line
+  leaves them as they were. The name-resolution line names no port, so it is matched
+  for every configured feed on that host (slice 140, issue #376). readsb resolves only
+  for a connector that is not connected, so the line never replaces an established
+  state, which means it belongs to a sibling feed on the same host. It closes a feed
+  whose state is unknown or already closed. readsb's known notes that say nothing
+  about the state ("Attempting connection", "Unable to set TCP_NODELAY" / "Unable to
+  set keepalive") are ignored without a warning.
+  readsb's "Bad connection, dropping data (connection lost N% of data)" warning is on
+  an open connection and never makes the feed `down` (slice 127, issue #369). `N` is a
+  lifetime share of the connection, cumulative since it opened, and is reported as
+  `detail.adsb_out_loss_pct`. No current loss rate is published: readsb writes the
+  warning at most once per 300 s at 0.1% precision and does not log the bytes offered
+  between two warnings, so one cannot be derived (slice 140, issue #375).
+  `detail.adsb_out_lossy_lines_recent` counts the connection's warnings in the last 15
+  minutes. While the connection is up, the feeder reads `degraded` when at least two
+  of its warnings are at most 15 minutes old ("ADS-B output dropping data (2 warnings
+  in the last 15 min; N% lost since it connected)"), or when the newest is at most 15
+  minutes old and its `N` is higher than the previous warning's on the same connection
+  ("ADS-B output dropping data (the share lost since it connected rose from A% to
+  B%)"). A single warning, whatever its `N`, leaves the feed `up`. A close or a new
+  connection forgets the old connection's warnings.
   An MLAT client with zero peers reads `degraded` only after three consecutive polls,
   and never `down`. `mlat.good_sync_pct` is a percentage, 0–100, over the client's
   last hour.

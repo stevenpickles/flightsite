@@ -448,8 +448,13 @@ class Database:
             await migrate.downgrade(self._writer_engine, revision)
 
     async def current_revision(self) -> str | None:
-        """The Alembic revision stamped in the database, or ``None`` if unstamped."""
-        async with self._read_sessions() as session:
+        """The Alembic revision stamped in the database, or ``None`` if unstamped.
+
+        Goes through :meth:`read_session`, so inside an ``/api/v1`` request it
+        honours the bounded checkout (#377) and can raise
+        :exc:`ReadPoolExhausted`; at startup it waits on the pool as before.
+        """
+        async with self.read_session() as session:
             connection = await session.connection()
             return await connection.run_sync(migrate.current_revision)
 

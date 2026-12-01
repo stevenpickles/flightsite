@@ -124,7 +124,6 @@ from __future__ import annotations
 
 import csv
 import gzip
-import hashlib
 import re
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -140,6 +139,7 @@ from flightsite.metadata.records import (
     normalize_text,
     normalize_year,
 )
+from flightsite.metadata.sources._download import stream_to_file
 
 #: The single artifact this provider downloads — see the module docstring's
 #: "Choice of artifact" for why this one, of the three upstream offers.
@@ -160,8 +160,9 @@ ARTIFACT_FILENAME: Final = "aircraft.csv.gz"
 DEFAULT_TIMEOUT_S: Final = 30.0
 
 #: Hard ceiling on the downloaded artifact. A real snapshot is a few MB; this
-#: is generous headroom against upstream growth while still bounding memory
-#: for a homelab Pi against a misbehaving or compromised endpoint.
+#: is generous headroom against upstream growth while still bounding the disk
+#: a misbehaving or compromised endpoint can fill. The download is streamed to
+#: disk, so memory is one chunk whatever this is.
 MAX_ARTIFACT_BYTES: Final = 200 * 1024 * 1024
 
 #: gzip's two-byte magic number, checked before attempting to decompress.
@@ -298,22 +299,6 @@ def _sample_rows(path: Path, limit: int) -> list[list[str]]:
     return rows
 
 
-async def _fetch(client: httpx.AsyncClient, url: str) -> bytes:
-    """GET ``url``, streamed and capped at :data:`MAX_ARTIFACT_BYTES`."""
-    async with client.stream("GET", url) as response:
-        response.raise_for_status()
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in response.aiter_bytes():
-            total += len(chunk)
-            if total > MAX_ARTIFACT_BYTES:
-                raise MictronicsDownloadError(
-                    f"aircraft database exceeds {MAX_ARTIFACT_BYTES} bytes"
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
-
-
 class MictronicsProvider:
     """:class:`~flightsite.metadata.provider.MetadataProvider` over this
     upstream's ``aircraft.csv.gz``.
@@ -346,21 +331,31 @@ class MictronicsProvider:
         tying a set of resolved rows back to the bytes that produced them" —
         and it doubles as the version, so an unchanged snapshot re-imports as
         a visible no-op in ``metadata_sources.dataset_version``.
+
+        Streamed to disk and hashed chunk by chunk (slice 144), never held
+        whole in memory: scheduled updates run this unattended on a Pi
+        (ADR-0021). A partial file is removed if the download fails or is
+        cancelled.
         """
+        path = workdir / ARTIFACT_FILENAME
         client = self._client_factory()
         try:
-            raw = await _fetch(client, self._artifact_url)
+            digest, size = await stream_to_file(
+                client,
+                self._artifact_url,
+                path,
+                max_bytes=MAX_ARTIFACT_BYTES,
+                oversize_error=MictronicsDownloadError,
+                what="aircraft database",
+            )
         finally:
             await client.aclose()
 
-        path = workdir / ARTIFACT_FILENAME
-        path.write_bytes(raw)
-        digest = hashlib.sha256(raw).hexdigest()
         return SourceArtifact(
             path=path,
             version=f"sha256:{digest[:16]}",
             content_hash=f"sha256:{digest}",
-            size_bytes=len(raw),
+            size_bytes=size,
         )
 
     def validate(self, artifact: SourceArtifact) -> ValidationReport:

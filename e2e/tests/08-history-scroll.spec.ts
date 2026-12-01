@@ -145,6 +145,19 @@ async function documentOverflow(page: Page): Promise<number> {
   });
 }
 
+/** Puts `<main>` at its far end through the scroll API, not the wheel. On the
+ * Live Map `<main>` is the full-height map with nothing to scroll, so a wheel
+ * there only zooms the MapLibre canvas (40 times, under software GL), which
+ * can stall WebKit's wheel dispatch past the test timeout (#394). The "long
+ * pages" block above proves that wheel input reaches `<main>`; this
+ * block asserts a geometric fact (the document never overflows), which a
+ * programmatic scroll exercises equally well on every page. */
+async function scrollMainToEnd(page: Page): Promise<void> {
+  await page
+    .locator("main#main-content")
+    .evaluate((element) => element.scrollTo(0, element.scrollHeight));
+}
+
 const EVERY_PAGE = [
   "/",
   "/aircraft",
@@ -178,7 +191,7 @@ test.describe("a page has one scrollbar", () => {
       ).toBeLessThanOrEqual(1);
       // Still true at the far end of the page, where content positioned
       // against the wrong box would be pushed furthest.
-      await wheelToEnd(page);
+      await scrollMainToEnd(page);
       expect(
         await documentOverflow(page),
         `${path}: the document scrolls once <main> is at its end`,

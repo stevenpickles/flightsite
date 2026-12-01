@@ -119,12 +119,21 @@ an import's swap has committed but before its :meth:`MetadataCache.invalidate`
 reads the new dataset beside views that still describe the old one. Invalidate
 follows at once and reloads every count and view under the same lock, and an
 airframe whose type count is still not covering it simply asks again.
+
+A view carries no type count of its own. A figure copied in when the view was
+built would freeze there, reading zero for a type first heard since the last
+load until the aircraft was next resolved (issue #380). The aircraft detail
+API resolves the count when it is asked, through
+:meth:`MetadataCache.display_type_count`: the live map's figure if it covers
+the airframe, otherwise ``None`` (unknown, never a false zero) and a re-read
+of the type, so the next request has it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -197,12 +206,6 @@ class AircraftMetadataView:
     #: set inside its closure gap), and then the trailing-by-one note above
     #: does not hold (issue #360).
     latest_sighting_id: int | None = None
-    #: Unique airframes ever recorded of this aircraft's resolved type, **as of
-    #: the moment this view was built**: a snapshot for display, frozen until
-    #: the aircraft is next resolved. The alert engine does not read it; it
-    #: asks :meth:`MetadataCache.type_count_including`, which follows the live
-    #: map (issue #364).
-    type_count: int | None = None
     #: Display name of the curated operator group (SPEC §38), or ``None`` when
     #: the exact operator matched no group. The exact operator is on
     #: :attr:`metadata` either way — grouping is additive, never a replacement.
@@ -367,8 +370,10 @@ class MetadataCache:
         Zero for a type absent from the map: the map holds every type the
         receiver had recorded when it was read, so absence is a count of none
         rather than a missing entry. ``None`` before the map's first load,
-        when nothing is known yet. A display figure; the alert engine asks
-        :meth:`type_count_including` instead.
+        when nothing is known yet. It may predate an airframe heard since the
+        last load, so a reader about one airframe asks
+        :meth:`type_count_including` (the alert engine) or
+        :meth:`display_type_count` (the aircraft detail API) instead.
         """
         if not self._type_counts_loaded:
             return None
@@ -396,6 +401,23 @@ class MetadataCache:
             return None
         return entry.airframes
 
+    def display_type_count(self, type_code: str, aircraft_id: int) -> int | None:
+        """``type_code``'s airframe count for display, resolved when asked.
+
+        :meth:`type_count_including` when the map already covers
+        ``aircraft_id``. Otherwise ``None`` (unknown, which the API serves as
+        ``null``), and a :meth:`request_type_count` so a later request reads
+        the count including this airframe (issue #380). Never touches SQLite
+        on the caller's task. Not gated on a ``rare_type`` rule the way the
+        alert engine's requests are: one re-read per request for an uncovered
+        airframe, deduplicated per type, and once the mark covers the airframe
+        the answer is pure memory.
+        """
+        count = self.type_count_including(type_code, aircraft_id)
+        if count is None:
+            self.request_type_count(type_code)
+        return count
+
     def request_type_count(self, type_code: str) -> None:
         """Re-read ``type_code``'s count soon, on a task of the cache's own.
 
@@ -403,6 +425,14 @@ class MetadataCache:
         alert engine can ask from its evaluation pass. A request while the
         type is already being re-read, or before the cache has started and
         made its first full load (which covers it anyway), is a no-op.
+
+        The task runs in a fresh :class:`contextvars.Context`, not a copy of
+        the caller's. A request from ``/api/v1`` runs inside
+        :func:`~flightsite.db.engine.bounded_read_checkout`, and a copied
+        context would hand the cache's own background read that request's
+        checkout bound, so under a saturated pool it would fail with
+        ``ReadPoolExhausted`` instead of waiting its turn like every other
+        background reader.
         """
         if not self.running or not self._type_counts_loaded:
             return
@@ -410,7 +440,9 @@ class MetadataCache:
             return
         self._idle.clear()
         self._type_refreshes[type_code] = asyncio.create_task(
-            self._refresh_type_count(type_code), name="flightsite-metadata-type-count"
+            self._refresh_type_count(type_code),
+            name="flightsite-metadata-type-count",
+            context=contextvars.Context(),
         )
 
     # -------------------------------------------------------------- lifecycle
@@ -619,13 +651,11 @@ class MetadataCache:
         """
         record = self._live.get(icao)
         evidence = lookup.evidence(icao, callsign=None if record is None else record.callsign)
-        type_code = None if lookup.metadata is None else lookup.metadata.type_code
         view = AircraftMetadataView(
             icao24=icao,
             metadata=lookup.metadata,
             sighting_count=lookup.sighting_count,
             latest_sighting_id=lookup.latest_sighting_id,
-            type_count=None if type_code is None else self.type_count(type_code),
             operator_group=lookup.operator_group,
             evidence=evidence,
             classification=classify(evidence),

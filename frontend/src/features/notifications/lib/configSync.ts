@@ -14,7 +14,10 @@
  * `config.yaml`; nothing here writes back.
  */
 
-import { useNotificationStore } from "@/features/notifications/store/useNotificationStore";
+import {
+  DEFAULT_SIGHTING_CLOSE_S,
+  useNotificationStore,
+} from "@/features/notifications/store/useNotificationStore";
 import type { FlightSiteConfig } from "@/lib/api/config";
 
 export function applyServerConfigToNotificationStore(
@@ -27,4 +30,7 @@ export function applyServerConfigToNotificationStore(
   store.setFeederSelfAlerts(
     config.self_alerts?.feeder_offline_enabled ?? false,
   );
+  // Roadmap slice 133: how long a notification held for a position survives
+  // its aircraft's absence — until the sighting would have closed.
+  store.setSightingCloseS(config.sighting?.close_s ?? DEFAULT_SIGHTING_CLOSE_S);
 }

@@ -130,6 +130,10 @@ Live Map when complete.
   through interesting aircraft, `M` toggles the measure tool and `T` toggles
   trails (roadmap slice 085), `W` opens "What was that?" (roadmap slice 090),
   and `g` then a letter jumps to any section (§80, roadmap slice 082).
+  Stepping through aircraft with `[`/`]` or the Interesting list moves the map only
+  when the aircraft is off screen; on desktop, one hidden under the aircraft detail
+  panel or the Interesting panel counts as off screen, and the move centres it in the
+  area the detail panel leaves uncovered (roadmap slice 139).
 - **What was that?** (roadmap slice 090, issue #233): pick a moment — now by
   default, in the receiver's timezone — and a window of ±5, ±10 or ±30
   minutes, and get the aircraft that passed closest to the receiver, nearest
@@ -286,10 +290,15 @@ series is never an empty plot.
 - **Browser notifications** (the only v1 channel): once per sighting per rule, with a
   higher-priority re-notification allowed; include callsign/tail, type,
   classification, altitude, distance, match reason; clicking focuses the tab,
-  selects the aircraft and centres the map on it (or on its last known position,
-  or — for an aircraft not yet positioned — on its first position when it decodes);
-  works while FlightSite is open, including background and
-  minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
+  selects the aircraft and centres the map on it (or on its last known position);
+  an alert for an aircraft with no position yet (Mode S only) **waits for its first
+  position** before the notification is shown, so the click always has an aircraft
+  to land on, and is never shown if its sighting ends without one — the alert is
+  still recorded and listed as usual (§48 owner amendment, 2026-11-30; roadmap
+  slice 133). A held notification lives in the open tab only, so a reload forgets
+  it. This applies to every severity, critical (emergency squawk) alerts
+  included (slice 134). Notifications work while FlightSite is open, including
+  background and minimized tabs (§48). "Open" means any FlightSite tab, on any page — the live
   connection that carries alerts is owned by the app shell rather than by the Live
   Map ([ADR-0015](adr/0015-app-shell-live-socket.md)); permission is asked for once,
   from the setup wizard or Settings, and never on load (`docs/SECURITY.md` §5).
@@ -332,7 +341,7 @@ toggles and thresholds (slice 088). Additional actions:
 - **Update Aircraft Metadata** — manual, per-source download/validate/import with
   independent status reporting and transactional safety (§27). The same import also
   runs automatically every `metadata.auto_update_days` (default 30) for each source
-  imported at least once; the card shows when the next one is due (§27 owner
+  imported at least once; the card shows when the next one is due and edits the interval (§27 owner
   amendment, ADR-0021).
 - **Reset FlightSite Data** and **Clear Metadata Cache** — explicit confirmation
   required; backup strongly suggested first (§73).

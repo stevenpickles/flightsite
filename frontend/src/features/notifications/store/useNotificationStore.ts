@@ -36,6 +36,10 @@ import type { NotificationConfig } from "@/lib/api/config";
 import type { AlertSeverity } from "@/lib/api/sightings";
 
 /** Nothing enabled — the state before the config document has loaded. */
+/** The backend's default `sighting.close_s` (`SightingTimingSettings` in
+ * `backend/src/flightsite/config/models.py`), used until the config loads. */
+export const DEFAULT_SIGHTING_CLOSE_S = 600;
+
 export const NO_NOTIFICATIONS: NotificationConfig = {
   enabled: false,
   info: false,
@@ -57,6 +61,13 @@ export interface NotificationState {
    * two conditions' events exist only while their toggle is on.
    */
   feederSelfAlerts: boolean;
+  /**
+   * `config.sighting.close_s`: the silence after which the backend closes a
+   * sighting. A notification held for a position (`lib/pending.ts`, slice
+   * 133) is dropped once its aircraft has been absent this long. Until the
+   * config loads, the backend default ({@link DEFAULT_SIGHTING_CLOSE_S}).
+   */
+  sightingCloseS: number;
   /** Notifications actually shown this session. */
   delivered: number;
   /**
@@ -76,6 +87,8 @@ export interface NotificationState {
   setPreferences: (preferences: NotificationConfig) => void;
   /** Mirrors `self_alerts.feeder_offline_enabled`. */
   setFeederSelfAlerts: (enabled: boolean) => void;
+  /** Mirrors `sighting.close_s`. */
+  setSightingCloseS: (seconds: number) => void;
   recordDelivered: () => void;
   recordSuppressed: () => void;
   recordError: (message: string) => void;
@@ -87,6 +100,7 @@ function initialState(): Pick<
   | "permission"
   | "preferences"
   | "feederSelfAlerts"
+  | "sightingCloseS"
   | "delivered"
   | "suppressed"
   | "lastError"
@@ -99,6 +113,7 @@ function initialState(): Pick<
     // Off until the config document says otherwise, for the reason
     // `preferences` starts at nothing (see the module comment).
     feederSelfAlerts: false,
+    sightingCloseS: DEFAULT_SIGHTING_CLOSE_S,
     delivered: 0,
     suppressed: 0,
     lastError: null,
@@ -124,6 +139,10 @@ export const useNotificationStore = create<NotificationState>((set) => ({
 
   setFeederSelfAlerts: (feederSelfAlerts) => {
     set({ feederSelfAlerts });
+  },
+
+  setSightingCloseS: (sightingCloseS) => {
+    set({ sightingCloseS });
   },
 
   recordDelivered: () => {
