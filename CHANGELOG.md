@@ -17,11 +17,13 @@ Settings control.
 ### Added
 - **Settings control for the automatic metadata update interval** (#381): the Aircraft
   Metadata section now has an "Automatic update interval (days)" field for
-  `metadata.auto_update_days` (0 turns automatic updates off; otherwise 7–365). It saves with the OpenSky toggle,
-  applies without a restart, and refreshes the "next automatic update" date.
+  `metadata.auto_update_days` (0 turns automatic updates off; otherwise 7–365). It saves
+  with the OpenSky toggle, applies without a restart, and refreshes the "next automatic
+  update" date.
 - **Live type count on the aircraft detail page** (#380): when the type is known, the
   History section shows "`<TYPE>` airframes seen here", read live. A count still being
-  loaded shows "Unknown", never a false 0. `GET /api/v1/aircraft/{icao}` gains a nullable `type_count`.
+  loaded shows "Unknown", never a false 0. `GET /api/v1/aircraft/{icao}` gains a nullable
+  `type_count`.
 - **`database.busy` in diagnostics** (#377): when every read connection is busy,
   `/api/v1/diagnostics` answers 200 with `database.busy: true`, `reachable: true` and
   `database.status: degraded` instead of "unreachable", skips its metadata read, and
