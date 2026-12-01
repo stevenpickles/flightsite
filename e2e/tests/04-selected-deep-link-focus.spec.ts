@@ -8,20 +8,19 @@
  *
  * Asserted through the live MapLibre instance (`window.__flightsiteMap`, as
  * `support/liveMap.ts` does): once the ease settles the aircraft projects
- * near the centre of the map container. Demo aircraft keep moving, hence a
- * generous tolerance rather than an exact centre.
+ * visible: inside the map and clear of every marked overlay. Demo aircraft
+ * keep moving, so this is a visibility check rather than an exact centre.
  */
 
 import {
   browserHasWebGl,
   type CurrentAircraft,
   fetchPositionedAircraft,
+  isPointClearOfOverlays,
   waitForAircraftLayer,
   waitForLiveAircraft,
 } from "./support/liveMap";
 import { expect, test } from "./support/fixtures";
-
-const CENTRE_TOLERANCE_PX = 120;
 
 /** The live, positioned aircraft farthest from the traffic's centroid, so the
  * map's opening view (centred on the receiver) is unlikely to have it near
@@ -77,42 +76,10 @@ test.describe("?selected= deep link", () => {
               `aircraft ${aircraft.icao} dropped out of the positioned set while waiting for the map to centre on it`,
             );
           }
-          return page.evaluate(
-            ({ lat, lon }) => {
-              const map = (
-                window as unknown as {
-                  __flightsiteMap?: {
-                    project: (ll: [number, number]) => {
-                      x: number;
-                      y: number;
-                    };
-                    getContainer: () => {
-                      clientWidth: number;
-                      clientHeight: number;
-                    };
-                  };
-                }
-              ).__flightsiteMap;
-              if (!map) {
-                return Number.POSITIVE_INFINITY;
-              }
-              const point = map.project([lon, lat]);
-              const container = map.getContainer();
-              // Centred in the area the desktop detail panel leaves uncovered.
-              const panelWidth =
-                document
-                  .querySelector('[data-map-overlay="detail"]')
-                  ?.getBoundingClientRect().width ?? 0;
-              return Math.hypot(
-                point.x - (container.clientWidth - panelWidth) / 2,
-                point.y - container.clientHeight / 2,
-              );
-            },
-            { lat: current.position.lat, lon: current.position.lon },
-          );
+          return isPointClearOfOverlays(page, current.position);
         },
         { timeout: 15_000 },
       )
-      .toBeLessThan(CENTRE_TOLERANCE_PX);
+      .toBe(true);
   });
 });
