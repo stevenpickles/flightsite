@@ -1509,8 +1509,15 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   so it is matched for every configured feed on that host (slice 140, issue #376).
   readsb resolves only for a connector that is not connected, so the line never
   replaces an established state, which means it belongs to a sibling feed on the same
-  host. It closes a feed
-  whose state is unknown or already closed. readsb's known notes that say nothing
+  host. It closes a feed whose state is already closed. It closes a feed whose state
+  is unknown only when no other configured `ultrafeeder` entry in the same container
+  (`container`, default `ultrafeeder`) reads a different `beast_port` on the same host
+  (compared case-insensitively); with such a sibling the line could be the sibling's,
+  so `connected` stays `null` and the feeder is judged on MLAT (slice 153, issue
+  #414). So with two feeds on one host, a host whose name never resolves reads
+  `connected: null`, not `false`. A readsb connector FlightSite is not configured to
+  watch can still share the host and close a lone configured feed whose state is
+  unknown. readsb's known notes that say nothing
   about the state ("Attempting connection", "Unable to set TCP_NODELAY" / "Unable to
   set keepalive") are ignored without a warning.
   readsb's "Bad connection, dropping data (connection lost N% of data)" warning is on

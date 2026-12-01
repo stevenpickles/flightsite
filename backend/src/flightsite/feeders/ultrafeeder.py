@@ -58,16 +58,30 @@ kinds (:func:`classify_beast_line`; the wording is readsb's
     state line is ``established``: it belongs to a sibling on the same host.
     It therefore never replaces an established state, whether held from an
     earlier read or set earlier in the same one; it closes a feed whose
-    state is unknown or already closed.
+    state is already closed.
 
-    Known limitation (issue #414): with two feeds configured on one host, a
-    feed whose held state is unknown — its own ``Connection established``
-    line is older than the log tail — is closed by a sibling's DNS failure,
-    on any read, not only the first, though it may well be connected. Telling
-    the two apart needs each probe to know its same-host siblings, and trades
-    a false "down" for a false "unknown" during a real outage; that is a
-    design decision of its own. Installs with one feed per host are not
-    affected.
+    A feed whose state is unknown (its own ``Connection established`` line
+    is older than the log tail, or it has logged no state line at all) is
+    closed by the line only when no *sibling* could have written it (issue
+    #414). A sibling is another configured ``ultrafeeder`` entry in the same
+    container (``container`` or ``ultrafeeder``), on the same host compared
+    case-insensitively (the matcher stays case-sensitive, so the sibling test
+    can only err toward unknown), reading a different Beast port. With a sibling the
+    line is skipped and the feed stays unknown, judged on MLAT; with none,
+    the line closes it as before. Each DNS line is judged in log order
+    against the state so far: this read's newest accepted state line, else
+    the held one. The probe asks the service once per read whether it has a
+    sibling (:attr:`~flightsite.feeders.protocol.ProbeContext.shares_beast_host`),
+    so adding or removing one takes effect on the next read and never
+    rewrites a held state. The consequence: with siblings, a host whose name
+    never resolves reads unknown for ADS-B out, not down, and the feed is
+    judged on MLAT alone.
+
+    Known limitation: a readsb connector FlightSite is not configured to
+    watch can share the host and write the line. A probe cannot know about
+    it, so a feed with no configured sibling is still closed by that
+    connector's DNS failure while its own state is unknown. This is
+    documented, not fixable from the logs, which name no port.
 ``lossy``
     ``<host> port <n>: Bad connection, dropping data (connection lost N% of
     data) (suppress msg for 300 s)``. A warning on a connection that stays
@@ -267,7 +281,8 @@ def beast_line_matcher(host: str, beast_port: int) -> Callable[[str], bool]:
     readsb's name-resolution failure names the host only (net_io.c:628), so it
     is matched by host alone, as the whole token between ``for`` and
     ``failed:``. It is selected for every feed on the host (issue #376); the
-    probe then applies it only to a feed that is not held as established (see
+    probe then applies it only to a feed whose state so far is closed, or
+    unknown with no configured same-host sibling (issue #414; see
     :func:`is_dns_failure`).
     """
     endpoint = re.compile(rf"(?<!\S){re.escape(host)}(?: \([^)]*\))? port {beast_port}(?!\d)")
@@ -356,9 +371,25 @@ def is_dns_failure(line: str) -> bool:
 
     It is ``closed``, but it may be a sibling connector's on the same host, and
     it can never be about a connector that is connected (net_io.c:740, :755,
-    :626-633), so it never replaces an ``established`` state.
+    :626-633), so it never replaces an ``established`` state. Nor does it
+    close an unknown state while a configured same-host sibling could have
+    written it (issue #414); it closes a closed state, or an unknown one with
+    no sibling.
     """
     return _DNS_FAILED.search(line) is not None
+
+
+class _StateSoFar(StrEnum):
+    """The Beast output state a DNS line is judged against (issue #414)."""
+
+    ESTABLISHED = "established"
+    CLOSED = "closed"
+    UNKNOWN = "unknown"
+
+
+def _no_sibling() -> bool:
+    """The default sibling test: this feed shares its host with no other."""
+    return False
 
 
 @dataclass(frozen=True, slots=True)
@@ -379,6 +410,7 @@ class UltrafeederProbe:
         "_client",
         "_container",
         "_docker",
+        "_has_beast_sibling",
         "_host",
         "_log_cursor_s",
         "_log_newest_ms",
@@ -403,6 +435,7 @@ class UltrafeederProbe:
         container: str | None,
         client: httpx.AsyncClient,
         docker: DockerClient | None,
+        has_beast_sibling: Callable[[], bool] = _no_sibling,
     ) -> None:
         self._name = name
         self._url = url
@@ -412,6 +445,9 @@ class UltrafeederProbe:
         self._container = container or "ultrafeeder"
         self._client = client
         self._docker = docker
+        #: Whether another configured feed could write this host's DNS line;
+        #: asked once per log read, never cached (issue #414).
+        self._has_beast_sibling = has_beast_sibling
         self._zero_peer_polls = 0
         self._adsb_out: AdsbOutStatus | None = None
         self._log_cursor_s: int | None = None
@@ -477,6 +513,7 @@ class UltrafeederProbe:
         if lines is None:
             return False, True
         self._log_cursor_s = now_s
+        has_sibling = self._has_beast_sibling()
         state_line: LogLine | None = None
         lossy_lines: list[tuple[LogLine, float | None]] = []
         seen: set[tuple[str, int | None]] = set()
@@ -498,9 +535,14 @@ class UltrafeederProbe:
                     )
                 seen.add(key)
             else:
-                if is_dns_failure(line.text) and self._established(state_line):
-                    # A sibling connector's failure on the same host (issue #376).
-                    continue
+                if is_dns_failure(line.text):
+                    so_far = self._state_so_far(state_line)
+                    if so_far is _StateSoFar.ESTABLISHED:
+                        # A sibling connector's failure on the same host (issue #376).
+                        continue
+                    if so_far is _StateSoFar.UNKNOWN and has_sibling:
+                        # Perhaps a sibling's: the state stays unknown (issue #414).
+                        continue
                 state_line = line
                 # A lossy line before a state line belongs to an earlier connection.
                 lossy_lines = []
@@ -513,12 +555,18 @@ class UltrafeederProbe:
             self._apply_lossy_line(lossy, pct, first=first, matched=len(lines))
         return True, False
 
-    def _established(self, state_line: LogLine | None) -> bool:
-        """Whether the state so far is ``established``: this read's newest state
-        line if it has one, otherwise the state held from earlier reads."""
+    def _state_so_far(self, state_line: LogLine | None) -> _StateSoFar:
+        """The state a DNS line is judged against: this read's newest accepted
+        state line if it has one, otherwise the state held from earlier reads,
+        where no held state or ``connected is None`` is unknown."""
         if state_line is not None:
-            return classify_beast_line(state_line.text)[0] is BeastLineKind.ESTABLISHED
-        return self._adsb_out is not None and self._adsb_out.connected is True
+            if classify_beast_line(state_line.text)[0] is BeastLineKind.ESTABLISHED:
+                return _StateSoFar.ESTABLISHED
+            return _StateSoFar.CLOSED
+        held = self._adsb_out.connected if self._adsb_out is not None else None
+        if held is None:
+            return _StateSoFar.UNKNOWN
+        return _StateSoFar.ESTABLISHED if held else _StateSoFar.CLOSED
 
     def _apply_state_line(self, line: LogLine, *, first: bool, matched: int) -> None:
         """Take an established/closed line as the state unless an applied one is newer."""

@@ -112,6 +112,7 @@ import contextlib
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from functools import partial
 from typing import Any, Final, Literal, get_args
 
 import httpx
@@ -310,6 +311,7 @@ def build_probe(entry: FeederEntryLike, context: ProbeContext) -> FeederProbe:
             container=normalized.container,
             client=context.http,
             docker=context.docker,
+            has_beast_sibling=partial(context.shares_beast_host, normalized.name),
         )
     if kind == FeederKind.OPENSKY_LOGS:
         return OpenSkyLogsProbe(
@@ -896,7 +898,43 @@ class FeederService:
             return fixed
         if self._http is None:
             self._http = self._client_factory()
-        return self._probe_factory(entry, ProbeContext(http=self._http, docker=self._docker))
+        return self._probe_factory(
+            entry,
+            ProbeContext(
+                http=self._http,
+                docker=self._docker,
+                shares_beast_host=self._shares_beast_host,
+            ),
+        )
+
+    def _shares_beast_host(self, name: str) -> bool:
+        """Whether another configured ultrafeeder feed could write ``name``'s DNS line.
+
+        Answered from the current trackers at call time (issue #414), so a
+        probe that asks on every read follows siblings added or removed by a
+        reload without being rebuilt. A sibling is another ``ultrafeeder``
+        entry in the same effective container (``container or
+        "ultrafeeder"``), on the same host after ``.lower()``, with a
+        ``beast_port`` that differs from this one's.
+        """
+        tracker = self._trackers.get(name)
+        if tracker is None:
+            return False
+        entry = tracker.entry
+        if entry.kind != FeederKind.ULTRAFEEDER or entry.host is None or entry.beast_port is None:
+            return False
+        container = entry.container or "ultrafeeder"
+        host = entry.host.lower()
+        return any(
+            other.entry.name != name
+            and other.entry.kind == FeederKind.ULTRAFEEDER
+            and (other.entry.container or "ultrafeeder") == container
+            and other.entry.host is not None
+            and other.entry.host.lower() == host
+            and other.entry.beast_port is not None
+            and other.entry.beast_port != entry.beast_port
+            for other in self._trackers.values()
+        )
 
     def _rebuild_all(self) -> None:
         """Recreate the HTTP client and every built probe, keeping each feeder's state."""

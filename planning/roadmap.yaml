@@ -4603,6 +4603,42 @@ slices:
     risk_level: low
     notes: "Closes #426. Security fix added by Fable outside the phase plan, following slice 093's precedent."
 
+  - id: "153"
+    title: "Same-host DNS failure leaves an unknown sibling unknown"
+    phase: 9
+    branch: "153-dns-sibling-unknown"
+    status: merged
+    depends_on: ["149"]
+    objective: "Issue #414: with two ultrafeeder feeds configured on one host, readsb's host-only 'Name resolution for <host> failed' line closed a feed whose state was unknown, though a sibling could have written it. Leave such a feed unknown (judged on MLAT) when a configured same-host sibling exists; a lone feed, a closed feed and an established feed are unchanged."
+    scope:
+      - "protocol.py: ProbeContext.shares_beast_host, a callable keyed by feeder name whose default answers never (Fable ruling: option (c))"
+      - "service.py: build_probe binds it to the entry name and passes it to UltrafeederProbe (has_beast_sibling, default no sibling); FeederService._shares_beast_host answers from the current trackers at call time"
+      - "sibling: another ultrafeeder entry in the current trackers with a different name, an equal effective container (container or 'ultrafeeder'), an equal host after .lower(), and a beast_port that is set on both and differs"
+      - "ultrafeeder.py: _read_adsb_out asks once per read; each DNS line is judged in log order against the state so far (this read's newest accepted state line, else the held one) by a three-way helper replacing _established: established skips; unknown with a sibling skips (not a state line, lossy lines kept); unknown with no sibling or closed takes it as a closed line"
+      - "docs: ultrafeeder.py module, beast_line_matcher and is_dns_failure docstrings; ADR-0017 dated amendment; API.md adsb_out"
+    out_of_scope:
+      - "the matcher's case handling, _apply_state_line and the classifier (unchanged)"
+      - "a readsb connector FlightSite is not configured to watch that shares the host (documented, not fixable from the logs)"
+      - "PRODUCT.md (no change)"
+    acceptance_criteria:
+      - "two siblings, one unknown, a DNS line: it stays unknown (connected and since null) and is judged on MLAT, on the first read and on later ones"
+      - "a single feed on a host, unknown, a DNS line: closed, on the first read and on incremental ones"
+      - "a closed feed with a sibling stays closed on a DNS line, since = the DNS line's"
+      - "an established feed is never closed by a DNS line, with or without a sibling"
+      - "adding or removing a sibling by a reload changes the behaviour on the next read without rebuilding the probe; a rebuilt probe still sees its siblings"
+    required_tests: ["pytest (tests/feeders/test_vendors.py, tests/feeders/test_service.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/protocol.py
+      - backend/src/flightsite/feeders/service.py
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/test_service.py
+      - docs/adr/0017-feeder-status-sources.md
+      - docs/API.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #414. The owner accepted the behaviour on 2026-12-01 ('I accept your recommendation.'). User-visible: two same-host feeds can now read 'unknown' where they read 'down'; with siblings, a host whose name never resolves reads unknown for ADS-B out and is judged on MLAT. Follows slices 140 and 149."
+
   - id: "154"
     title: "Diagnostics row_counts: pin the all-null wire shape (#417)"
     phase: 9
