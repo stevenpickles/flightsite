@@ -9,29 +9,32 @@ This file is updated only on release branches (see `docs/RELEASE.md`).
 
 Notifications that land on the plane, alert rules that can't inherit a deleted rule's
 history, and a round of fixes from v0.18.0's follow-ups. A browser notification now waits
-until the aircraft has a position, so clicking it always pinpoints the plane on the Live
-Map. Rule and watchlist ids are never reused (migration 0022). Feeder status reads
-readsb's DNS and loss lines correctly. Metadata downloads stream to disk, and the
-automatic-update interval has a Settings control.
+until the aircraft has a position, so a click lands on the plane on the Live Map. Rule and
+watchlist ids are never reused (migration 0022). Feeder status reads readsb's DNS and loss
+lines correctly. Metadata downloads stream to disk, and the automatic-update interval has a
+Settings control.
 
 ### Added
-- **Settings control for the automatic metadata update interval** (#381): the Metadata
-  card now has an "Automatic update interval (days)" field for `metadata.auto_update_days`
-  (0 turns automatic updates off; otherwise 7–365). It saves with the OpenSky toggle,
+- **Settings control for the automatic metadata update interval** (#381): the Aircraft
+  Metadata section now has an "Automatic update interval (days)" field for
+  `metadata.auto_update_days` (0 turns automatic updates off; otherwise 7–365). It saves with the OpenSky toggle,
   applies without a restart, and refreshes the "next automatic update" date.
-- **Live type count on the Aircraft page** (#380): the History section shows
-  "`<TYPE>` airframes seen here", read live. A count still being loaded shows "Unknown",
-  never a false 0. `GET /api/v1/aircraft/{icao}` gains a nullable `type_count`.
+- **Live type count on the aircraft detail page** (#380): when the type is known, the
+  History section shows "`<TYPE>` airframes seen here", read live. A count still being
+  loaded shows "Unknown", never a false 0. `GET /api/v1/aircraft/{icao}` gains a nullable `type_count`.
 - **`database.busy` in diagnostics** (#377): when every read connection is busy,
   `/api/v1/diagnostics` answers 200 with `database.busy: true`, `reachable: true` and
-  status `degraded` instead of "unreachable", skips its metadata read, and counts the
-  event in `read_pool_exhaustions`.
+  `database.status: degraded` instead of "unreachable", skips its metadata read, and
+  counts the event in `read_pool_exhaustions`.
 
 ### Changed
 - **Browser notifications wait for a position** (owner amendment to SPEC §48, two dated
-  amendments; slices 133, 134): an aircraft alert's browser notification is held until the
-  aircraft has a position, then shown. That usually takes a minute or two after the alert.
-  It is dropped if the sighting ends with no position at all.
+  amendments; slices 133, 134): an aircraft alert's browser notification for an aircraft
+  with no position yet is held until the first position arrives, then shown; that is often
+  a minute or two after the alert. An aircraft that already has a position is notified at
+  once. A held notification is dropped if the sighting ends with no position at all (the
+  aircraft has been gone from the live picture for `sighting.close_s`, 10 minutes by
+  default).
   - This applies at every severity, including emergencies.
   - A late notification ends with "Alert raised HH:MM", in the receiver's timezone.
   - An alert is marked notified only when its notification is actually shown.
@@ -42,11 +45,14 @@ automatic-update interval has a Settings control.
     15 minutes, or when its loss share rises since the previous warning on the same
     connection. The lifetime figure stays as `adsb_out_loss_pct`, and
     `adsb_out_lossy_lines_recent` is new. No "current %" is published: readsb's log does
-    not carry enough to compute one.
+    not carry enough to compute one. A single warning no longer marks a feed degraded,
+    whatever its percentage: the 1.0% threshold from v0.18.0 is gone. The status message
+    now names the reason (for example "2 warnings in the last 15 min; 4.2% lost since it
+    connected").
   - readsb's `Name resolution … failed` and `Ignoring this DNS reply` lines now count as a
     failed connection, so a feed whose host doesn't resolve, or is sinkholed, reads down
-    rather than unknown. A DNS line never takes down a sibling feed whose connection is
-    open.
+    rather than unknown or a stale earlier state. A name-resolution line, which names no
+    port, never takes down a feed on the same host whose connection is open.
   - Routine readsb notes are skipped without a warning.
 - **Metadata downloads stream to disk** (#382): Mictronics and the route directory are
   written to the work directory as they download, instead of being held in memory. This
@@ -65,12 +71,18 @@ automatic-update interval has a Settings control.
   - Migration 0022 rebuilds `alert_rules` and `watchlists` so ids are never reused.
   - Watchlists had the same flaw: a rule pointing at a deleted watchlist could silently
     attach to the next one created.
-- **Notification clicks did not pinpoint the aircraft** (slice 133): almost every
-  notification was clicked before the aircraft had a position. See Changed.
+- **Notification clicks did not pinpoint the aircraft** (slice 133): notifications for
+  alerts that fire when a sighting opens were usually shown before the aircraft had a
+  position, so the click had nothing to show. See Changed.
 - **`?selected=` was lost after a notification click from another page** (#392): the
   filter and selection URL writers overwrote each other. One writer now keeps both.
 - The Settings metadata loading placeholder is a named status region (#386;
   `aria-prohibited-attr`).
+
+### Documentation
+- ADR-0017 gains an amendment for the readsb loss, DNS and benign-line handling (slice 140);
+  ADR-0021's unattended-risks note records the streamed downloads and that OurAirports
+  still buffers (#400).
 
 ### Development
 - **Intermittent WebKit e2e flake fixed** (#394): the Live Map scroll check scrolled with
@@ -83,12 +95,15 @@ automatic-update interval has a Settings control.
 ### Upgrade notes
 - **Take a backup first** (`flightsite-backup create`). Migration 0022 rebuilds two small
   tables with foreign-key enforcement suspended for the rebuild, checks every link
-  afterwards, and restores enforcement. It takes about a second on a desktop and should
-  take a few seconds on a Raspberry Pi; it does not depend on history size. It is
+  afterwards, and restores enforcement. Measured on the reference Raspberry Pi 5 against a
+  copy of its 848 MB database (79,889 alert matches, SQLite 3.40.1): 0.83 s, with the link
+  check and `quick_check` clean. The rebuild itself is tiny; only the link check grows, with
+  the number of recorded alert matches, not with sightings or track history. It is
   resumable if interrupted. A plain `docker compose pull && docker compose up -d` is
-  enough, but still check `/api/v1/ready` answers 200 afterwards (`docs/INSTALL.md` §8.1).
-- Browser notifications for aircraft now usually appear a minute or two after the alert
-  (see Changed).
+  enough, but still run the `/ready` check in `docs/INSTALL.md` §8.1 afterwards.
+- A browser notification for an aircraft that has no position when its alert fires now
+  appears when the first position arrives, often a minute or two later; an aircraft that
+  already has a position is notified at once (see Changed).
 - The host SDR watchdog's version moves to 0.19.0 with FlightSite but its code is
   unchanged; re-running its installer is optional.
 
