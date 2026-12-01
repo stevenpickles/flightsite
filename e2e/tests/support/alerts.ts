@@ -147,8 +147,8 @@ export async function armAlertProbe(
  * Deleting the rule takes its alert matches with it (the repository deletes
  * them explicitly, in the same transaction as the rule), so the later specs in
  * this suite see neither a standing "interesting" aircraft nor a history of
- * alerts this test invented. Best-effort: a teardown failure
- * must not mask the assertion failure that is the real news.
+ * alerts this test invented. Best-effort: a teardown failure must not mask the
+ * assertion failure that is the real news.
  */
 export async function disarmAlertProbe(
   request: APIRequestContext,

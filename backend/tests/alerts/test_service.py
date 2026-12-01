@@ -787,6 +787,10 @@ class GatedRepository:
         return deleted
 
 
+#: Upper bound on the whole race; it settles in milliseconds when nothing is wrong.
+RACE_TIMEOUT_S = 5.0
+
+
 async def race_two_mutations(
     repository: GatedRepository,
     first: Coroutine[Any, Any, object],
@@ -798,22 +802,33 @@ async def race_two_mutations(
     does not even *start* reading while the first reload holds a set it has
     yet to apply. Unserialised it would — and could then apply its newer set
     before the first reload applied the older one over it.
+
+    Every wait is bounded by :data:`RACE_TIMEOUT_S`, and whatever is still
+    running afterwards is cancelled: the repo has no pytest timeout, so a
+    regression that deadlocks a reload must fail here rather than hang CI.
     """
-    repository.hold_next_read()
-    first_task = asyncio.create_task(first)
-    await repository.held.wait()
-    reads_before = repository.reads_started
-    repository.committed.clear()
-    second_task = asyncio.create_task(second())
-    # Set inside the second task once its write has committed. By the time
-    # this resumes, that task has run on to its next real suspension point:
-    # the reload lock, or (unserialised) the second read's database I/O.
-    await repository.committed.wait()
-    assert repository.reads_started == reads_before, (
-        "a second reload read the rules while the first had not yet applied its own"
-    )
-    repository.release.set()
-    await asyncio.gather(first_task, second_task)
+    tasks: list[asyncio.Task[object]] = []
+    try:
+        async with asyncio.timeout(RACE_TIMEOUT_S):
+            repository.hold_next_read()
+            tasks.append(asyncio.create_task(first))
+            await repository.held.wait()
+            reads_before = repository.reads_started
+            repository.committed.clear()
+            tasks.append(asyncio.create_task(second()))
+            # Set inside the second task once its write has committed. By the
+            # time this resumes, that task has run on to its next real
+            # suspension point: the reload lock, or (unserialised) the second
+            # read's database I/O.
+            await repository.committed.wait()
+            assert repository.reads_started == reads_before, (
+                "a second reload read the rules while the first had not yet applied its own"
+            )
+            repository.release.set()
+            await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
 
 
 async def test_two_concurrent_creates_end_on_the_newer_rule_set(
