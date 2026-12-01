@@ -4396,6 +4396,31 @@ slices:
     risk_level: low
     notes: "Closes #398."
 
+  - id: "148"
+    title: "Health page understands a busy pool"
+    phase: 9
+    branch: "148-health-busy-state"
+    status: merged
+    depends_on: ["141"]
+    objective: "Issue #404, a follow-up from slice 141: when the read pool is busy /api/v1/diagnostics answers database.busy true and blanks storage, row counts, the schema revision and the metadata section. The Health page showed that as 'Never imported', an empty datasets card and an unexplained degraded. It now says 'not checked: database busy' on every blanked part."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: DiagnosticsDatabase gains busy"
+      - "HealthPage.tsx: under busy the Database card is labelled Busy with a short explanation; the Database size, Free disk space and Metadata age tiles, the Reclaimable row, the Stored data card and the Metadata datasets card say 'not checked: database busy'"
+    out_of_scope:
+      - "any backend change; keeping the previous poll's data (placeholderData cannot do it)"
+    acceptance_criteria:
+      - "a busy response never shows 'Never imported', an empty datasets list, or blank sizes as facts"
+      - "a normal response renders as before"
+    required_tests: ["vitest (HealthPage.test.tsx)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.tsx
+      - frontend/src/features/health/HealthPage.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #404. The Health page has no axe test in the repo (the a11y helper is private to lib/a11y/components.a11y.test.tsx), so none was added."
+
+
 
 
 
