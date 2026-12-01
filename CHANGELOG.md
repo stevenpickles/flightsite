@@ -5,6 +5,108 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.19.0] — 2026-12-01
+
+Notifications that land on the plane, alert rules that can't inherit a deleted rule's
+history, and a round of fixes from v0.18.0's follow-ups. A browser notification now waits
+until the aircraft has a position, so clicking it always pinpoints the plane on the Live
+Map. Rule and watchlist ids are never reused (migration 0022). Feeder status reads
+readsb's DNS and loss lines correctly. Metadata downloads stream to disk, and the
+automatic-update interval has a Settings control.
+
+### Added
+- **Settings control for the automatic metadata update interval** (#381): the Metadata
+  card now has an "Automatic update interval (days)" field for `metadata.auto_update_days`
+  (0 turns automatic updates off; otherwise 7–365). It saves with the OpenSky toggle,
+  applies without a restart, and refreshes the "next automatic update" date.
+- **Live type count on the Aircraft page** (#380): the History section shows
+  "`<TYPE>` airframes seen here", read live. A count still being loaded shows "Unknown",
+  never a false 0. `GET /api/v1/aircraft/{icao}` gains a nullable `type_count`.
+- **`database.busy` in diagnostics** (#377): when every read connection is busy,
+  `/api/v1/diagnostics` answers 200 with `database.busy: true`, `reachable: true` and
+  status `degraded` instead of "unreachable", skips its metadata read, and counts the
+  event in `read_pool_exhaustions`.
+
+### Changed
+- **Browser notifications wait for a position** (owner amendment to SPEC §48, two dated
+  amendments; slices 133, 134): an aircraft alert's browser notification is held until the
+  aircraft has a position, then shown. That usually takes a minute or two after the alert.
+  It is dropped if the sighting ends with no position at all.
+  - This applies at every severity, including emergencies.
+  - A late notification ends with "Alert raised HH:MM", in the receiver's timezone.
+  - An alert is marked notified only when its notification is actually shown.
+  - Self-alerts and the webhook are unchanged.
+  - A page reload forgets held notifications.
+- **Feeder ADS-B output status** (#375, #376):
+  - A feed is marked degraded when it logs two or more "dropping data" warnings within
+    15 minutes, or when its loss share rises since the previous warning on the same
+    connection. The lifetime figure stays as `adsb_out_loss_pct`, and
+    `adsb_out_lossy_lines_recent` is new. No "current %" is published: readsb's log does
+    not carry enough to compute one.
+  - readsb's `Name resolution … failed` and `Ignoring this DNS reply` lines now count as a
+    failed connection, so a feed whose host doesn't resolve, or is sinkholed, reads down
+    rather than unknown. A DNS line never takes down a sibling feed whose connection is
+    open.
+  - Routine readsb notes are skipped without a warning.
+- **Metadata downloads stream to disk** (#382): Mictronics and the route directory are
+  written to the work directory as they download, instead of being held in memory. This
+  matches FAA and OpenSky. Version and change detection are unchanged.
+- **Desktop overlays on the Live Map** (#374):
+  - An aircraft hidden behind the detail panel or the Interesting panel counts as off
+    screen, so keyboard cycling and Interesting-list clicks move the map to it.
+  - A focus on desktop centres the plane in the part of the map the detail panel leaves
+    uncovered.
+
+### Fixed
+- **A new alert rule could stay silent after a rule was deleted** (#390): deleting the
+  newest rule freed its id, and the next rule reused it. It inherited the old rule's
+  "already alerted this sighting" record.
+  - Deleting a rule now clears its dedupe history; editing keeps it.
+  - Migration 0022 rebuilds `alert_rules` and `watchlists` so ids are never reused.
+  - Watchlists had the same flaw: a rule pointing at a deleted watchlist could silently
+    attach to the next one created.
+- **Notification clicks did not pinpoint the aircraft** (slice 133): almost every
+  notification was clicked before the aircraft had a position. See Changed.
+- **`?selected=` was lost after a notification click from another page** (#392): the
+  filter and selection URL writers overwrote each other. One writer now keeps both.
+- The Settings metadata loading placeholder is a named status region (#386;
+  `aria-prohibited-attr`).
+
+### Development
+- **Intermittent WebKit e2e flake fixed** (#394): the Live Map scroll check scrolled with
+  the mouse wheel over the map, which only zoomed the map 40 times under software GL. The
+  check now scrolls `<main>` directly. Proven with 660 WebKit runs without a failure.
+- The Live Map URL sync is one hook, `useLiveMapUrlSync`.
+- Database tests expect exactly the 2 free pages migration 0022 leaves on an empty
+  database (`HEAD_FREELIST_PAGES`).
+
+### Upgrade notes
+- **Take a backup first** (`flightsite-backup create`). Migration 0022 rebuilds two small
+  tables with foreign-key enforcement suspended for the rebuild, checks every link
+  afterwards, and restores enforcement. It takes about a second on a desktop and should
+  take a few seconds on a Raspberry Pi; it does not depend on history size. It is
+  resumable if interrupted. A plain `docker compose pull && docker compose up -d` is
+  enough, but still check `/api/v1/ready` answers 200 afterwards (`docs/INSTALL.md` §8.1).
+- Browser notifications for aircraft now usually appear a minute or two after the alert
+  (see Changed).
+- The host SDR watchdog's version moves to 0.19.0 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
+
+### Known issues
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #395: alert match ids can be reused after a delete, so a late "notified" marker could
+  land on the wrong match.
+- #398: the Alerts history wrapper has an `aria-labelledby` without a role when filtered
+  by rule.
+- #400: the OurAirports download is still held in memory while it is imported.
+- #404: the Health page shows "Never imported" and an empty datasets card while the read
+  pool is busy.
+- #406: the feeder log matcher uses substring host and port matches.
+- #409: two rule changes made at the same moment can leave the engine on the older rule
+  set.
+- #411: at narrow desktop widths the uncovered-area centre can sit under the Interesting
+  panel, and the filter drawer isn't treated as an overlay.
+
 ## [0.18.0] — 2026-11-30
 
 Metadata that keeps itself current, and feeder status you can believe after a restart.
