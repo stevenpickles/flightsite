@@ -4584,7 +4584,7 @@ slices:
     title: "Same-host DNS failure leaves an unknown sibling unknown"
     phase: 9
     branch: "153-dns-sibling-unknown"
-    status: in_progress
+    status: merged
     depends_on: ["149"]
     objective: "Issue #414: with two ultrafeeder feeds configured on one host, readsb's host-only 'Name resolution for <host> failed' line closed a feed whose state was unknown, though a sibling could have written it. Leave such a feed unknown (judged on MLAT) when a configured same-host sibling exists; a lone feed, a closed feed and an established feed are unchanged."
     scope:
