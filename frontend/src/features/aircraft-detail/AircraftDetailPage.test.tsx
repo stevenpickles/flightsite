@@ -236,6 +236,55 @@ describe("AircraftDetailPage", () => {
     ).toBeInTheDocument();
   });
 
+  it("shows a type count the server has not counted yet as Unknown, never 0 (#380)", async () => {
+    installAircraftApiMock({
+      detail: {
+        ae1463: aircraftDetail({
+          icao: "ae1463",
+          aircraft_type: "C172",
+          type_count: null,
+        }),
+      },
+    });
+
+    renderApp("/aircraft/ae1463");
+
+    const label = await screen.findByText("C172 airframes seen here");
+    const value = label.nextElementSibling;
+    expect(value).toHaveTextContent("Unknown");
+    expect(value).not.toHaveTextContent("0");
+  });
+
+  it("shows the type count once the server has it", async () => {
+    installAircraftApiMock({
+      detail: {
+        ae1463: aircraftDetail({
+          icao: "ae1463",
+          aircraft_type: "C172",
+          type_count: 3,
+        }),
+      },
+    });
+
+    renderApp("/aircraft/ae1463");
+
+    const label = await screen.findByText("C172 airframes seen here");
+    expect(label.nextElementSibling).toHaveTextContent(/^3/);
+  });
+
+  it("has no type-count row for an airframe with no known type", async () => {
+    installAircraftApiMock({
+      detail: {
+        ae1463: aircraftDetail({ icao: "ae1463", aircraft_type: null }),
+      },
+    });
+
+    renderApp("/aircraft/ae1463");
+
+    await screen.findByText(/ICAO AE1463/);
+    expect(screen.queryByText(/airframes seen here/)).not.toBeInTheDocument();
+  });
+
   it("shows Unknown for an aircraft with no registration", async () => {
     installAircraftApiMock({
       detail: {

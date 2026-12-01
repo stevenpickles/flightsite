@@ -124,10 +124,12 @@ import structlog
 from flightsite.activity.facts import AlertMatchFact
 from flightsite.alerts.evaluator import evaluate
 from flightsite.alerts.model import (
+    RULE_KEY_PREFIX,
     AlertSubject,
     CompiledRule,
     InterestingState,
     MatchProposal,
+    rule_key,
 )
 from flightsite.alerts.repository import AlertRepository, NewAlertMatch
 from flightsite.alerts.vocabulary import AlertSeverity
@@ -513,15 +515,24 @@ class AlertEngine:
         rebuilding is free, and an incremental path would have to reason about
         a rename changing what a condition resolves to.
 
-        What is deliberately **not** reset is the per-sighting fired set. A
-        rule edited mid-sighting keeps its id, so it keeps its dedupe identity
-        — editing a rule must not make it alert again on aircraft it has
-        already alerted on, which is exactly what SPEC §48's "once per sighting
-        per rule" says. Deleting a rule removes its matches with it
+        The per-sighting fired sets are **not** reset wholesale. A rule edited
+        mid-sighting keeps its id, so it keeps its dedupe identity — editing a
+        rule must not make it alert again on aircraft it has already alerted
+        on, which is exactly what SPEC §48's "once per sighting per rule" says.
+
+        What *is* dropped is every ``rule:{id}`` key whose id is absent from
+        the new set: a deleted rule's fired and pending entries, on every live
+        aircraft and in the adopted boot-time keys (issue #390). Deleting a
+        rule removes its matches with it
         (:meth:`~flightsite.alerts.repository.AlertRepository.delete_rule`), so
-        a re-created rule gets a new id and a clean scope.
+        nothing should remember it here either; a pending proposal for it could
+        only fail its foreign key. Rule ids are also never reused
+        (``AUTOINCREMENT``, revision 0022), which covers what this cannot: a
+        match for the deleted rule whose write was already in flight when the
+        reload ran, and the persisted ``alert_triggered`` dedupe keys.
         """
         self._rules = tuple(rules)
+        self._prune_deleted_rule_keys({rule_key(compiled.rule.id) for compiled in self._rules})
         uses_rare_type = any(
             compiled.rule.enabled and compiled.rule.conditions.rare_type is not None
             for compiled in self._rules
@@ -534,6 +545,21 @@ class AlertEngine:
             for state in self._states.values():
                 state.awaiting_type_count = True
         self._rules_use_rare_type = uses_rare_type
+
+    def _prune_deleted_rule_keys(self, live: set[str]) -> None:
+        """Forget every ``rule:{id}`` key not in ``live``; built-in keys stay."""
+
+        def stale(key: str) -> bool:
+            return key.startswith(RULE_KEY_PREFIX) and key not in live
+
+        for state in self._states.values():
+            for key in [key for key in state.fired if stale(key)]:
+                del state.fired[key]
+            for key in [key for key in state.pending if stale(key)]:
+                del state.pending[key]
+        for keys in self._adopted.values():
+            for key in [key for key in keys if stale(key)]:
+                del keys[key]
 
     def set_alert_radius(self, alert_radius_nm: float | None) -> None:
         """Update the configured alert radius (SPEC §66)."""

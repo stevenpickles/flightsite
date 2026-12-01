@@ -309,6 +309,11 @@ class AircraftDetail(_Model):
     classification: Classification | None = None
     #: The last ADS-B emitter category the airframe transmitted (slice 086).
     emitter_category: EmitterCategoryField | None = None
+    #: Unique airframes of ``aircraft_type`` this receiver has recorded,
+    #: including this one (SPEC §44 type rarity), resolved when the request is
+    #: served (issue #380). ``null`` when the type is unknown, or while the
+    #: count does not yet include this airframe: never a false ``0``.
+    type_count: int | None = None
     #: True when this airframe is in the live picture right now — the
     #: frontend's cue to offer a jump to its Live Map selection.
     live: bool
@@ -1536,6 +1541,9 @@ class DiagnosticsDatabase(_Model):
 
     status: DiagnosticsStatusLiteral
     reachable: bool = True
+    #: Every read connection stayed busy for the request's checkout bound
+    #: (#377). The database is still reachable; ``status`` is ``degraded``.
+    busy: bool = False
     quick_check: DiagnosticsQuickCheck = Field(default_factory=DiagnosticsQuickCheck)
     storage: DiagnosticsStorage = Field(default_factory=DiagnosticsStorage)
     row_counts: DiagnosticsRowCounts = Field(default_factory=DiagnosticsRowCounts)

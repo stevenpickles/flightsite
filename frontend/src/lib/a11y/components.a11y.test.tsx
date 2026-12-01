@@ -26,7 +26,10 @@ import { RestartRequiredBadge } from "@/features/settings/components/RestartRequ
 import { SectionSaveBar } from "@/features/settings/components/SectionSaveBar";
 import { SettingsSection } from "@/features/settings/components/SettingsSection";
 import { MetadataSection } from "@/features/settings/sections/MetadataSection";
-import { defaultFlightSiteConfig } from "@/test/configApiMock";
+import {
+  defaultFlightSiteConfig,
+  installConfigApiMock,
+} from "@/test/configApiMock";
 import { ShareControls } from "@/lib/share/ShareControls";
 import { useShortcutSheetStore } from "@/lib/shortcuts/useShortcutSheetStore";
 
@@ -232,6 +235,31 @@ describe("component accessibility", () => {
       expect(
         screen.getByRole("status", { name: "Loading metadata sources" }),
       ).toBeInTheDocument();
+      await expectNoViolations(container);
+    },
+    AXE_TIMEOUT,
+  );
+
+  it(
+    "the metadata card's auto-update field is labelled, in both valid and invalid states (slice 143)",
+    async () => {
+      installConfigApiMock();
+      const user = userEvent.setup();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <MetadataSection timezone="UTC" config={defaultFlightSiteConfig()} />
+        </QueryClientProvider>,
+      );
+      const input = await screen.findByRole("textbox", {
+        name: /automatic update interval/i,
+      });
+      await expectNoViolations(container);
+      await user.clear(input);
+      await user.type(input, "3");
+      expect(await screen.findByText(/between 7 and 365/i)).toBeInTheDocument();
       await expectNoViolations(container);
     },
     AXE_TIMEOUT,

@@ -341,7 +341,7 @@ toggles and thresholds (slice 088). Additional actions:
 - **Update Aircraft Metadata** — manual, per-source download/validate/import with
   independent status reporting and transactional safety (§27). The same import also
   runs automatically every `metadata.auto_update_days` (default 30) for each source
-  imported at least once; the card shows when the next one is due (§27 owner
+  imported at least once; the card shows when the next one is due and edits the interval (§27 owner
   amendment, ADR-0021).
 - **Reset FlightSite Data** and **Clear Metadata Cache** — explicit confirmation
   required; backup strongly suggested first (§73).

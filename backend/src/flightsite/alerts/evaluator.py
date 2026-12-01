@@ -55,6 +55,7 @@ from flightsite.alerts.model import (
     ExtendedConditions,
     MatchProposal,
     RuleConditions,
+    rule_key,
 )
 from flightsite.classification.model import Classification
 
@@ -270,7 +271,7 @@ def evaluate(
         proposals.append(builtin)
     proposals.extend(
         MatchProposal(
-            key=f"rule:{rule.rule.id}",
+            key=rule_key(rule.rule.id),
             severity=rule.rule.severity,
             reason=rule.rule.reason,
             rule_id=rule.rule.id,

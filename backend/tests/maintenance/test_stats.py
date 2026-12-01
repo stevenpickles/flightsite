@@ -9,15 +9,23 @@ from sqlalchemy import delete
 from flightsite.db import Database, MetaRepository
 from flightsite.db.models import Meta
 from flightsite.maintenance.stats import _size_of, gather_stats, wal_path
+from tests.db.harness import HEAD_FREELIST_PAGES
 
 
-async def test_a_migrated_database_reports_pages_and_no_dead_space(database: Database) -> None:
+async def test_a_migrated_database_reports_pages_and_only_the_known_free_pages(
+    database: Database,
+) -> None:
+    """No dead space beyond the pages revision 0022's table rebuilds free.
+
+    See :data:`tests.db.harness.HEAD_FREELIST_PAGES`: exactly that many, not
+    "any", so a migration that starts leaving more is still caught.
+    """
     stats = await gather_stats(database)
 
     assert stats.page_count > 0
     assert stats.page_size == 4096
-    assert stats.freelist_count == 0
-    assert stats.reclaimable_ratio == 0.0
+    assert stats.freelist_count == HEAD_FREELIST_PAGES
+    assert stats.reclaimable_ratio == HEAD_FREELIST_PAGES / stats.page_count
     assert stats.db_bytes == stats.page_count * stats.page_size
     assert stats.free_bytes > 0
 

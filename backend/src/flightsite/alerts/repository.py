@@ -80,7 +80,7 @@ import structlog
 from sqlalchemy import delete, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from flightsite.alerts.model import AlertRuleRecord, RuleConditions, StoredAlertMatch
+from flightsite.alerts.model import AlertRuleRecord, RuleConditions, StoredAlertMatch, rule_key
 from flightsite.alerts.vocabulary import AlertSeverity
 from flightsite.db import Aircraft, AlertMatch, AlertRule, Database, Sighting
 from flightsite.db.models import AircraftMetadataResolved
@@ -405,7 +405,7 @@ class AlertRepository:
             rows = (await session.execute(statement)).all()
         keys: dict[int, dict[str, AlertSeverity]] = {}
         for sighting_id, rule_id, builtin_key, severity in rows:
-            key = f"rule:{rule_id}" if rule_id is not None else f"builtin:{builtin_key}"
+            key = rule_key(rule_id) if rule_id is not None else f"builtin:{builtin_key}"
             keys.setdefault(int(sighting_id), {})[key] = AlertSeverity(severity)
         return keys
 
