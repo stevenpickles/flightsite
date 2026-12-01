@@ -492,7 +492,9 @@ A rebuild leaves the old table's pages on the freelist (the database runs with
 `auto_vacuum=NONE`, and a migration never runs `VACUUM`). A revision that allocates or
 frees pages on an empty database must update `HEAD_FREELIST_PAGES` in
 `backend/tests/db/harness.py`, which the dead-space tests assert exactly (revision 0022
-leaves 2).
+leaves 2; revision 0023's rebuild of `alert_matches` leaves it at 2). Index names are
+global in SQLite, so a rebuilt table that carries named indexes gets them back *after*
+the rename (revision 0023), and the "nothing to do" check asks for them too.
 
 ### Measure migrations against populated data
 

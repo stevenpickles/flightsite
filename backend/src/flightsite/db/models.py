@@ -1603,6 +1603,11 @@ class AlertMatch(Base):
     by the server on broadcast — putting a frame on a socket is not the same
     fact. Rows are inserted with the default; the transition only ever runs
     ``0`` → ``1``.
+
+    ``AUTOINCREMENT`` (revision 0023, issue #395): a match id is held outside
+    its row — in every alert activity event's ``match_id`` and by a browser
+    notification waiting to report back — so an id freed by retention or a
+    rule's deletion must never be handed to a later match.
     """
 
     __tablename__ = "alert_matches"
@@ -1624,6 +1629,7 @@ class AlertMatch(Base):
             sqlite_where=text("builtin_key IS NOT NULL"),
         ),
         Index("ix_amatch_matched", "matched_ms"),
+        {"sqlite_autoincrement": True},
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)

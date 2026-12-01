@@ -596,7 +596,7 @@ Its cost scales with `alert_matches` and the alert activity events, not with the
 
 ```sql
 CREATE TABLE alert_matches (
-  id           INTEGER PRIMARY KEY,
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,  -- migration 0023: ids never reused
   rule_id      INTEGER REFERENCES alert_rules(id),   -- NULL for built-ins
   builtin_key  TEXT,                                 -- e.g. 'emergency_7700'
   sighting_id  INTEGER NOT NULL REFERENCES sightings(id),
@@ -635,6 +635,25 @@ at least one FlightSite client actually showed a browser `Notification` for the 
 Only that client can say so, so it is written by the frontend through
 `POST /api/internal/alerts/matches/{id}/notified` (`docs/API.md` §5) and never by the
 server on broadcast. The transition runs one way, `0` → `1`, and is idempotent.
+
+**Ids are never reused** (slice 145, issue #395, migration 0023). A match id is held
+outside its row: every `alert_triggered` and `emergency_squawk` activity event carries
+it as `match_id` in its payload, and a browser notification holds it for up to
+`sighting.close_s` before posting the `notified` marker. Matches are deleted by
+retention, by deleting their rule and by migration 0021, and with a plain
+`INTEGER PRIMARY KEY` SQLite handed the newest deleted id to the next match, so a late
+marker could flag a different match as notified. The table is therefore
+`AUTOINCREMENT`, and a marker for a deleted match is a `404` with no write.
+
+Migration 0023 rebuilds the table (copy, drop, rename, then the three indexes, whose
+names cannot coexist with the old table's) with foreign keys suspended and checked
+afterwards, and it is resumable from any interrupted step. It raises the table's
+`sqlite_sequence` mark to the largest `match_id` any `alert_triggered` or
+`emergency_squawk` event names, so an id freed before the upgrade but still named by
+the feed is not handed out again. Its cost scales with `alert_matches` and the alert
+activity events: 200,000 of each upgrade in about 0.8 s on a desktop SSD. The old
+table's pages go to the freelist (about 6.6 MB at 80,000 matches) and are reused by
+later writes; no `VACUUM` is run.
 
 #### 4.3.1 Purge of the false rarity matches (rev 0021, slice 126)
 
@@ -1358,3 +1377,4 @@ field names; ingest normalizes before anything is persisted.
 | 087 | `range_by_bearing_band_daily` (rev 0020 — one new `WITHOUT ROWID` table, no backfill and no data movement; history starts on upgrade; §6.3.1) |
 | 126 | no table: rev 0021 is a data migration deleting the false rarity `alert_matches` of issue #360 with their activity and sighting events, recomputing `sightings.max_alert_severity` and marking the rollups for rebuild (§4.3.1) |
 | 135 | `alert_rules`, `watchlists` become `AUTOINCREMENT` so ids are never reused (rev 0022 — a **rebuild of both tables** with foreign keys suspended and checked, resumable, `sqlite_sequence` raised over ids still referenced; §4.2) |
+| 145 | `alert_matches` becomes `AUTOINCREMENT` so match ids are never reused (rev 0023 — a **rebuild of the table** with foreign keys suspended and checked, its three indexes recreated after the rename, resumable, `sqlite_sequence` raised to the largest `match_id` an alert activity event names; §4.3) |

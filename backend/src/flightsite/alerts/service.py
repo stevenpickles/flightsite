@@ -537,6 +537,12 @@ class AlertService:
         Nothing about a rule changes, so this recompiles nothing: unlike every
         method above it, the engine has no interest in the answer.
 
+        The client may report back long after the match was recorded (it holds
+        the notification for up to ``sighting.close_s``), and the match may
+        have been deleted meanwhile. Match ids are never reused (revision 0023,
+        issue #395), so a late call for a deleted match finds no row and
+        returns ``False`` rather than marking whichever match took its id.
+
         Returns:
             True when the match exists, whether or not this call was the one
             that marked it — a repeat is a no-op success. False for an

@@ -4371,6 +4371,36 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "145"
+    title: "Alert match ids are never reused"
+    phase: 9
+    branch: "145-monotonic-match-ids"
+    status: in_progress
+    depends_on: ["135"]
+    objective: "Issue #395: alert_matches.id was a plain INTEGER PRIMARY KEY, so a deleted newest match's id went to the next match, and a browser notification reporting back late (POST /api/internal/alerts/matches/{id}/notified, held up to close_s) could mark a different match. Rebuild alert_matches with AUTOINCREMENT as revision 0023, following revision 0022's discipline."
+    scope:
+      - "backend/src/flightsite/db/migrations/versions/rev_0023_monotonic_match_ids.py: foreign-key-off rebuild via rebuild.rebuilding(), resumable from every step, the two partial unique indexes and ix_amatch_matched recreated after the rename, sqlite_sequence raised to the largest payload match_id in alert_triggered/emergency_squawk activity events; downgrade rebuilds back"
+      - "models.py: AlertMatch declares sqlite_autoincrement"
+      - "docs/DATA_MODEL.md §4.3 and the migration table; docs/DEVELOPMENT.md rebuild note; HEAD_FREELIST_PAGES comment (count unchanged at 2)"
+    out_of_scope:
+      - "any API change (a late marker for a deleted match is the existing 404)"
+      - "a VACUUM of the freed pages"
+    acceptance_criteria:
+      - "a late notified POST for a deleted match is a 404 and the next match gets a higher id"
+      - "every match keeps its id; the references are checked and enforcement restored; a dangling match stops the upgrade at 0022"
+      - "an interruption at each step of the rebuild, rerun, matches a clean upgrade's schema, rows and sequence"
+      - "the upgrade of 200,000 matches and 200,000 alert events is measured and bounded by a test"
+    required_tests: ["pytest (tests/db/test_migration_0023_monotonic_match_ids.py, tests/api/test_alerts_api.py, tests/db/test_migrations.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/db/migrations/versions/rev_0023_monotonic_match_ids.py
+      - backend/src/flightsite/db/models.py
+      - backend/tests/db/test_migration_0023_monotonic_match_ids.py
+      - backend/tests/api/test_alerts_api.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Closes #395. Measured on a desktop SSD: 200,000 matches and 200,000 alert events (77 MB) upgrade in 0.8 s; 80,000 of each in 0.4 s. The drop frees 6.6 MB of pages at 80,000 matches, reused by later writes; no VACUUM. The orchestrator rehearses on a fermi copy at release."
+
 
 
 
