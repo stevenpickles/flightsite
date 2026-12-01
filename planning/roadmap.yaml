@@ -218,6 +218,13 @@ releases:
       database, the OurAirports download streamed to disk, Live Map focus that avoids every
       panel, and an Alerts history a11y fix (slices 145-151; migration 0023). Recorded
       2026-12-01."
+  - version: "v0.20.1"
+    after_phase: 9
+    theme: "Patch for the post-v0.20.0 backlog: a same-host DNS failure no longer marks an
+      unknown sibling feed down, the cross-spawn advisory (GHSA-ghv9-86vm-4v8m), e2e/
+      dependencies audited in CI with independent audit steps, the diagnostics row_counts
+      wire shape pinned, and docstring fixes, plus lucide-react and maplibre-gl bumps
+      (slices 152-157; no migration). Recorded 2026-12-01."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
