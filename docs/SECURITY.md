@@ -148,7 +148,7 @@ Two consequences of that first rule, as implemented (slice 040):
 
 CI-enforced from slice 003/006 (SPEC §88):
 
-- `pip-audit` (Python) and `npm audit` (Node) dependency vulnerability scanning
+- `pip-audit` (Python) and `npm audit` (Node: `frontend/` and `e2e/`) dependency vulnerability scanning
 - Trivy container image scanning
 - gitleaks secret scanning on the repository
 - License compatibility checks for dependencies and bundled data/assets

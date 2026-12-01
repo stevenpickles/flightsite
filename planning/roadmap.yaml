@@ -4689,6 +4689,30 @@ slices:
     risk_level: low
     notes: "Closes #423. Documentation only."
 
+  - id: "156"
+    title: "Audit e2e/ dependencies in CI"
+    phase: 9
+    branch: "156-audit-e2e-deps"
+    status: merged
+    depends_on: ["003"]
+    objective: "Issue #427: the security/audit job audited only the backend and frontend dependency trees, so e2e/package-lock.json (Playwright and its tooling) was never checked for known vulnerabilities. Add the same blocking and non-blocking npm audit steps for e2e/."
+    scope:
+      - ".github/workflows/security.yml: install e2e dependencies with npm ci, then a blocking npm audit --audit-level=high step and a non-blocking full-report step for e2e/, mirroring the frontend steps; setup-node caches both lockfiles"
+      - "docs/SECURITY.md: the CI-enforced audit bullet names the audited trees"
+    out_of_scope:
+      - "any dependency bump (e2e/ audits clean today)"
+      - "the frontend and backend audit steps"
+    acceptance_criteria:
+      - "security/audit runs npm audit --audit-level=high in e2e/ and fails on a high or critical advisory"
+      - "a non-blocking full npm audit report for e2e/ appears in the log"
+    required_tests: ["npm audit --audit-level=high in e2e/ (local, clean)"]
+    expected_artifacts:
+      - .github/workflows/security.yml
+      - docs/SECURITY.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #427. security/audit may stay red until slice 152 (#426, the frontend cross-spawn advisory) merges."
+
 
 
 
