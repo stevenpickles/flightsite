@@ -98,8 +98,13 @@ test.describe("?selected= deep link", () => {
               }
               const point = map.project([lon, lat]);
               const container = map.getContainer();
+              // Centred in the area the desktop detail panel leaves uncovered.
+              const panelWidth =
+                document
+                  .querySelector('[data-map-overlay="detail"]')
+                  ?.getBoundingClientRect().width ?? 0;
               return Math.hypot(
-                point.x - container.clientWidth / 2,
+                point.x - (container.clientWidth - panelWidth) / 2,
                 point.y - container.clientHeight / 2,
               );
             },

@@ -249,10 +249,25 @@ export class MapLibreMockMap {
   /** `getContainer().clientWidth`'s value (issue #362's visibility test). */
   containerWidth = 1000;
 
-  getContainer(): { clientHeight: number; clientWidth: number } {
+  getContainer(): {
+    clientHeight: number;
+    clientWidth: number;
+    getBoundingClientRect(): {
+      left: number;
+      top: number;
+      width: number;
+      height: number;
+    };
+  } {
     return {
       clientHeight: this.containerHeight,
       clientWidth: this.containerWidth,
+      getBoundingClientRect: () => ({
+        left: 0,
+        top: 0,
+        width: this.containerWidth,
+        height: this.containerHeight,
+      }),
     };
   }
 

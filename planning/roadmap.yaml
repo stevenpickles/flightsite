@@ -4313,6 +4313,33 @@ slices:
     risk_level: low
     notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
 
+  - id: "139"
+    title: "'Only if off-screen' focus accounts for the desktop overlays"
+    phase: 9
+    branch: "139-desktop-overlays-in-view"
+    status: merged
+    depends_on: ["138"]
+    objective: "Keyboard cycling and Interesting-list clicks move the map only when the selected aircraft is off screen, but an aircraft hidden under the desktop detail panel or the Interesting panel counted as in view (#374). Subtract the overlay rectangles from the in-view area, and centre a plain focus in the area the detail panel leaves uncovered."
+    scope:
+      - "frontend/src/features/map/aircraft/mapOverlays.ts: overlays mark themselves with data-map-overlay and are measured with getBoundingClientRect against the map container; the detail panel's last-known width (default 400 px) stands in when it is not mounted yet"
+      - "useFocusSelectedAircraft.ts: isInView excludes the overlay rectangles; a desktop focus is offset by [-detailWidth/2, 0] (never padding); measured synchronously from the store subscription, no rAF"
+      - "AircraftDetailPanel (floating) and InterestingPanel carry the data attribute; docs/PRODUCT.md"
+    out_of_scope:
+      - "the phone layout (sheet logic unchanged)"
+      - "any camera offset for the Interesting panel"
+    acceptance_criteria:
+      - "an aircraft under the detail panel or the Interesting panel counts as off screen"
+      - "a first selection, before the detail panel is mounted, still accounts for it"
+      - "a desktop focus is centred in the uncovered area with an offset; the phone path is unchanged"
+    required_tests: ["vitest (useFocusSelectedAircraft)"]
+    expected_artifacts:
+      - frontend/src/features/map/aircraft/mapOverlays.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.test.tsx
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #374. Follows slice 138."
 
 
 
