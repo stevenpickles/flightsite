@@ -31,7 +31,7 @@ env:
 
 jobs:
   # ---------------------------------------------------------------------------
-  # Dependency vulnerability scanning: pip-audit (backend) + npm audit (frontend).
+  # Dependency vulnerability scanning: pip-audit (backend) + npm audit (frontend, e2e).
   # Required status check name: security/audit
   # ---------------------------------------------------------------------------
   audit:
@@ -64,7 +64,9 @@ jobs:
         with:
           node-version: "24"
           cache: npm
-          cache-dependency-path: frontend/package-lock.json
+          cache-dependency-path: |
+            frontend/package-lock.json
+            e2e/package-lock.json
 
       - name: Install frontend dependencies
         working-directory: frontend
@@ -79,6 +81,19 @@ jobs:
       # without failing PRs on advisories that don't meet the blocking bar.
       - name: npm audit (frontend, full report, non-blocking)
         working-directory: frontend
+        continue-on-error: true
+        run: npm audit
+
+      - name: Install e2e dependencies
+        working-directory: e2e
+        run: npm ci
+
+      - name: npm audit (e2e, high+critical, blocking)
+        working-directory: e2e
+        run: npm audit --audit-level=high
+
+      - name: npm audit (e2e, full report, non-blocking)
+        working-directory: e2e
         continue-on-error: true
         run: npm audit
 
