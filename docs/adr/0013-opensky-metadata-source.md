@@ -148,6 +148,11 @@ the source.
   Pi 4 at this size. Both shapes already exist in the codebase; this source takes the
   one meant for a large artifact, and the module docstring records why so the
   divergence from the sibling adapter is not mistaken for drift.
+  **Amendment of 2026-12-01** (slice 155, issue #423): the comparison with
+  `mictronics.py` is historical. Since slice 144 (#382) and slice 147 (#400) every
+  source streams its download to disk: Mictronics, routes and OurAirports through
+  `metadata/download.py::stream_to_file`; OpenSky and FAA with their own loop of the
+  same shape. The divergence this bullet describes no longer exists.
 - **No schema migration.** OpenSky's four contributed fields already exist on
   `aircraft_metadata` / `aircraft_metadata_resolved`, and `metadata_sources` is keyed
   by an arbitrary source name, so registering a third aircraft-metadata source is
