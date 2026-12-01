@@ -145,6 +145,21 @@ async def test_the_counter_is_published_by_health_and_diagnostics(rest: AsyncCli
     assert READ_POOL_EXHAUSTIONS in diagnostics["counters"]
 
 
+#: #417: the response model serialises an uncounted table as null, never omits it.
+ALL_NULL_ROW_COUNTS = dict.fromkeys(
+    (
+        "aircraft",
+        "sightings",
+        "sighting_tracks",
+        "activity_events",
+        "alert_matches",
+        "aircraft_metadata",
+        "airports",
+        "receiver_metrics_raw",
+    )
+)
+
+
 async def test_diagnostics_shows_a_busy_pool_as_busy_and_counts_it(
     harness: Harness, rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -164,6 +179,8 @@ async def test_diagnostics_shows_a_busy_pool_as_busy_and_counts_it(
     assert payload["database"]["reachable"] is True
     assert payload["database"]["status"] == STATUS_DEGRADED
     assert payload["status"] != "down"
+    # #417: the wire shape keeps every row-count key, null for "not counted".
+    assert payload["database"]["row_counts"] == ALL_NULL_ROW_COUNTS
     # Counted once, and already visible in the same payload.
     assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 1
     assert payload["counters"][READ_POOL_EXHAUSTIONS] == 1
@@ -195,6 +212,7 @@ async def test_diagnostics_still_shows_an_unreachable_database_as_unreachable(
 
     assert payload["database"]["reachable"] is False
     assert payload["database"]["busy"] is False
+    assert payload["database"]["row_counts"] == ALL_NULL_ROW_COUNTS
     assert payload["status"] == "down"
     assert counters.snapshot()[READ_POOL_EXHAUSTIONS] == 0
 

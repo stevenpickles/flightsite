@@ -4580,6 +4580,29 @@ slices:
     risk_level: low
     notes: "Closes #411. Follows slice 139."
 
+  - id: "152"
+    title: "cross-spawn advisory fix"
+    phase: 9
+    branch: "152-cross-spawn-advisory"
+    status: merged
+    depends_on: ["151"]
+    objective: "Security fix: clear GHSA-ghv9-86vm-4v8m (critical; cross-spawn 7.0.0-7.0.6) that fails security/audit on every PR; cross-spawn is a transitive dev dependency under eslint."
+    scope:
+      - "frontend/package-lock.json: only the node_modules/cross-spawn stanza moves, to 7.1.2 (`npm update cross-spawn`); no package.json change"
+    out_of_scope:
+      - "any other dependency bump"
+      - "cross-spawn 8.x"
+      - "e2e/ (audited clean, unchanged)"
+    acceptance_criteria:
+      - "`npm audit --audit-level=high` reports 0 vulnerabilities in frontend/"
+      - "`npm run lint` and `npm run typecheck` pass"
+    required_tests: [frontend lint, frontend typecheck]
+    expected_artifacts:
+      - frontend/package-lock.json
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #426. Security fix added by Fable outside the phase plan, following slice 093's precedent."
+
   - id: "153"
     title: "Same-host DNS failure leaves an unknown sibling unknown"
     phase: 9
@@ -4615,6 +4638,57 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Closes #414. The owner accepted the behaviour on 2026-12-01 ('I accept your recommendation.'). User-visible: two same-host feeds can now read 'unknown' where they read 'down'; with siblings, a host whose name never resolves reads unknown for ADS-B out and is judged on MLAT. Follows slices 140 and 149."
+
+  - id: "154"
+    title: "Diagnostics row_counts: pin the all-null wire shape (#417)"
+    phase: 9
+    branch: "154-optional-row-counts"
+    status: merged
+    depends_on: ["148"]
+    objective: "Issue #417 assumed the backend sends row_counts {} when busy or unreachable. It does not: /api/v1/diagnostics has response_model=DiagnosticsResponse, and DiagnosticsRowCounts (api/schemas.py) has every field int | None = None, so the service's internal {} serialises as all eight keys null. The strict frontend type was right. Fix the real defects: the test cast that hid the wire shape, and the API doc that said empty. Pin the wire shape in tests."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: keep the strict DiagnosticsRowCounts, with a doc comment that every key is always sent and null means not counted"
+      - "HealthPage.test.tsx: the busy test uses an all-null row_counts with no cast; the unreachable-database test asserts the Stored data card shows eight placeholder rows"
+      - "backend/tests/api/test_read_pool_api.py: the busy and the unreachable diagnostics responses carry all eight row_counts keys, each null"
+      - "docs/API.md: row_counts keys are null, not empty, when a read was not made"
+    out_of_scope:
+      - "any change to the frontend type's strictness, formatCount, or the backend schema"
+    acceptance_criteria:
+      - "no cast is needed to build a busy or unreachable diagnostics payload in the frontend tests"
+      - "the real route returns all eight row_counts keys as null when the pool is busy and when the database is unreachable"
+      - "docs/API.md matches the wire shape"
+    required_tests: ["vitest (HealthPage)", "pytest (tests/api/test_read_pool_api.py)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.test.tsx
+      - backend/tests/api/test_read_pool_api.py
+      - docs/API.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #417. Fable's review found #417's premise wrong at the wire level; the slice was rescoped from optional keys to pinning the all-null shape. Found in the review of slice 148 (#404, PR #416)."
+
+  - id: "155"
+    title: "Correct the OpenSky download-shape docstring"
+    phase: 9
+    branch: "155-opensky-docstring"
+    status: merged
+    depends_on: ["144", "147"]
+    objective: "Issue #423: the opensky.py module docstring still said Mictronics buffers its artifact in memory and that the divergence between the two adapters is deliberate. Since slices 144 and 147 every metadata source streams to disk and hashes chunk by chunk. Reword the docstring to say so. No code change."
+    scope:
+      - "backend/src/flightsite/metadata/sources/opensky.py: module docstring 'Download shape' and the _download docstring describe every source as streaming to disk; the no-.gz and ~94 MB facts are kept"
+      - "docs/adr/0013-opensky-metadata-source.md: the stale buffering claim about Mictronics is marked historical by a dated amendment"
+    out_of_scope:
+      - "any code change"
+    acceptance_criteria:
+      - "no docstring or doc claims a metadata source buffers its download in memory"
+    required_tests: ["ruff check, ruff format --check, mypy"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/opensky.py
+      - docs/adr/0013-opensky-metadata-source.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #423. Documentation only."
+
 
 
 
