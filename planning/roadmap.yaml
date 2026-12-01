@@ -4371,6 +4371,31 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "146"
+    title: "Alerts history wrapper gets a role when filtered by rule"
+    phase: 9
+    branch: "146-alert-history-region"
+    status: merged
+    depends_on: ["137"]
+    objective: "Issue #398: AlertHistorySection's wrapper div gets aria-labelledby when the history is filtered by rule, but has no role, so the name is never exposed and axe reports aria-prohibited-attr (same class as #386). Give the wrapper role=region only when filtered."
+    scope:
+      - "frontend/src/features/alerts/components/AlertHistorySection.tsx: role=region plus aria-labelledby on the wrapper only when ruleFilter is set; unfiltered it carries neither"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: an axe check of the filtered history, asserting the named region"
+      - "sweep of features/alerts for the same pattern: RuleCard and TemplateGallery use aria-labelledby on an article (role article accepts a name), RuleBuilderForm names a form; no change needed"
+    out_of_scope:
+      - "any visual or behavioural change to the history"
+    acceptance_criteria:
+      - "the filtered history exposes a region named 'Alert history: <rule>' and axe reports no violations"
+      - "the unfiltered history has no aria-labelledby and no role on the wrapper"
+      - "the new axe test fails without the fix"
+    required_tests: ["vitest (components.a11y, AlertHistorySection)"]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/AlertHistorySection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #398."
+
   - id: "147"
     title: "Stream the OurAirports download to disk"
     phase: 9
@@ -4402,6 +4427,31 @@ slices:
     preferred_agent: opus
     risk_level: low
     notes: "Closes #400. The slice-144 streaming, cap, cleanup and equivalence tests are parametrised over OurAirports as a third source. Peak RSS is reasoned, not measured: one HTTP chunk instead of the whole file (about 13 MB today, up to the cap)."
+
+  - id: "148"
+    title: "Health page understands a busy pool"
+    phase: 9
+    branch: "148-health-busy-state"
+    status: merged
+    depends_on: ["141"]
+    objective: "Issue #404, a follow-up from slice 141: when the read pool is busy /api/v1/diagnostics answers database.busy true and blanks storage, row counts, the schema revision and the metadata section. The Health page showed that as 'Never imported', an empty datasets card and an unexplained degraded. It now says 'not checked: database busy' on every blanked part."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: DiagnosticsDatabase gains busy"
+      - "HealthPage.tsx: under busy the Database card is labelled Busy with a short explanation; the Database size, Free disk space and Metadata age tiles, the Reclaimable row, the Stored data card and the Metadata datasets card say 'not checked: database busy'"
+    out_of_scope:
+      - "any backend change; keeping the previous poll's data (placeholderData cannot do it)"
+    acceptance_criteria:
+      - "a busy response never shows 'Never imported', an empty datasets list, or blank sizes as facts"
+      - "a normal response renders as before"
+    required_tests: ["vitest (HealthPage.test.tsx)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.tsx
+      - frontend/src/features/health/HealthPage.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #404. The Health page has no axe test in the repo (the a11y helper is private to lib/a11y/components.a11y.test.tsx), so none was added."
+
 
 
 
