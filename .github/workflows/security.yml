@@ -59,7 +59,10 @@ jobs:
           uv export --locked --no-emit-project --format requirements-txt -o /tmp/requirements-audit.txt
           uvx pip-audit@2.10.1 --strict --desc --no-deps --disable-pip -r /tmp/requirements-audit.txt
 
+      # Every step below runs even if an earlier audit failed (!cancelled()), so
+      # one finding never hides the others; a failed step still fails the job.
       - name: Install Node.js
+        if: ${{ !cancelled() }}
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "24"
@@ -69,30 +72,40 @@ jobs:
             e2e/package-lock.json
 
       - name: Install frontend dependencies
+        id: install-frontend
+        if: ${{ !cancelled() }}
         working-directory: frontend
         run: npm ci
 
       # Blocking: high and critical severity findings fail the build.
       - name: npm audit (frontend, high+critical, blocking)
+        if: ${{ !cancelled() && steps.install-frontend.outcome == 'success' }}
         working-directory: frontend
         run: npm audit --audit-level=high
 
       # Non-blocking: surfaces low/moderate findings in the log for visibility
       # without failing PRs on advisories that don't meet the blocking bar.
       - name: npm audit (frontend, full report, non-blocking)
+        if: ${{ !cancelled() && steps.install-frontend.outcome == 'success' }}
         working-directory: frontend
         continue-on-error: true
         run: npm audit
 
+      # e2e/ is dev tooling (Playwright) that is never shipped, so it is audited
+      # for vulnerabilities here but excluded from security/licenses.
       - name: Install e2e dependencies
+        id: install-e2e
+        if: ${{ !cancelled() }}
         working-directory: e2e
         run: npm ci
 
       - name: npm audit (e2e, high+critical, blocking)
+        if: ${{ !cancelled() && steps.install-e2e.outcome == 'success' }}
         working-directory: e2e
         run: npm audit --audit-level=high
 
       - name: npm audit (e2e, full report, non-blocking)
+        if: ${{ !cancelled() && steps.install-e2e.outcome == 'success' }}
         working-directory: e2e
         continue-on-error: true
         run: npm audit
