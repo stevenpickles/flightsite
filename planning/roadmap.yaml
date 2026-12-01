@@ -4371,6 +4371,37 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "149"
+    title: "Feeder log matcher: whole-token host and port"
+    phase: 9
+    branch: "149-feeder-token-matching"
+    status: in_progress
+    depends_on: ["140"]
+    objective: "Issue #406: beast_line_matcher selected readsb lines with substring tests (host in line, 'port {n}' in line), so a feed on port 3000 read port 30004's lines and a host contained in another host (example.com in feed.example.com, feed.example.com in feed.example.com.au) read that host's lines. Match host and port as whole tokens in readsb's exact shapes (net_io.c at bc57f2dd)."
+    scope:
+      - "backend/src/flightsite/feeders/ultrafeeder.py: beast_line_matcher matches the escaped host at a token start (no non-space before it), an optional parenthesised address, then ' port <n>' with no further digit; nothing anchored after the port; the whole-token 'Name resolution for <host> failed:' marker is kept"
+      - "module docstring: whole-token matching, and the shared-host DNS limitation documented as #414"
+      - "fixtures/readsb_beast_lines.tsv: IPv6 parenthesised rows; every row is also checked against colliding hosts and ports"
+      - "docs: docs/API.md feeder section, ADR-0017 amendment note"
+    out_of_scope:
+      - "the same-host DNS failure closing a sibling feed whose state is unknown: #414"
+      - "classification of lines (classify_beast_line unchanged)"
+    acceptance_criteria:
+      - "port 3000 does not select port 30004's lines, nor 30004 port 3000's"
+      - "a host does not select the lines of a host it is a prefix or suffix of, nor of a host whose resolved address it is"
+      - "the '(sent UUID)' suffix, a parenthesised IPv6 address and a numeric host with no parenthesis are matched"
+      - "every fixture row still matches feed.adsbexchange.com port 30004 and classifies as before"
+    required_tests: ["pytest tests/feeders"]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #406. readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: connector lines print '%s%s port %s' with ' (<resolved>)' only when it differs from the configured address (:674-680; Connection established :552-555 incl. '(sent UUID)', Connection to … failed/timed out :466, :498, :692, :724, :744); client lines print '%s port %s' (:765, :1546, :1568, :5449); 'Ignoring this DNS reply' is '<host> port <n>: …' (:670). Fable plan review ruled the regex (no end or colon anchor) and that the shared-host DNS limitation is not fixed here (#414)."
+
 
 
 
