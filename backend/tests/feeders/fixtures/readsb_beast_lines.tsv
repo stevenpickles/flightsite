@@ -8,9 +8,13 @@
 # and "Ignoring this DNS reply" (:670, an abandoned attempt) are closed; "Attempting connection"
 # (:684, --debug net) and setSockopts' TCP_NODELAY / keepalive notes (:277, :284) are benign;
 # pthread_create ERROR (:598) is a line the probe has no kind for.
+# Slice 149 (#406): the host and port are whole tokens. A connector line prints "%s%s port %s" with
+# " (<resolved address>)" only when it differs from the configured one (:674-680), IPv6 included;
+# every row is also checked against colliding hosts and ports (port 3000, adsbexchange.com, .com.au).
 established	[2026-11-28 13:48:02.113][readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com (1.2.3.4) port 30004
 established	[readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com (1.2.3.4) port 30004 (sent UUID)
 established	[readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com port 30004
+established	[readsb] BeastReduce TCP output: Connection established: feed.adsbexchange.com (2001:db8::1) port 30004 (sent UUID)
 closed	[readsb] BeastReduce TCP output: Remote server disconnected: feed.adsbexchange.com port 30004 (fd 12, SendQ 0, RecvQ 0)
 closed	[readsb] BeastReduce TCP output: Send Error: Connection reset by peer: feed.adsbexchange.com port 30004 (fd 12, SendQ 1024, RecvQ 0)
 closed	[readsb] BeastReduce TCP output: Couldn't send any data for 5.00s (Insufficient bandwidth?): disconnecting: feed.adsbexchange.com port 30004 (fd 12, SendQ 65536)
@@ -20,6 +24,7 @@ closed	[readsb] BeastReduce TCP output: Socket Error: Connection timed out: feed
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2.3.4) port 30004 failed (1): 111 (Connection refused)
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2.3.4) port 30004 failed: Network is unreachable
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (1.2.3.4) port 30004 timed out.
+closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com (2001:db8::1) port 30004 failed (3): 101 (Network is unreachable)
 closed	[readsb] BeastReduce TCP output: Connection to feed.adsbexchange.com port 30004 failed 10 times, suppressing most error messages until connection succeeds
 closed	[readsb] BeastReduce TCP output: Name resolution for feed.adsbexchange.com failed: Temporary failure in name resolution
 closed	[readsb] BeastReduce TCP output: Name resolution for feed.adsbexchange.com failed: Name or service not known

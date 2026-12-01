@@ -43,6 +43,9 @@ import { useDiagnosticsQuery } from "@/lib/api/diagnostics";
 // source reads as the same name ("FAA", not "faa") on both pages.
 import { rowNoun, sourceLabel } from "@/lib/metadata/sources";
 
+/** What a part of the page says when the read pool was busy (slice 148). */
+const NOT_CHECKED_BUSY = "Not checked: database busy";
+
 /**
  * The health and diagnostics area — SPEC §67, roadmap slice 042.
  *
@@ -126,6 +129,9 @@ export function HealthPage() {
   const overall = overallPresentation(data.status);
   const decoder = decoderPresentation(data.decoder.state);
   const integrity = integrityPresentation(data.database.quick_check.healthy);
+  // Slice 148 (#404): a busy read pool blanks storage, row counts and the
+  // metadata section. Those parts say so instead of showing blanks as facts.
+  const busy = data.database.busy === true;
   const maintenance = maintenancePresentation(
     data.database.maintenance.healthy,
     data.database.maintenance.cycles,
@@ -246,7 +252,7 @@ export function HealthPage() {
           secondary={
             <span className="flex flex-wrap items-center gap-1.5">
               <span>
-                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · Schema ${data.versions.schema_revision ?? "—"}`}
+                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · ${busy ? "Schema not checked (database busy)" : `Schema ${data.versions.schema_revision ?? "—"}`}`}
               </span>
               {data.versions.frontend !== data.versions.backend && (
                 <StatusPill
@@ -260,29 +266,45 @@ export function HealthPage() {
         />
         <StatTile
           label="Database size"
-          value={formatBytes(data.database.storage.database_bytes)}
-          secondary={`WAL ${formatBytes(data.database.storage.wal_bytes)}`}
+          value={
+            busy
+              ? NOT_AVAILABLE
+              : formatBytes(data.database.storage.database_bytes)
+          }
+          secondary={
+            busy
+              ? NOT_CHECKED_BUSY
+              : `WAL ${formatBytes(data.database.storage.wal_bytes)}`
+          }
         />
         <StatTile
           label="Free disk space"
-          value={formatBytes(data.database.storage.disk_free_bytes)}
+          value={
+            busy
+              ? NOT_AVAILABLE
+              : formatBytes(data.database.storage.disk_free_bytes)
+          }
           secondary={
-            data.database.storage.reclaimable_ratio !== null
-              ? `${formatPercent(data.database.storage.reclaimable_ratio)} reclaimable`
-              : undefined
+            busy
+              ? NOT_CHECKED_BUSY
+              : data.database.storage.reclaimable_ratio !== null
+                ? `${formatPercent(data.database.storage.reclaimable_ratio)} reclaimable`
+                : undefined
           }
         />
         <StatTile
           label="Metadata age"
           value={
-            data.metadata.age_s !== null
+            !busy && data.metadata.age_s !== null
               ? formatDurationCompact(data.metadata.age_s)
               : NOT_AVAILABLE
           }
           secondary={
-            data.metadata.age_s === null
-              ? "Never imported"
-              : "since last import"
+            busy
+              ? NOT_CHECKED_BUSY
+              : data.metadata.age_s === null
+                ? "Never imported"
+                : "since last import"
           }
         />
         <StatTile
@@ -353,8 +375,22 @@ export function HealthPage() {
           titleId="health-database"
           title="Database"
           description="Integrity, size and maintenance (SPEC §67, §70)."
-          status={<StatusPill tone={integrity.tone} label={integrity.label} />}
+          status={
+            // quick_check comes from app state, not the read pool, so it is
+            // still valid when busy; show both pills.
+            <span className="flex flex-wrap items-center justify-end gap-1.5">
+              {busy && <StatusPill tone="warn" label="Busy" />}
+              <StatusPill tone={integrity.tone} label={integrity.label} />
+            </span>
+          }
         >
+          {busy && (
+            <p className="mb-2 text-xs text-muted-foreground">
+              The database is busy with other reads, so sizes, row counts and
+              dataset ages were not checked this time. The next refresh will try
+              again.
+            </p>
+          )}
           <DetailRow
             label="Integrity check"
             value={
@@ -392,7 +428,11 @@ export function HealthPage() {
           />
           <DetailRow
             label="Reclaimable"
-            value={formatBytes(data.database.storage.reclaimable_bytes)}
+            value={
+              busy
+                ? NOT_CHECKED_BUSY
+                : formatBytes(data.database.storage.reclaimable_bytes)
+            }
           />
           {vacuumRefusal !== null && (
             <DetailRow
@@ -434,13 +474,17 @@ export function HealthPage() {
           title="Stored data"
           description="SPEC §67's useful row counts."
         >
-          {Object.entries(data.database.row_counts).map(([table, count]) => (
-            <DetailRow
-              key={table}
-              label={humanizeKey(table)}
-              value={formatCount(count)}
-            />
-          ))}
+          {busy ? (
+            <p className="text-sm text-muted-foreground">{NOT_CHECKED_BUSY}</p>
+          ) : (
+            Object.entries(data.database.row_counts).map(([table, count]) => (
+              <DetailRow
+                key={table}
+                label={humanizeKey(table)}
+                value={formatCount(count)}
+              />
+            ))
+          )}
         </HealthCard>
 
         <HealthCard
@@ -448,7 +492,10 @@ export function HealthPage() {
           title="Metadata datasets"
           description="How old the aircraft and airport data is (SPEC §67)."
         >
-          {data.metadata.sources.map((source) => {
+          {busy && (
+            <p className="text-sm text-muted-foreground">{NOT_CHECKED_BUSY}</p>
+          )}
+          {(busy ? [] : data.metadata.sources).map((source) => {
             const presentation = metadataSourcePresentation(
               source.status,
               source.running,

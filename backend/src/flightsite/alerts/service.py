@@ -60,6 +60,7 @@ install that already has one gallery-created rule.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Callable, Sequence
 
 import structlog
@@ -139,6 +140,7 @@ class AlertService:
         "_alert_radius",
         "_clock",
         "_engine",
+        "_reload_lock",
         "_repository",
         "_started",
         "_template_keys",
@@ -165,6 +167,7 @@ class AlertService:
         self._alert_radius = alert_radius
         self._clock = clock
         self._started = False
+        self._reload_lock = asyncio.Lock()
         self._engine = AlertEngine(
             database=database,
             live=live,
@@ -368,29 +371,45 @@ class AlertService:
         it takes no arguments: a watchlist rename changes what a
         ``watchlist_id`` condition resolves to, and the rule set has to be
         recompiled for it even though no rule changed.
+
+        Serialised (issue #409). Every rule or watchlist mutation awaits this,
+        so two mutations in quick succession — two browser tabs, a script —
+        run two reloads at once. Unserialised, the earlier reload could finish
+        its reads after the later one had already applied its set, and then
+        apply the *older* set last: a rule deleted in between would be back in
+        force until the next reload, and its new matches would fail the
+        ``alert_matches.rule_id`` foreign key. One lock around the reads *and*
+        the apply makes the last reload to start the last to apply, and since
+        each one reads after its own mutation committed, the engine always ends
+        on the newest set. It cannot deadlock: both reads take a read session,
+        :meth:`~flightsite.alerts.engine.AlertEngine.set_rules` is synchronous,
+        and no caller holds the lock while awaiting a reload.
         """
-        rules = await self._repository.list_rules()
-        names = {
-            watchlist.id: watchlist.name
-            for watchlist in await self._watchlist_repository.list_watchlists()
-        }
-        compiled = tuple(
-            CompiledRule(
-                rule=rule,
-                watchlist_name=(
-                    None
-                    if rule.conditions.watchlist_id is None
-                    else names.get(rule.conditions.watchlist_id)
-                ),
+        async with self._reload_lock:
+            rules = await self._repository.list_rules()
+            names = {
+                watchlist.id: watchlist.name
+                for watchlist in await self._watchlist_repository.list_watchlists()
+            }
+            compiled = tuple(
+                CompiledRule(
+                    rule=rule,
+                    watchlist_name=(
+                        None
+                        if rule.conditions.watchlist_id is None
+                        else names.get(rule.conditions.watchlist_id)
+                    ),
+                )
+                for rule in rules
             )
-            for rule in rules
-        )
-        self._engine.set_rules(compiled)
-        self._engine.set_alert_radius(None if self._alert_radius is None else self._alert_radius())
-        unresolved = [rule.rule.id for rule in compiled if rule.unresolved_watchlist]
-        if unresolved:
-            logger.warning("alert_rule_watchlist_missing", rule_ids=unresolved)
-        logger.info("alert_rules_reloaded", rules=len(compiled))
+            self._engine.set_rules(compiled)
+            self._engine.set_alert_radius(
+                None if self._alert_radius is None else self._alert_radius()
+            )
+            unresolved = [rule.rule.id for rule in compiled if rule.unresolved_watchlist]
+            if unresolved:
+                logger.warning("alert_rule_watchlist_missing", rule_ids=unresolved)
+            logger.info("alert_rules_reloaded", rules=len(compiled))
 
     # ------------------------------------------------------------------ CRUD
 

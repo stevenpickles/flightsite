@@ -10,15 +10,22 @@ and a rule mutation must recompile the engine before the request answers, or
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 import structlog
 from sqlalchemy import text
 
-from flightsite.alerts import AlertRuleNotFoundError, AlertRuleValueError, AlertSeverity
+from flightsite.alerts import (
+    AlertRuleNotFoundError,
+    AlertRuleRecord,
+    AlertRuleValueError,
+    AlertSeverity,
+)
 from flightsite.alerts.model import ClassificationCondition, RarityCondition, RuleConditions
 from flightsite.alerts.repository import AlertRepository, NewAlertMatch
 from flightsite.alerts.templates import TEMPLATES_BY_KEY
@@ -709,6 +716,165 @@ async def test_deleting_a_rule_that_does_not_exist_answers_false(
     await service.start()
     try:
         assert await service.delete_rule(404) is False
+    finally:
+        await service.stop()
+
+
+# ------------------------------------------------- serialised reloads (#409)
+
+
+class GatedRepository:
+    """A fake over the real repository, holding one reload's read open on an event.
+
+    Issue #409's race needs a precise interleaving: the first reload has read
+    the rule set but not yet applied it, while a second mutation commits and
+    reloads. Sleeps would only make that likely; events make it certain. Once
+    :meth:`hold_next_read` is called, the next :meth:`list_rules` reads the
+    database, sets :attr:`held`, and waits for :attr:`release` before handing
+    its (by then stale) answer back. Every rule write sets :attr:`committed`.
+    Anything else the service asks for goes straight to the real repository.
+    """
+
+    def __init__(self, database: Database) -> None:
+        self._real = AlertRepository(database)
+        self.held = asyncio.Event()
+        self.release = asyncio.Event()
+        self.committed = asyncio.Event()
+        self.reads_started = 0
+        self._hold_next = False
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._real, name)
+
+    def hold_next_read(self) -> None:
+        self._hold_next = True
+
+    async def list_rules(self) -> tuple[AlertRuleRecord, ...]:
+        self.reads_started += 1
+        hold, self._hold_next = self._hold_next, False
+        rules = await self._real.list_rules()
+        if hold:
+            self.held.set()
+            await self.release.wait()
+        return rules
+
+    async def create_rule(
+        self,
+        *,
+        name: str,
+        description: str | None,
+        severity: AlertSeverity,
+        conditions: RuleConditions,
+        enabled: bool,
+        template_key: str | None,
+        now_ms: int,
+    ) -> AlertRuleRecord:
+        record = await self._real.create_rule(
+            name=name,
+            description=description,
+            severity=severity,
+            conditions=conditions,
+            enabled=enabled,
+            template_key=template_key,
+            now_ms=now_ms,
+        )
+        self.committed.set()
+        return record
+
+    async def delete_rule(self, rule_id: int) -> bool:
+        deleted = await self._real.delete_rule(rule_id)
+        self.committed.set()
+        return deleted
+
+
+#: Upper bound on the whole race; it settles in milliseconds when nothing is wrong.
+RACE_TIMEOUT_S = 5.0
+
+
+async def race_two_mutations(
+    repository: GatedRepository,
+    first: Coroutine[Any, Any, object],
+    second: Callable[[], Coroutine[Any, Any, object]],
+) -> None:
+    """Hold ``first``'s reload after its read, then commit ``second`` under it.
+
+    Asserts the property the lock exists for: the second mutation's reload
+    does not even *start* reading while the first reload holds a set it has
+    yet to apply. Unserialised it would — and could then apply its newer set
+    before the first reload applied the older one over it.
+
+    Every wait is bounded by :data:`RACE_TIMEOUT_S`, and whatever is still
+    running afterwards is cancelled: the repo has no pytest timeout, so a
+    regression that deadlocks a reload must fail here rather than hang CI.
+    """
+    tasks: list[asyncio.Task[object]] = []
+    try:
+        async with asyncio.timeout(RACE_TIMEOUT_S):
+            repository.hold_next_read()
+            tasks.append(asyncio.create_task(first))
+            await repository.held.wait()
+            reads_before = repository.reads_started
+            repository.committed.clear()
+            tasks.append(asyncio.create_task(second()))
+            # Set inside the second task once its write has committed. By the
+            # time this resumes, that task has run on to its next real
+            # suspension point: the reload lock, or (unserialised) the second
+            # read's database I/O.
+            await repository.committed.wait()
+            assert repository.reads_started == reads_before, (
+                "a second reload read the rules while the first had not yet applied its own"
+            )
+            repository.release.set()
+            await asyncio.gather(*tasks)
+    finally:
+        for task in tasks:
+            task.cancel()
+
+
+async def test_two_concurrent_creates_end_on_the_newer_rule_set(
+    make_service: ServiceFactory, database: Database
+) -> None:
+    service = make_service()
+    await service.start()
+    repository = GatedRepository(database)
+    service._repository = repository  # type: ignore[assignment]
+    try:
+        await race_two_mutations(
+            repository,
+            service.create_rule(
+                name="First", description=None, severity=AlertSeverity.INFO, conditions=MILITARY
+            ),
+            lambda: service.create_rule(
+                name="Second", description=None, severity=AlertSeverity.INFO, conditions=RARE
+            ),
+        )
+
+        assert [compiled.rule.name for compiled in service.engine.rules] == ["First", "Second"]
+    finally:
+        await service.stop()
+
+
+async def test_a_rule_deleted_during_another_reload_never_comes_back(
+    make_service: ServiceFactory, database: Database
+) -> None:
+    service = make_service()
+    await service.start()
+    repository = GatedRepository(database)
+    service._repository = repository  # type: ignore[assignment]
+    try:
+        doomed = await service.create_rule(
+            name="Doomed", description=None, severity=AlertSeverity.INFO, conditions=MILITARY
+        )
+
+        await race_two_mutations(
+            repository,
+            service.create_rule(
+                name="Kept", description=None, severity=AlertSeverity.INFO, conditions=RARE
+            ),
+            lambda: service.delete_rule(doomed.id),
+        )
+
+        assert [compiled.rule.name for compiled in service.engine.rules] == ["Kept"]
     finally:
         await service.stop()
 
