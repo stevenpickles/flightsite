@@ -239,6 +239,36 @@ export async function browserHasWebGl(page: Page): Promise<boolean> {
   });
 }
 
+/**
+ * Pixels from the map container's centre to where `position` projects. The
+ * map opens centred on the receiver, so for the receiver this is about zero
+ * until the camera moves, and clearly non-zero once a focus has moved it.
+ */
+export async function distanceFromMapCentrePx(
+  page: Page,
+  position: { lat: number; lon: number },
+): Promise<number> {
+  return page.evaluate(({ lat, lon }) => {
+    const map = (
+      window as unknown as {
+        __flightsiteMap?: {
+          project: (ll: [number, number]) => { x: number; y: number };
+          getContainer: () => HTMLElement;
+        };
+      }
+    ).__flightsiteMap;
+    if (!map) {
+      return 0;
+    }
+    const container = map.getContainer();
+    const point = map.project([lon, lat]);
+    return Math.hypot(
+      point.x - container.clientWidth / 2,
+      point.y - container.clientHeight / 2,
+    );
+  }, position);
+}
+
 /** `VISIBLE_MARGIN_PX` in `useFocusSelectedAircraft.ts`: the distance kept
  * clear at the map's edges and around every marked overlay. */
 const VISIBLE_MARGIN_PX = 24;
@@ -262,10 +292,12 @@ export async function isPointClearOfOverlays(
           __flightsiteMap?: {
             project: (ll: [number, number]) => { x: number; y: number };
             getContainer: () => HTMLElement;
+            isMoving: () => boolean;
           };
         }
       ).__flightsiteMap;
-      if (!map) {
+      // Not while an ease is still carrying the camera.
+      if (!map || map.isMoving()) {
         return false;
       }
       const container = map.getContainer();

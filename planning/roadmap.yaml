@@ -4522,9 +4522,10 @@ slices:
       - "mapOverlays.ts: computeFocusOffset (pure) keeps the slice-139 target unless it is inside an overlay rect inflated by the 24 px margin; otherwise the largest uncovered rectangle (candidate edges from the inset container and the inflated overlay edges; ties by nearest the map centre, then leftmost, then topmost); no rectangle means the slice-139 target; FILTERS_OVERLAY kind"
       - "useFocusSelectedAircraft.ts: the desktop focus applies the computed x/y offset (never padding), measured synchronously, no rAF"
       - "FilterDrawer.tsx: the desktop (non-docked) drawer carries data-map-overlay=filters, so measureOverlays does not take it for the detail panel; docs/PRODUCT.md"
+      - "e2e specs 04 and 06 (support/liveMap.ts isPointClearOfOverlays): assert the focused aircraft is inside the map and outside every data-map-overlay rect once the ease settles, instead of re-deriving the slice-139 centre; spec 04 also asserts the camera left the opening view"
     out_of_scope:
       - "the phone layout and the docked FilterDrawer"
-      - "e2e helpers"
+      - "any change to the focus algorithm beyond the fallback (the e2e specs 04 and 06 were updated to assert visibility, see scope)"
     acceptance_criteria:
       - "an uncovered slice-139 target is used unchanged"
       - "a target under the Interesting panel falls back to the largest uncovered rectangle's centre"
