@@ -37,6 +37,7 @@ from flightsite.feeders.ultrafeeder import (
     UltrafeederProbe,
     beast_line_matcher,
     classify_beast_line,
+    is_dns_failure,
     mlat_stats_path,
     parse_mlat_stats,
 )
@@ -1165,6 +1166,113 @@ async def test_unreachable_socket_falls_back_to_mlat_and_says_so() -> None:
     assert result.adsb_out is None
     assert result.failed
     assert docker.reachable is False
+
+
+# ------------------------- ultrafeeder: whole-token host and port (issue #406)
+
+BEAST = "[readsb] BeastReduce TCP output: "
+
+
+@pytest.mark.parametrize(("kind", "text"), beast_fixture())
+def test_a_readsb_line_is_not_matched_by_a_colliding_host_or_port(
+    kind: BeastLineKind, text: str
+) -> None:
+    """Every shape in the fixture names ``feed.adsbexchange.com`` and port
+    30004 (or the host alone, for a DNS failure). A feed whose host or port
+    merely contains, or is contained in, those is not selected by it."""
+    au = text.replace(ADSBX, f"{ADSBX}.au")
+    assert not beast_line_matcher(ADSBX, 30004)(au)  # host prefix of another host
+    assert not beast_line_matcher("adsbexchange.com", 30004)(text)  # host suffix
+    assert not beast_line_matcher("1.2.3.4", 30004)(text)  # the "(1.2.3.4)" address
+    if not is_dns_failure(text):  # a DNS failure names no port: matched by host alone
+        assert not beast_line_matcher(ADSBX, 3000)(text)  # port prefix
+        assert not beast_line_matcher(ADSBX, 30004)(text.replace("port 30004", "port 3000"))
+        assert not beast_line_matcher(ADSBX, 3000)(text.replace("port 30004", "port 300040"))
+
+
+def test_the_sent_uuid_suffix_is_matched_after_the_port() -> None:
+    line = f"{BEAST}Connection established: {ADSBX} (1.2.3.4) port 30004 (sent UUID)"
+
+    assert beast_line_matcher(ADSBX, 30004)(line)
+    assert not beast_line_matcher(ADSBX, 3000)(line)
+    assert classify_beast_line(line) == (BeastLineKind.ESTABLISHED, None)
+
+
+def test_a_parenthesised_ipv6_address_is_matched() -> None:
+    established = f"{BEAST}Connection established: {ADSBX} (2001:db8::1) port 30004"
+    timed_out = f"{BEAST}Connection to {ADSBX} (2001:db8::1) port 30004 timed out."
+
+    for line in (established, timed_out):
+        assert beast_line_matcher(ADSBX, 30004)(line)
+        assert not beast_line_matcher(ADSBX, 3000)(line)
+        assert not beast_line_matcher("2001:db8::1", 30004)(line)
+        assert not beast_line_matcher("db8::1", 30004)(line)
+
+
+def test_a_numeric_host_with_no_parenthesis_is_matched() -> None:
+    """readsb drops the parenthesis when the resolved address is the
+    configured one (net_io.c:674-680)."""
+    for host in ("192.0.2.10", "2001:db8::1"):
+        established = f"{BEAST}Connection established: {host} port 30004"
+        closed = f"{BEAST}Remote server disconnected: {host} port 30004 (fd 12, SendQ 0, RecvQ 0)"
+        lossy = (
+            f"{BEAST}{host} port 30004: Bad connection, dropping data"
+            " (connection lost  2.0% of data) (suppress msg for 300 s)"
+        )
+        for line in (established, closed, lossy):
+            assert beast_line_matcher(host, 30004)(line)
+            assert not beast_line_matcher(host, 3000)(line)
+    assert not beast_line_matcher("2.0.2.10", 30004)(
+        f"{BEAST}Connection established: 192.0.2.10 port 30004"
+    )
+    assert not beast_line_matcher("192.0.2.1", 30004)(
+        f"{BEAST}Connection established: 192.0.2.10 port 30004"
+    )
+    assert not beast_line_matcher("db8::1", 30004)(
+        f"{BEAST}Connection established: 2001:db8::1 port 30004"
+    )
+
+
+def test_a_dns_failure_is_matched_by_the_whole_host_only() -> None:
+    line = DNS_FAILED.format(host=f"{ADSBX}.au")
+
+    assert not beast_line_matcher(ADSBX, 30004)(line)
+    assert beast_line_matcher(f"{ADSBX}.au", 30004)(line)
+
+
+async def test_colliding_feeds_each_read_their_own_lines() -> None:
+    """Four feeds whose hosts or ports contain one another. Before issue #406
+    the open feed on port 30004 read the ``.au`` host's newer disconnect as its
+    own, and the port-3000 feed read port 30004's lines."""
+    log = [
+        stamped(-900, ESTABLISHED.format(host=ADSBX)),
+        stamped(-600, ESTABLISHED.format(host=ADSBX).replace("port 30004", "port 3000")),
+        stamped(-60, DISCONNECTED.format(host=f"{ADSBX}.au")),
+        stamped(-30, DISCONNECTED.format(host=ADSBX).replace("port 30004", "port 3000")),
+    ]
+
+    open_feed, port_3000, au, bare = [
+        await ultrafeeder_on(host, port, docker_with_logs(log)).probe(FIXTURE_NOW_MS)
+        for host, port in (
+            (ADSBX, 30004),
+            (ADSBX, 3000),
+            (f"{ADSBX}.au", 30004),
+            ("adsbexchange.com", 30004),
+        )
+    ]
+
+    assert open_feed.state is FeederState.UP
+    assert open_feed.adsb_out is not None
+    assert open_feed.adsb_out.connected is True
+    assert open_feed.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
+    assert port_3000.state is FeederState.DOWN
+    assert port_3000.adsb_out is not None
+    assert port_3000.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+    assert au.state is FeederState.DOWN
+    assert au.adsb_out is not None
+    assert au.adsb_out.since_ms == FIXTURE_NOW_MS - 60_000
+    assert bare.adsb_out is not None
+    assert bare.adsb_out.connected is None
 
 
 # ------------------------------------------------------------------ opensky

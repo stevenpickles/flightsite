@@ -4319,7 +4319,7 @@ slices:
       - docs/adr/0021-scheduled-metadata-updates.md
     preferred_agent: opus
     risk_level: low
-    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffered its whole download, up to its 100 MB cap; slice 147 (#400) streams it through the same helper, which it moved to the public backend/src/flightsite/metadata/download.py."
 
   - id: "136"
     title: "WebKit wheel timeout in 08-history-scroll on the Live Map"
@@ -4371,6 +4371,146 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "146"
+    title: "Alerts history wrapper gets a role when filtered by rule"
+    phase: 9
+    branch: "146-alert-history-region"
+    status: merged
+    depends_on: ["137"]
+    objective: "Issue #398: AlertHistorySection's wrapper div gets aria-labelledby when the history is filtered by rule, but has no role, so the name is never exposed and axe reports aria-prohibited-attr (same class as #386). Give the wrapper role=region only when filtered."
+    scope:
+      - "frontend/src/features/alerts/components/AlertHistorySection.tsx: role=region plus aria-labelledby on the wrapper only when ruleFilter is set; unfiltered it carries neither"
+      - "frontend/src/lib/a11y/components.a11y.test.tsx: an axe check of the filtered history, asserting the named region"
+      - "sweep of features/alerts for the same pattern: RuleCard and TemplateGallery use aria-labelledby on an article (role article accepts a name), RuleBuilderForm names a form; no change needed"
+    out_of_scope:
+      - "any visual or behavioural change to the history"
+    acceptance_criteria:
+      - "the filtered history exposes a region named 'Alert history: <rule>' and axe reports no violations"
+      - "the unfiltered history has no aria-labelledby and no role on the wrapper"
+      - "the new axe test fails without the fix"
+    required_tests: ["vitest (components.a11y, AlertHistorySection)"]
+    expected_artifacts:
+      - frontend/src/features/alerts/components/AlertHistorySection.tsx
+      - frontend/src/lib/a11y/components.a11y.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #398."
+
+  - id: "147"
+    title: "Stream the OurAirports download to disk"
+    phase: 9
+    branch: "147-stream-ourairports"
+    status: merged
+    depends_on: ["144"]
+    objective: "Issue #400, the follow-up to slice 144: airports/ourairports.py (_fetch) still buffered the whole airport dataset in memory (100 MB cap), and the scheduled metadata update (ADR-0021) runs it unattended on a Pi. Stream it to workdir / ARTIFACT_FILENAME through slice 144's stream_to_file, made public so airports does not import a private module."
+    scope:
+      - "backend/src/flightsite/metadata/download.py: stream_to_file moved here, unchanged, from the private metadata/sources/_download.py; a re-export from metadata.sources is circular (routes -> enrichment.directory -> airports)"
+      - "ourairports.py: download via stream_to_file; the buffering _fetch helper is removed; MAX_ARTIFACT_BYTES, the oversize message, version, content_hash and size_bytes are unchanged"
+      - "mictronics.py and routes.py import the helper from its public module"
+      - "docs/adr/0021 'Unattended risks': every source now streams"
+    out_of_scope:
+      - "FAA and OpenSky, which stream with their own helpers"
+      - "validation, transform, the 2 GiB free-space guard and the import pipeline"
+    acceptance_criteria:
+      - "the OurAirports provider never reads a response body whole; each chunk reaches disk before the next is read"
+      - "the 100 MB cap still aborts the read as soon as it is crossed, with OurAirportsDownloadError"
+      - "a partial airports.csv is gone after a transport error, an oversize abort and a cancel"
+      - "artifact bytes, version, hash, validation and transformed records are identical to the buffered implementation's"
+    required_tests: ["pytest (tests/metadata/sources/test_streamed_download.py, tests/airports/test_ourairports.py, tests/airports/test_import.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/download.py
+      - backend/src/flightsite/airports/ourairports.py
+      - backend/src/flightsite/metadata/sources/mictronics.py
+      - backend/src/flightsite/metadata/sources/routes.py
+      - backend/tests/metadata/sources/test_streamed_download.py
+      - docs/adr/0021-scheduled-metadata-updates.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #400. The slice-144 streaming, cap, cleanup and equivalence tests are parametrised over OurAirports as a third source. Peak RSS is reasoned, not measured: one HTTP chunk instead of the whole file (about 13 MB today, up to the cap)."
+
+  - id: "148"
+    title: "Health page understands a busy pool"
+    phase: 9
+    branch: "148-health-busy-state"
+    status: merged
+    depends_on: ["141"]
+    objective: "Issue #404, a follow-up from slice 141: when the read pool is busy /api/v1/diagnostics answers database.busy true and blanks storage, row counts, the schema revision and the metadata section. The Health page showed that as 'Never imported', an empty datasets card and an unexplained degraded. It now says 'not checked: database busy' on every blanked part."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: DiagnosticsDatabase gains busy"
+      - "HealthPage.tsx: under busy the Database card is labelled Busy with a short explanation; the Database size, Free disk space and Metadata age tiles, the Reclaimable row, the Stored data card and the Metadata datasets card say 'not checked: database busy'"
+    out_of_scope:
+      - "any backend change; keeping the previous poll's data (placeholderData cannot do it)"
+    acceptance_criteria:
+      - "a busy response never shows 'Never imported', an empty datasets list, or blank sizes as facts"
+      - "a normal response renders as before"
+    required_tests: ["vitest (HealthPage.test.tsx)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.tsx
+      - frontend/src/features/health/HealthPage.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #404. The Health page has no axe test in the repo (the a11y helper is private to lib/a11y/components.a11y.test.tsx), so none was added."
+
+  - id: "149"
+    title: "Feeder log matcher: whole-token host and port"
+    phase: 9
+    branch: "149-feeder-token-matching"
+    status: merged
+    depends_on: ["140"]
+    objective: "Issue #406: beast_line_matcher selected readsb lines with substring tests (host in line, 'port {n}' in line), so a feed on port 3000 read port 30004's lines and a host contained in another host (example.com in feed.example.com, feed.example.com in feed.example.com.au) read that host's lines. Match host and port as whole tokens in readsb's exact shapes (net_io.c at bc57f2dd)."
+    scope:
+      - "backend/src/flightsite/feeders/ultrafeeder.py: beast_line_matcher matches the escaped host at a token start (no non-space before it), an optional parenthesised address, then ' port <n>' with no further digit; nothing anchored after the port; the whole-token 'Name resolution for <host> failed:' marker is kept"
+      - "module docstring: whole-token matching, and the shared-host DNS limitation documented as #414"
+      - "fixtures/readsb_beast_lines.tsv: IPv6 parenthesised rows; every row is also checked against colliding hosts and ports"
+      - "docs: docs/API.md feeder section, ADR-0017 amendment note"
+    out_of_scope:
+      - "the same-host DNS failure closing a sibling feed whose state is unknown: #414"
+      - "classification of lines (classify_beast_line unchanged)"
+    acceptance_criteria:
+      - "port 3000 does not select port 30004's lines, nor 30004 port 3000's"
+      - "a host does not select the lines of a host it is a prefix or suffix of, nor of a host whose resolved address it is"
+      - "the '(sent UUID)' suffix, a parenthesised IPv6 address and a numeric host with no parenthesis are matched"
+      - "every fixture row still matches feed.adsbexchange.com port 30004 and classifies as before"
+    required_tests: ["pytest tests/feeders"]
+    expected_artifacts:
+      - backend/src/flightsite/feeders/ultrafeeder.py
+      - backend/tests/feeders/test_vendors.py
+      - backend/tests/feeders/fixtures/readsb_beast_lines.tsv
+      - docs/API.md
+      - docs/adr/0017-feeder-status-sources.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #406. readsb net_io.c at bc57f2ddd83016e5628f63012eea1a51155623a5: connector lines print '%s%s port %s' with ' (<resolved>)' only when it differs from the configured address (:674-680; Connection established :552-555 incl. '(sent UUID)', Connection to … failed/timed out :466, :498, :692, :724, :744); client lines print '%s port %s' (:765, :1546, :1568, :5449); 'Ignoring this DNS reply' is '<host> port <n>: …' (:670). Fable plan review ruled the regex (no end or colon anchor) and that the shared-host DNS limitation is not fixed here (#414)."
+
+  - id: "150"
+    title: "Serialise alert rule reloads"
+    phase: 9
+    branch: "150-serialise-rule-reloads"
+    status: merged
+    depends_on: ["135"]
+    objective: "Issue #409: every rule or watchlist mutation awaits AlertService.reload_rules, and reloads were not serialised. Two mutations in quick succession could run two reloads at once, and the earlier one could apply its older rule set last, putting a deleted rule back in force until the next reload. One asyncio.Lock on AlertService covers the whole reload, both reads and set_rules."
+    scope:
+      - "backend/src/flightsite/alerts/service.py: an asyncio.Lock on AlertService around the whole reload_rules body (the rule and watchlist reads and the engine apply)"
+      - "backend/tests/alerts/test_service.py: an event-gated fake repository holds one reload after its read while a second mutation commits"
+      - "e2e/tests/support/alerts.ts: the disarmAlertProbe comment says the repository deletes matches explicitly, not via ON DELETE CASCADE"
+    out_of_scope:
+      - "a generation counter or any other reload scheme"
+      - "any change to the CRUD methods, the engine or the repository"
+    acceptance_criteria:
+      - "a second reload does not start reading while an earlier one holds a set it has not yet applied"
+      - "two concurrent rule creations end with the engine holding both rules"
+      - "a rule deleted while another mutation's reload is in flight never comes back"
+      - "both concurrency tests fail without the lock, and use events rather than sleeps"
+    required_tests: ["pytest (tests/alerts/test_service.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/service.py
+      - backend/tests/alerts/test_service.py
+      - e2e/tests/support/alerts.ts
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #409. No deadlock: both reads take a read session, set_rules is synchronous, and no caller holds the lock while awaiting a reload."
+
   - id: "151"
     title: "Live Map focus: largest uncovered area, FilterDrawer as an overlay"
     phase: 9
@@ -4399,6 +4539,7 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #411. Follows slice 139."
+
 
 
 

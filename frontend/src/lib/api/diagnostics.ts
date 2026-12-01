@@ -159,6 +159,13 @@ export interface DiagnosticsRecovery {
 export interface DiagnosticsDatabase {
   status: DiagnosticsStatus;
   reachable: boolean;
+  /**
+   * True when the read pool was exhausted (slice 141). The database is
+   * reachable but storage, row counts, the schema revision and the metadata
+   * section were not read and are blank, not zero. Absent on an older
+   * backend, which reads as not busy.
+   */
+  busy?: boolean;
   quick_check: DiagnosticsQuickCheck;
   storage: DiagnosticsStorage;
   row_counts: DiagnosticsRowCounts;
