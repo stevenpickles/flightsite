@@ -71,6 +71,16 @@ It closes a feed whose state is unknown or already closed. "Ignoring this DNS re
 (:684) and the TCP_NODELAY/keepalive notes (:277, :284) are known benign lines,
 ignored without a warning.
 
+**Amendment of 2026-12-01** (slice 149, issue
+[#406](https://github.com/stevenpickles/flightsite/issues/406); readsb `net_io.c` at
+commit `bc57f2dd`): a line is for a feed only when it names the feed's host and port as
+whole tokens: the host starts a token, may be followed by one parenthesised resolved
+address (connector lines print it only when it differs from the configured one,
+:674-680), then ` port <n>` with no further digit. So port 3000 does not select port
+30004's lines, and `example.com` does not select `feed.example.com`'s. A same-host DNS
+failure can still close a sibling feed whose state is unknown; that is
+[#414](https://github.com/stevenpickles/flightsite/issues/414).
+
 The local pages all answer on the LAN (and through the owner's reverse proxy). piaware's
 `status.json` is served at `:8081/status.json`, **outside** the `/skyaware/` path a
 reverse proxy usually exposes. FR24 runs with `MLAT=no` deliberately. There is no

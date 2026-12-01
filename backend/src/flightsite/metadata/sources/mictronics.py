@@ -131,6 +131,7 @@ from typing import Final
 
 import httpx
 
+from flightsite.metadata.download import stream_to_file
 from flightsite.metadata.records import (
     MetadataError,
     NormalizedAircraftRecord,
@@ -139,7 +140,6 @@ from flightsite.metadata.records import (
     normalize_text,
     normalize_year,
 )
-from flightsite.metadata.sources._download import stream_to_file
 
 #: The single artifact this provider downloads — see the module docstring's
 #: "Choice of artifact" for why this one, of the three upstream offers.

@@ -5,6 +5,72 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.20.0] — 2026-12-01
+
+The follow-ups found while building v0.19.0. Alert match ids are never reused, so a late
+"notified" marker can't land on the wrong alert (migration 0023). Rule reloads can no
+longer leave an older rule set in force. The feeder log matcher stops confusing similar
+hosts and ports. The Health page explains a busy database instead of showing empty
+values. The airports download streams to disk like the other sources. The Live Map keeps
+a focused plane clear of every panel.
+
+### Fixed
+- **Alert match ids could be reused after a delete** (#395):
+  - Migration 0023 rebuilds `alert_matches` so ids only grow. It raises the counter above
+    any id still named by an alert activity event; ids outside 1 to 2^52 are ignored, so
+    a corrupt payload can't pin it.
+  - A browser notification held for its aircraft's position (v0.19.0) can now only ever
+    mark its own match. A late marker for a deleted match gets "not found" and writes
+    nothing.
+- **Two rule or watchlist changes at the same moment could leave the older rule set in
+  force** (#409): rule reloads now run one at a time, so the engine always ends on the
+  newest rules and a deleted rule cannot come back.
+- **The feeder log matcher matched substrings** (#406): a feed on port 3000 picked up port
+  30004's readsb lines, and a host matched a longer host that contained it. Hosts and
+  ports now match as whole tokens, checked against readsb's own line shapes.
+- **The Health page showed "Never imported" and empty cards while the database was busy**
+  (#404). The database card now shows "Busy" beside its integrity result. The database
+  size, free disk, reclaimable, stored-data, metadata age and metadata dataset readouts say
+  "Not checked: database busy", and the version line says "Schema not checked (database
+  busy)".
+- The Alerts history carried a name without a role when filtered by rule (#398;
+  `aria-prohibited-attr`); it is now a named region then, and unnamed otherwise.
+
+### Changed
+- **The OurAirports download streams to disk** (#400), like every other metadata source;
+  nothing holds a whole download in memory any more. Version and change detection are
+  unchanged.
+- **Live Map focus avoids every panel** (#411). If the usual spot for a focused plane, the
+  middle of the area the detail panel leaves, is under another panel (in practice a tall
+  Interesting panel in a narrow desktop window), the plane goes to the largest uncovered
+  area instead. Wide desktop layouts behave as before. The desktop filter drawer is now
+  measured as a panel too; it sits inside the strip the detail panel already covers, so
+  nothing visible changes from that today.
+
+### Development
+- Live Map e2e checks assert that the focused plane ends up visible and clear of every
+  panel, and that the camera moved, rather than a fixed distance from one point.
+
+### Upgrade notes
+- **Take a backup first** (`flightsite-backup create`). Migration 0023 rebuilds
+  `alert_matches` with foreign-key enforcement suspended for the rebuild, checks every
+  link afterwards, and restores enforcement. It is resumable if interrupted. Measured on
+  the reference Raspberry Pi 5 against a copy of its 867 MB database (80,179 alert
+  matches, SQLite 3.40.1): 1.33 s, with every id kept, all three indexes recreated, and
+  the link check and `quick_check` clean. The old table's pages (about 5 MB there) stay in
+  the database file and are reused by later writes; no VACUUM is run. A plain
+  `docker compose pull && docker compose up -d` is enough, but still run the `/ready`
+  check in `docs/INSTALL.md` §8.1 afterwards.
+- The host SDR watchdog's version moves to 0.20.0 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
+
+### Known issues
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #414: on an install with two feeds on one host, a name-resolution failure for one can
+  mark the other down while its state is still unknown.
+- #417: the frontend's diagnostics row-count type claims every table, but a busy or
+  unreachable database sends none.
+
 ## [0.19.0] — 2026-12-01
 
 Notifications that land on the plane, alert rules that can't inherit a deleted rule's

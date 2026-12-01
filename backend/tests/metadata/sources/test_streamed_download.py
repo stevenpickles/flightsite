@@ -1,7 +1,9 @@
-"""Slice 144: the Mictronics and routes downloads stream to disk (#382).
+"""Slices 144 and 147: the Mictronics, routes and OurAirports downloads stream to disk.
 
-Both providers used to collect the whole body in a list of chunks and write it
-once at the end. These tests pin the replacement down for each of them:
+All three providers used to collect the whole body in a list of chunks and
+write it once at the end (Mictronics and routes until slice 144, #382; the
+OurAirports airport dataset until slice 147, #400). These tests pin the
+replacement down for each of them:
 
 * the body is consumed chunk by chunk and written as it arrives, and
   ``Response.aread`` (a whole-body read) is never called;
@@ -31,12 +33,15 @@ from typing import Any
 import httpx
 import pytest
 
+from flightsite.airports import ourairports
+from flightsite.airports.ourairports import OurAirportsDownloadError, OurAirportsProvider
 from flightsite.metadata import MetadataImporter, SourceRegistry
 from flightsite.metadata.importer import WORK_DIRNAME
 from flightsite.metadata.records import MetadataError, SourceArtifact
 from flightsite.metadata.sources import mictronics, routes
 from flightsite.metadata.sources.mictronics import MictronicsDownloadError, MictronicsProvider
 from flightsite.metadata.sources.routes import StandingDataDownloadError, VrsRoutesProvider
+from tests.airports.test_ourairports import FIXTURE_ROWS, csv_bytes
 from tests.metadata.sources.test_routes import ROOT, healthy_members
 
 #: Bigger than any file buffer Python puts in front of the write, so a chunk
@@ -46,7 +51,7 @@ CHUNK = 64 * 1024
 
 @dataclass(frozen=True)
 class Source:
-    """One of the two providers this slice changed, and how to drive it."""
+    """One of the providers slices 144 and 147 changed, and how to drive it."""
 
     name: str
     module: Any
@@ -74,6 +79,15 @@ SOURCES = (
             client_factory=lambda: httpx.AsyncClient(transport=transport)
         ),
     ),
+    Source(
+        name="ourairports",
+        module=ourairports,
+        filename=ourairports.ARTIFACT_FILENAME,
+        oversize_error=OurAirportsDownloadError,
+        build=lambda transport: OurAirportsProvider(
+            client_factory=lambda: httpx.AsyncClient(transport=transport)
+        ),
+    ),
 )
 
 
@@ -89,6 +103,7 @@ def _small_floors(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(routes, "MIN_ARTIFACT_BYTES", 10)
     monkeypatch.setattr(routes, "MIN_ROUTE_FILES", 1)
     monkeypatch.setattr(routes, "MIN_EXPECTED_ROWS", 1)
+    monkeypatch.setattr(ourairports, "MIN_ARTIFACT_BYTES", 10)
 
 
 @pytest.fixture(autouse=True)
@@ -105,12 +120,27 @@ def _no_whole_body_reads(monkeypatch: pytest.MonkeyPatch) -> None:
 def payload(source: Source, sample_csv_bytes: bytes) -> bytes:
     """A real-format artifact for ``source``, several chunks long.
 
-    The Mictronics sample is repeated and stored uncompressed (gzip level 0)
-    and the routes archive carries an incompressible filler member, so each
-    reaches several chunks while staying a file its provider accepts.
+    The Mictronics sample is repeated and stored uncompressed (gzip level 0),
+    the routes archive carries an incompressible filler member, and the
+    airports CSV carries generated filler airports, so each reaches several
+    chunks while staying a file its provider accepts.
     """
     if source.name == "mictronics":
         data = gzip.compress(sample_csv_bytes * 150, compresslevel=0)
+    elif source.name == "ourairports":
+        filler = [
+            {
+                "id": str(700_000 + index),
+                "ident": f"STR{index:05d}",
+                "type": "small_airport",
+                "name": f"Streamed Field {index}",
+                "latitude_deg": f"{(index % 170) - 85}.25",
+                "longitude_deg": f"{(index % 350) - 175}.5",
+                "iso_country": "US",
+            }
+            for index in range(6_000)
+        ]
+        data = csv_bytes((*FIXTURE_ROWS, *filler))
     else:
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:

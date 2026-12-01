@@ -81,6 +81,7 @@ import type {
   ClassificationFlag,
   GroundTrafficMode,
 } from "@/features/filters/types";
+import { FILTERS_OVERLAY } from "@/features/map/aircraft/mapOverlays";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
 import type { MapCardPlacement } from "@/features/map/phone/placement";
 import { usePhoneMapStore } from "@/features/map/phone/usePhoneMapStore";
@@ -371,6 +372,7 @@ export function FilterDrawer({
           aria-label="Live map filters"
           tabIndex={-1}
           data-testid="filter-drawer"
+          data-map-overlay={docked ? undefined : FILTERS_OVERLAY}
           className={cn(
             docked
               ? "flex max-h-full w-full flex-col rounded-lg border"

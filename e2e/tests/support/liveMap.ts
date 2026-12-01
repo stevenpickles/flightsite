@@ -238,3 +238,94 @@ export async function browserHasWebGl(page: Page): Promise<boolean> {
     }
   });
 }
+
+/**
+ * Pixels from the map container's centre to where `position` projects. The
+ * map opens centred on the receiver, so for the receiver this is about zero
+ * until the camera moves, and clearly non-zero once a focus has moved it.
+ */
+export async function distanceFromMapCentrePx(
+  page: Page,
+  position: { lat: number; lon: number },
+): Promise<number> {
+  return page.evaluate(({ lat, lon }) => {
+    const map = (
+      window as unknown as {
+        __flightsiteMap?: {
+          project: (ll: [number, number]) => { x: number; y: number };
+          getContainer: () => HTMLElement;
+        };
+      }
+    ).__flightsiteMap;
+    if (!map) {
+      return 0;
+    }
+    const container = map.getContainer();
+    const point = map.project([lon, lat]);
+    return Math.hypot(
+      point.x - container.clientWidth / 2,
+      point.y - container.clientHeight / 2,
+    );
+  }, position);
+}
+
+/** `VISIBLE_MARGIN_PX` in `useFocusSelectedAircraft.ts`: the distance kept
+ * clear at the map's edges and around every marked overlay. */
+const VISIBLE_MARGIN_PX = 24;
+
+/**
+ * Whether the point is genuinely visible on the Live Map: inside the map
+ * container (inset by the focus margin) and outside every
+ * `[data-map-overlay]` rectangle inflated by that margin. This is the
+ * invariant a focus must establish, so the specs assert it rather than
+ * re-deriving where the focus algorithm chooses to centre (issues #374,
+ * #411). Reads the live MapLibre instance (`window.__flightsiteMap`).
+ */
+export async function isPointClearOfOverlays(
+  page: Page,
+  position: { lat: number; lon: number },
+): Promise<boolean> {
+  return page.evaluate(
+    ({ lat, lon, margin }) => {
+      const map = (
+        window as unknown as {
+          __flightsiteMap?: {
+            project: (ll: [number, number]) => { x: number; y: number };
+            getContainer: () => HTMLElement;
+            isMoving: () => boolean;
+          };
+        }
+      ).__flightsiteMap;
+      // Not while an ease is still carrying the camera.
+      if (!map || map.isMoving()) {
+        return false;
+      }
+      const container = map.getContainer();
+      const origin = container.getBoundingClientRect();
+      const point = map.project([lon, lat]);
+      if (
+        point.x < margin ||
+        point.x > container.clientWidth - margin ||
+        point.y < margin ||
+        point.y > container.clientHeight - margin
+      ) {
+        return false;
+      }
+      return ![...document.querySelectorAll("[data-map-overlay]")].some(
+        (element) => {
+          const rect = element.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) {
+            return false;
+          }
+          return (
+            point.x >= rect.left - origin.left - margin &&
+            point.x <= rect.right - origin.left + margin &&
+            point.y >= rect.top - origin.top - margin &&
+            point.y <= rect.bottom - origin.top + margin
+          );
+        },
+      );
+    },
+    { lat: position.lat, lon: position.lon, margin: VISIBLE_MARGIN_PX },
+  );
+}

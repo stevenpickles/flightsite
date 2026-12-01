@@ -121,17 +121,17 @@ and a Degraded Health section.
 A manual run has a person watching it. A scheduled one does not, so these are stated
 rather than assumed away:
 
-- **Memory.** Mictronics (`sources/mictronics.py`) and the route directory
-  (`sources/routes.py`) used to buffer the whole download in memory before parsing, up to
-  their caps of 200 MB and 128 MB. Since slice 144 (#382) they stream it to
+- **Memory.** Every source now streams its download to disk. Mictronics
+  (`sources/mictronics.py`) and the route directory (`sources/routes.py`) used to buffer
+  the whole download in memory before parsing, up to their caps of 200 MB and 128 MB, and
+  OurAirports (`airports/ourairports.py`) did the same up to its 100 MB cap. Since slice
+  144 (#382) for the first two, and slice 147 (#400) for OurAirports, they stream it to
   `metadata-work/<source>/` instead, chunk by chunk, hashing as they go
-  (`sources/_download.py`), as FAA and OpenSky already did. Peak memory for a download is
+  (`metadata/download.py`), as FAA and OpenSky already did. Peak memory for a download is
   now one HTTP chunk, whatever the artifact's size. The caps stay and now bound disk: a
   download is abandoned the moment it crosses its cap. A partial file is deleted when a
   download fails or is cancelled, and the importer still removes the whole working
-  directory after every run. Parsing was already streamed from disk. OurAirports
-  (`airports/ourairports.py`, `_fetch`) still buffers its whole download, up to its 100 MB
-  cap, and scheduled runs execute it; that is tracked in #400.
+  directory after every run. Parsing was already streamed from disk.
 - **Disk.** Staging writes a second copy of a source's rows beside the live ones and the
   swap grows the WAL by about as much again, on top of the download in `metadata-work/`.
   There was no free-space check. Scheduled runs now have one: if the data volume has less

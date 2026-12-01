@@ -15,7 +15,7 @@ from tests.db.harness import HEAD_FREELIST_PAGES
 async def test_a_migrated_database_reports_pages_and_only_the_known_free_pages(
     database: Database,
 ) -> None:
-    """No dead space beyond the pages revision 0022's table rebuilds free.
+    """No dead space beyond the pages revisions 0022 and 0023's table rebuilds free.
 
     See :data:`tests.db.harness.HEAD_FREELIST_PAGES`: exactly that many, not
     "any", so a migration that starts leaving more is still caught.
