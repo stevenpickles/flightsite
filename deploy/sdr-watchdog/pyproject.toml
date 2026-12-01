@@ -1,6 +1,6 @@
 [project]
 name = "flightsite-sdr-watchdog"
-version = "0.19.0"
+version = "0.20.0"
 description = "Host watchdog that restarts the ADS-B decoder container after an RTL-SDR dongle re-enumerates."
 requires-python = ">=3.11"
 license = { text = "MIT" }
