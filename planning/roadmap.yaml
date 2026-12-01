@@ -211,6 +211,13 @@ releases:
       streamed metadata downloads, a Settings control for the update interval, a live type
       count, a diagnostics busy state, desktop overlays on the Live Map, and the WebKit e2e
       flake fixed (slices 133-144; migration 0022). Recorded 2026-12-01."
+  - version: "v0.20.0"
+    after_phase: 9
+    theme: "v0.19.0's follow-ups: monotonic alert match ids (migration 0023), serialised
+      rule reloads, whole-token feeder log matching, a Health page that explains a busy
+      database, the OurAirports download streamed to disk, Live Map focus that avoids every
+      panel, and an Alerts history a11y fix (slices 145-151; migration 0023). Recorded
+      2026-12-01."
   - version: "v1.0.0"
     after_phase: 8
     theme: "Qualified stable release per SPEC.md §114 definition of done."
