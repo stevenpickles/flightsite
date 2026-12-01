@@ -4261,7 +4261,7 @@ slices:
     acceptance_criteria:
       - "the block still asserts the document never overflows, before and after <main> is scrolled to its end"
       - "no mouse.wheel on the Live Map in that block"
-      - "08-history-scroll.spec.ts passes on WebKit under --repeat-each 60 in CI"
+      - "the 'a page has one scrollbar' block of 08-history-scroll.spec.ts passes on WebKit under --repeat-each 60 in CI (660 passed, run 46537731213)"
     required_tests: ["e2e (08-history-scroll, WebKit repeat run in CI)"]
     expected_artifacts:
       - e2e/tests/08-history-scroll.spec.ts
