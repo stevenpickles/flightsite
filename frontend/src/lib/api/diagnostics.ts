@@ -107,6 +107,10 @@ export interface DiagnosticsStorage {
   page_size: number | null;
 }
 
+/**
+ * The backend always sends every key; `null` means "not counted" (the read
+ * pool was busy or the database was unreachable), never an absent key.
+ */
 export interface DiagnosticsRowCounts {
   aircraft: number | null;
   sightings: number | null;

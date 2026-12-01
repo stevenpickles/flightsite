@@ -4603,6 +4603,34 @@ slices:
     risk_level: low
     notes: "Closes #426. Security fix added by Fable outside the phase plan, following slice 093's precedent."
 
+  - id: "154"
+    title: "Diagnostics row_counts: pin the all-null wire shape (#417)"
+    phase: 9
+    branch: "154-optional-row-counts"
+    status: merged
+    depends_on: ["148"]
+    objective: "Issue #417 assumed the backend sends row_counts {} when busy or unreachable. It does not: /api/v1/diagnostics has response_model=DiagnosticsResponse, and DiagnosticsRowCounts (api/schemas.py) has every field int | None = None, so the service's internal {} serialises as all eight keys null. The strict frontend type was right. Fix the real defects: the test cast that hid the wire shape, and the API doc that said empty. Pin the wire shape in tests."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: keep the strict DiagnosticsRowCounts, with a doc comment that every key is always sent and null means not counted"
+      - "HealthPage.test.tsx: the busy test uses an all-null row_counts with no cast; the unreachable-database test asserts the Stored data card shows eight placeholder rows"
+      - "backend/tests/api/test_read_pool_api.py: the busy and the unreachable diagnostics responses carry all eight row_counts keys, each null"
+      - "docs/API.md: row_counts keys are null, not empty, when a read was not made"
+    out_of_scope:
+      - "any change to the frontend type's strictness, formatCount, or the backend schema"
+    acceptance_criteria:
+      - "no cast is needed to build a busy or unreachable diagnostics payload in the frontend tests"
+      - "the real route returns all eight row_counts keys as null when the pool is busy and when the database is unreachable"
+      - "docs/API.md matches the wire shape"
+    required_tests: ["vitest (HealthPage)", "pytest (tests/api/test_read_pool_api.py)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.test.tsx
+      - backend/tests/api/test_read_pool_api.py
+      - docs/API.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #417. Fable's review found #417's premise wrong at the wire level; the slice was rescoped from optional keys to pinning the all-null shape. Found in the review of slice 148 (#404, PR #416)."
+
   - id: "155"
     title: "Correct the OpenSky download-shape docstring"
     phase: 9
@@ -4624,6 +4652,7 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #423. Documentation only."
+
 
 
 
