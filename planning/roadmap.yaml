@@ -4580,6 +4580,28 @@ slices:
     risk_level: low
     notes: "Closes #411. Follows slice 139."
 
+  - id: "155"
+    title: "Correct the OpenSky download-shape docstring"
+    phase: 9
+    branch: "155-opensky-docstring"
+    status: merged
+    depends_on: ["144"]
+    objective: "Issue #423: the opensky.py module docstring still said Mictronics buffers its artifact in memory and that the divergence between the two adapters is deliberate. Since slices 144 and 147 every metadata source streams to disk and hashes chunk by chunk. Reword the docstring to say so. No code change."
+    scope:
+      - "backend/src/flightsite/metadata/sources/opensky.py: module docstring 'Download shape' and the _download docstring describe every source as streaming to disk; the no-.gz and ~94 MB facts are kept"
+      - "docs/adr/0013-opensky-metadata-source.md: the same stale buffering claim about Mictronics is corrected"
+    out_of_scope:
+      - "any code change"
+    acceptance_criteria:
+      - "no docstring or doc claims a metadata source buffers its download in memory"
+    required_tests: ["ruff check, ruff format --check, mypy"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/opensky.py
+      - docs/adr/0013-opensky-metadata-source.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #423. Documentation only."
+
 
 
 
