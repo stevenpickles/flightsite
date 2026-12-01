@@ -12,7 +12,7 @@ The follow-ups found while building v0.19.0. Alert match ids are never reused, s
 longer leave an older rule set in force. The feeder log matcher stops confusing similar
 hosts and ports. The Health page explains a busy database instead of showing empty
 values. The airports download streams to disk like the other sources. The Live Map keeps
-a focused plane clear of every panel, including the filter drawer.
+a focused plane clear of every panel.
 
 ### Fixed
 - **Alert match ids could be reused after a delete** (#395):
@@ -22,27 +22,30 @@ a focused plane clear of every panel, including the filter drawer.
   - A browser notification held for its aircraft's position (v0.19.0) can now only ever
     mark its own match. A late marker for a deleted match gets "not found" and writes
     nothing.
-- **Two rule changes at the same moment could leave the older rule set in force** (#409):
-  rule reloads now run one at a time, so the engine always ends on the newest rules and a
-  deleted rule cannot come back.
+- **Two rule or watchlist changes at the same moment could leave the older rule set in
+  force** (#409): rule reloads now run one at a time, so the engine always ends on the
+  newest rules and a deleted rule cannot come back.
 - **The feeder log matcher matched substrings** (#406): a feed on port 3000 picked up port
   30004's readsb lines, and a host matched a longer host that contained it. Hosts and
   ports now match as whole tokens, checked against readsb's own line shapes.
 - **The Health page showed "Never imported" and empty cards while the database was busy**
-  (#404). The database card now shows "Busy" beside its integrity result. The size, disk,
-  stored-data, metadata and schema readouts say "Not checked: database busy".
-- The Alerts history is a named region only when filtered by rule (#398;
-  `aria-prohibited-attr`).
+  (#404). The database card now shows "Busy" beside its integrity result. The database
+  size, free disk, reclaimable, stored-data, metadata age and metadata dataset readouts say
+  "Not checked: database busy", and the version line says "Schema not checked (database
+  busy)".
+- The Alerts history carried a name without a role when filtered by rule (#398;
+  `aria-prohibited-attr`); it is now a named region then, and unnamed otherwise.
 
 ### Changed
 - **The OurAirports download streams to disk** (#400), like every other metadata source;
   nothing holds a whole download in memory any more. Version and change detection are
   unchanged.
 - **Live Map focus avoids every panel** (#411). If the usual spot for a focused plane, the
-  middle of the area the detail panel leaves, is under the Interesting panel or the
-  desktop filter drawer, the plane goes to the largest uncovered area instead. Wide
-  desktop layouts behave as before. The desktop filter drawer now counts as covering the
-  map.
+  middle of the area the detail panel leaves, is under another panel (in practice a tall
+  Interesting panel in a narrow desktop window), the plane goes to the largest uncovered
+  area instead. Wide desktop layouts behave as before. The desktop filter drawer is now
+  measured as a panel too; it sits inside the strip the detail panel already covers, so
+  nothing visible changes from that today.
 
 ### Development
 - Live Map e2e checks assert that the focused plane ends up visible and clear of every
