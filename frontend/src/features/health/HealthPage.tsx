@@ -252,7 +252,7 @@ export function HealthPage() {
           secondary={
             <span className="flex flex-wrap items-center gap-1.5">
               <span>
-                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · Schema ${busy ? NOT_CHECKED_BUSY : (data.versions.schema_revision ?? "—")}`}
+                {`Frontend ${data.versions.frontend} · API ${data.versions.api} · ${busy ? "Schema not checked (database busy)" : `Schema ${data.versions.schema_revision ?? "—"}`}`}
               </span>
               {data.versions.frontend !== data.versions.backend && (
                 <StatusPill

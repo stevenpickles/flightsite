@@ -661,7 +661,7 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
     ).toHaveLength(3);
     // The Version tile's schema part says so too, and no WAL size is shown.
     expect(
-      within(summary).getByText(/Schema Not checked: database busy/),
+      within(summary).getByText(/Schema not checked \(database busy\)/),
     ).toBeInTheDocument();
     expect(screen.queryByText(/WAL/)).not.toBeInTheDocument();
 
