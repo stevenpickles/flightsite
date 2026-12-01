@@ -13,7 +13,9 @@ import pytest
 from httpx import AsyncClient
 
 from flightsite.api.schemas import AircraftDetail, AircraftHistoryRow
+from flightsite.db import engine as db_engine
 from flightsite.db.clock import utc_now_ms
+from flightsite.metadata.repository import MetadataRepository, TypeCount
 
 from ..live.conftest import make_update
 from .aircraft_history_fixtures import SeedAircraft, seed_aircraft, seed_operator_groups
@@ -750,3 +752,87 @@ async def test_the_list_and_detail_carry_the_last_emitter_category(
     AircraftHistoryRow.model_validate(listed["ae1463"])
     # Decoder-reported, so there is nothing to attribute.
     assert "emitter_category" not in detail["provenance"]
+
+
+# ---------------------------------------------------------- type count (#380)
+
+
+async def test_a_type_first_heard_since_the_load_reads_null_then_its_count(
+    live_app: LiveApp, rest: AsyncClient
+) -> None:
+    """Issue #380: the metadata cache loaded its per-type map at start, before
+    this airframe (of a type nobody here had heard) was recorded. The detail
+    resolves the count when asked: ``null`` (unknown, never a false ``0``)
+    until the background re-read the request started lands, then a count
+    that includes the airframe. No ``rare_type`` rule exists and the alert
+    engine is paused, so the re-read can only have come from the request."""
+    cache = live_app.app.state.metadata.cache
+    assert cache.type_count("C172") == 0  # the map predates the airframe
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+
+    first = (await rest.get("/api/v1/aircraft/ae1463")).json()
+    assert first["aircraft_type"] == "C172"
+    assert first["type_count"] is None
+    AircraftDetail.model_validate(first)
+
+    await cache.wait_idle()
+    second = (await rest.get("/api/v1/aircraft/ae1463")).json()
+    assert second["type_count"] == 1
+
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="bbbbbb", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+    # The first airframe is still covered by the map; the second is not yet.
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 1
+    assert (await rest.get("/api/v1/aircraft/bbbbbb")).json()["type_count"] is None
+    await cache.wait_idle()
+    assert (await rest.get("/api/v1/aircraft/bbbbbb")).json()["type_count"] == 2
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 2
+
+
+async def test_an_airframe_with_no_known_type_has_a_null_type_count(
+    live_app: LiveApp, rest: AsyncClient
+) -> None:
+    await seed(live_app, SeedAircraft(icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS))
+
+    body = (await rest.get("/api/v1/aircraft/ae1463")).json()
+
+    assert body["aircraft_type"] is None
+    assert body["type_count"] is None
+
+
+async def test_a_re_read_started_by_a_detail_request_runs_without_its_read_bound(
+    live_app: LiveApp, rest: AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The request runs inside ``bounded_read_checkout``; the cache's background
+    re-read it starts must not inherit that bound (``db/engine.py``,
+    ``api/read_pool.py``), or a saturated pool would fail it with
+    ``ReadPoolExhausted`` instead of letting it wait like any background read."""
+    seen: list[float | None] = []
+    original = MetadataRepository.load_type_count
+
+    async def spy(self: MetadataRepository, type_code: str) -> TypeCount | None:
+        seen.append(db_engine._checkout_timeout_s.get())
+        return await original(self, type_code)
+
+    monkeypatch.setattr(MetadataRepository, "load_type_count", spy)
+    await seed(
+        live_app,
+        SeedAircraft(
+            icao24="ae1463", first_seen_ms=BASE_MS, last_seen_ms=BASE_MS, type_code="C172"
+        ),
+    )
+
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] is None
+    await live_app.app.state.metadata.cache.wait_idle()
+
+    assert seen == [None]
+    assert (await rest.get("/api/v1/aircraft/ae1463")).json()["type_count"] == 1

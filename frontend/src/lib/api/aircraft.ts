@@ -101,6 +101,10 @@ export interface AircraftDetail {
   classification: Classification | null;
   /** The last ADS-B emitter category the airframe transmitted (slice 086). */
   emitter_category?: string | null;
+  /** Unique airframes of `aircraft_type` this receiver has recorded, this one
+   * included (SPEC §44). `null` when the type is unknown, or while the server
+   * has not yet counted this airframe (issue #380): never a false `0`. */
+  type_count?: number | null;
   /** Whether this airframe is in the live picture right now. */
   live: boolean;
   lifetime: LifetimeRecord;
