@@ -276,11 +276,11 @@ async def test_an_emergency_event_raises_the_mark_too(db_path: Path) -> None:
     assert _sequence(db_path)[TABLE] == DELETED_MATCH_IN_EMERGENCY_EVENT
 
 
-@pytest.mark.parametrize("implausible", [2**63 - 1, SURVIVING_MAX_ID + 1_000_001, -5, 0])
+@pytest.mark.parametrize("implausible", [2**63 - 1, 2**53 + 1, -5, 0])
 async def test_an_implausible_payload_match_id_is_ignored(db_path: Path, implausible: int) -> None:
     """A corrupt payload must not pin the sequence: near 2**63 the next insert
-    would fail with SQLITE_FULL. Values beyond the margin above the largest
-    surviving id, and non-positive ones, are ignored; the plausible one wins."""
+    would fail with SQLITE_FULL. Values above 2**53, and non-positive ones,
+    are ignored; the plausible one wins."""
     async with database_at(db_path, PREVIOUS):
         pass
     _seed(db_path, events=False)
@@ -301,23 +301,32 @@ async def test_an_implausible_payload_match_id_is_ignored(db_path: Path, implaus
     assert _new_match_id(db_path) == DELETED_MATCH_IN_ALERT_EVENT + 1
 
 
-async def test_a_payload_id_just_inside_the_margin_still_counts(db_path: Path) -> None:
+@pytest.mark.parametrize("referenced", [1_500_000, 2**53])
+async def test_a_large_payload_id_over_an_empty_table_is_honoured(
+    db_path: Path, referenced: int
+) -> None:
+    """A broad rule recorded over a million matches and was then deleted: the
+    table is empty but the feed still names its ids. The bound is absolute, so
+    none of them is rejected and none is handed out again."""
     async with database_at(db_path, PREVIOUS):
         pass
-    _seed(db_path, events=False)
-    module = _module()
-    edge = SURVIVING_MAX_ID + module.MATCH_ID_MARGIN
     with sqlite3.connect(db_path) as connection:
+        connection.execute(
+            "INSERT INTO aircraft (id, icao24, first_seen_ms, last_seen_ms) "
+            "VALUES (1, 'ae1463', 1, 2)"
+        )
+        connection.execute("INSERT INTO sightings (id, aircraft_id, started_ms) VALUES (1, 1, 1)")
         connection.execute(
             "INSERT INTO activity_events (ts_ms, type, severity, dedupe_key, payload_json) "
             "VALUES (1, 'alert_triggered', 'high', 'alert_triggered:1:1', ?)",
-            (_payload(edge),),
+            (_payload(referenced),),
         )
 
     async with database_at(db_path, REVISION):
         pass
 
-    assert _sequence(db_path)[TABLE] == edge
+    assert _sequence(db_path)[TABLE] == referenced
+    assert _new_match_id(db_path) == referenced + 1
 
 
 async def test_without_events_the_mark_is_the_largest_surviving_id(db_path: Path) -> None:

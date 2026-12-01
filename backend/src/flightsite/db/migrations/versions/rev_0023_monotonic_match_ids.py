@@ -37,11 +37,14 @@ The high-water mark
 Copying the rows sets the table's ``sqlite_sequence`` entry to its largest
 surviving id. Ids freed *before* this revision ran can still be held, though,
 so the mark is raised to the largest ``match_id`` any ``alert_triggered`` or
-``emergency_squawk`` activity event names. A payload value is plausible only
-if it is positive and at most :data:`MATCH_ID_MARGIN` above the largest id in
-the table; anything else (a corrupt or hand-edited payload naming, say, an id
-near ``2**63``) is ignored rather than pinning the sequence where the next
-insert would fail with ``SQLITE_FULL``. Read through
+``emergency_squawk`` activity event names. Only values from 1 to
+:data:`MATCH_ID_CEILING` (``2**53``) count. The ceiling is absolute, not
+relative to the ids in the table, so it cannot reject a real id: a rule that
+recorded millions of matches and was then deleted leaves an empty table whose
+events still name them all. Anything outside the range (a corrupt or
+hand-edited payload naming, say, an id near ``2**63``) is ignored rather than
+pinning the sequence where the next insert would fail with ``SQLITE_FULL``.
+Read through
 ``ix_activity_type_ts`` as two type ranges, so it touches only the alert
 events. A notification held across the upgrade by a tab that was already open
 names an id at most that large (the event it shows was written before the
@@ -162,11 +165,12 @@ COLUMNS: tuple[str, ...] = (
 #: The activity event types whose payload names a match (issue #104).
 MATCH_EVENT_TYPES: tuple[str, ...] = ("alert_triggered", "emergency_squawk")
 
-#: How far above the largest surviving match id a payload ``match_id`` may be
-#: and still be taken as a real, since-deleted match. Production records about
-#: a hundred matches a day, so a million is decades of matches deleted from the
-#: top of the table; a value beyond it is corrupt, not history.
-MATCH_ID_MARGIN = 1_000_000
+#: The largest payload ``match_id`` taken as a real, since-deleted match.
+#: Absolute rather than relative to the surviving ids, so no real id is ever
+#: rejected: ``2**53`` is far beyond any count of matches a receiver records
+#: (and the largest integer a JavaScript client holds exactly), yet far enough
+#: below ``2**63 - 1`` that a sequence raised to it still has room to grow.
+MATCH_ID_CEILING = 2**53
 
 
 def create_alert_matches(name: str, *, autoincrement: bool) -> None:
@@ -272,11 +276,9 @@ def rebuild_table(*, autoincrement: bool) -> None:
 def referenced_match_id_floor(bind: Connection) -> int:
     """The largest plausible match id an alert activity event's payload names, or 0.
 
-    Plausible: positive and at most :data:`MATCH_ID_MARGIN` above the largest
-    id in the table. Implausible values are ignored, not clamped to the bound.
+    Plausible: from 1 to :data:`MATCH_ID_CEILING`. Other values are ignored,
+    not clamped to the bound.
     """
-    surviving = bind.exec_driver_sql(f"SELECT COALESCE(MAX(id), 0) FROM {TABLE}").scalar()
-    ceiling = int(surviving or 0) + MATCH_ID_MARGIN
     placeholders = ", ".join("?" for _ in MATCH_EVENT_TYPES)
     value = bind.exec_driver_sql(
         "SELECT MAX(match_id) FROM ("
@@ -284,7 +286,7 @@ def referenced_match_id_floor(bind: Connection) -> int:
         f"FROM activity_events WHERE type IN ({placeholders}) "
         "AND json_valid(payload_json)"
         ") WHERE match_id BETWEEN 1 AND ?",
-        (*MATCH_EVENT_TYPES, ceiling),
+        (*MATCH_EVENT_TYPES, MATCH_ID_CEILING),
     ).scalar()
     return int(value or 0)
 
