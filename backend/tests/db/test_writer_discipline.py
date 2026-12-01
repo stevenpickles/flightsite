@@ -137,7 +137,7 @@ async def test_a_maintenance_connection_takes_the_writer_lock(
     """
     async with migrated_database.maintenance_connection() as connection:
         assert migrated_database.writer_busy is True
-        # Only the pages revision 0022's rebuilds free (HEAD_FREELIST_PAGES).
+        # Only the pages revisions 0022 and 0023's rebuilds free (HEAD_FREELIST_PAGES).
         freelist = (await connection.exec_driver_sql("PRAGMA freelist_count")).scalar_one()
         assert freelist == HEAD_FREELIST_PAGES
 
