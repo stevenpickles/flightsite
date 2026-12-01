@@ -33,8 +33,9 @@
  * On desktop the floating detail panel covers the right edge, so the move is
  * offset left by half its width (measured, or the last-known width when the
  * panel is not mounted yet: `mapOverlays.ts`, issue #374). Again an `offset`,
- * never `padding`. The corner Interesting panel only counts for the in-view
- * test, with no offset.
+ * never `padding`. When that centre is covered by another marked overlay (the
+ * Interesting panel, an open FilterDrawer) the aircraft lands in the centre of
+ * the largest uncovered rectangle instead (`computeFocusOffset`, issue #411).
  *
  * A request made `onlyIfOffscreen` (keyboard cycling, the Interesting list)
  * is spent without moving when the aircraft is already inside the visible
@@ -59,6 +60,7 @@ import { useIsMobile } from "@/components/shell/useIsMobile";
 
 import { focusTarget } from "@/features/map/aircraft/lastKnown";
 import {
+  computeFocusOffset,
   measureOverlays,
   type MapOverlays,
 } from "@/features/map/aircraft/mapOverlays";
@@ -189,10 +191,19 @@ export function useFocusSelectedAircraft(): void {
           offset: [0, -Math.round((height * PHONE_SHEET_SHARE) / 2)],
         });
       } else {
-        // Centre in the part the floating detail panel leaves uncovered.
+        // Centre in the part the floating detail panel leaves uncovered, or
+        // in the largest uncovered rectangle when that centre is itself
+        // under another overlay (issue #411).
+        const container = map.getContainer();
         map.easeTo({
           center,
-          offset: [-Math.round((overlays?.detailWidth ?? 0) / 2), 0],
+          offset: computeFocusOffset(
+            container.clientWidth,
+            container.clientHeight,
+            overlays?.rects ?? [],
+            overlays?.detailWidth ?? 0,
+            VISIBLE_MARGIN_PX,
+          ),
         });
       }
     };

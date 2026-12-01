@@ -53,6 +53,7 @@ import {
 import {
   browserHasWebGl,
   fetchPositionedAircraft,
+  isPointClearOfOverlays,
   waitForAircraftLayer,
   waitForLiveAircraft,
 } from "./support/liveMap";
@@ -68,11 +69,6 @@ const WATCH_COUNT = 6;
  * is the ring SPEC §36 requires around an alerting aircraft. */
 const AIRCRAFT_SOURCE_ID = "flightsite-aircraft";
 const ATTENTION_LAYER_ID = "flightsite-aircraft-attention";
-
-/** How close to the map's centre, in pixels, the aircraft must project once a
- * notification click has brought the camera to it. Demo aircraft keep moving,
- * hence a tolerance rather than an exact centre (as in spec 04's deep link). */
-const CENTRE_TOLERANCE_PX = 120;
 
 let api: APIRequestContext;
 let probe: AlertProbe;
@@ -100,37 +96,22 @@ async function clickNotification(page: Page, index: number): Promise<void> {
   }, index);
 }
 
-/** Pixels from the map container's centre to where `icao` currently is, by
- * its latest position from the API, so its own motion does not skew this. */
-async function distanceFromMapCentrePx(
+/** Whether `icao`, at its latest API position (so its own motion does not
+ * skew this), is clear of the map edges and of every marked overlay. The map
+ * was jumped far away before the click, so this is only true once the camera
+ * has moved to the aircraft. */
+async function isVisibleOnMap(
   page: Page,
   request: APIRequestContext,
   icao: string,
-): Promise<number> {
+): Promise<boolean> {
   const current = (await fetchPositionedAircraft(request)).find(
     (item) => item.icao === icao,
   );
   if (!current?.position) {
     throw new Error(`aircraft ${icao} has no position to centre on`);
   }
-  return page.evaluate(({ lat, lon }) => {
-    const map = (window as unknown as { __flightsiteMap?: MapHandle })
-      .__flightsiteMap;
-    if (!map) {
-      return Number.POSITIVE_INFINITY;
-    }
-    const point = map.project([lon, lat]);
-    const container = map.getContainer();
-    // Centred in the area the desktop detail panel leaves uncovered.
-    const panelWidth =
-      document
-        .querySelector('[data-map-overlay="detail"]')
-        ?.getBoundingClientRect().width ?? 0;
-    return Math.hypot(
-      point.x - (container.clientWidth - panelWidth) / 2,
-      point.y - container.clientHeight / 2,
-    );
-  }, current.position);
+  return isPointClearOfOverlays(page, current.position);
 }
 
 test.beforeAll(async ({ playwright }, testInfo) => {
@@ -437,11 +418,11 @@ test.describe("interesting-aircraft alert", () => {
       // and discarding the notification assertions above, which passed.
       if (await browserHasWebGl(page)) {
         await expect
-          .poll(() => distanceFromMapCentrePx(page, api, selected), {
+          .poll(() => isVisibleOnMap(page, api, selected), {
             timeout: 15_000,
-            message: `the map never centred on ${selected} after the notification was clicked`,
+            message: `${selected} never became visible on the map (clear of the edges and overlays) after the notification was clicked`,
           })
-          .toBeLessThan(CENTRE_TOLERANCE_PX);
+          .toBe(true);
       } else {
         test.info().annotations.push({
           type: "skipped-assertion",
