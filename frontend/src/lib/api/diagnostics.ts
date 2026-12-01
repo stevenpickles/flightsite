@@ -108,18 +108,18 @@ export interface DiagnosticsStorage {
 }
 
 /**
- * Every key is optional: the backend sends `{}` when the read pool is busy or
- * the database is unreachable, so absence means "not counted", not zero.
+ * The backend always sends every key; `null` means "not counted" (the read
+ * pool was busy or the database was unreachable), never an absent key.
  */
 export interface DiagnosticsRowCounts {
-  aircraft?: number | null;
-  sightings?: number | null;
-  sighting_tracks?: number | null;
-  activity_events?: number | null;
-  alert_matches?: number | null;
-  aircraft_metadata?: number | null;
-  airports?: number | null;
-  receiver_metrics_raw?: number | null;
+  aircraft: number | null;
+  sightings: number | null;
+  sighting_tracks: number | null;
+  activity_events: number | null;
+  alert_matches: number | null;
+  aircraft_metadata: number | null;
+  airports: number | null;
+  receiver_metrics_raw: number | null;
 }
 
 export interface DiagnosticsMaintenanceJob {

@@ -24,6 +24,18 @@ afterEach(() => {
   useNotificationStore.getState().reset();
 });
 
+// The wire shape for an uncounted database: every key present, null (#417).
+const ALL_NULL_ROW_COUNTS = {
+  aircraft: null,
+  sightings: null,
+  sighting_tracks: null,
+  activity_events: null,
+  alert_matches: null,
+  aircraft_metadata: null,
+  airports: null,
+  receiver_metrics_raw: null,
+};
+
 describe("HealthPage", () => {
   it("renders every SPEC §67 item on a healthy install", async () => {
     installDiagnosticsApiMock();
@@ -404,16 +416,7 @@ describe("HealthPage degraded states", () => {
             page_count: null,
             page_size: null,
           },
-          row_counts: {
-            aircraft: null,
-            sightings: null,
-            sighting_tracks: null,
-            activity_events: null,
-            alert_matches: null,
-            aircraft_metadata: null,
-            airports: null,
-            receiver_metrics_raw: null,
-          },
+          row_counts: ALL_NULL_ROW_COUNTS,
         }),
       }),
     });
@@ -423,6 +426,10 @@ describe("HealthPage degraded states", () => {
     // the user every other answer on the page.
     expect(await screen.findByText("0.9.2")).toBeInTheDocument();
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    // The unreachable payload carries all eight row-count keys as null: the
+    // Stored data card shows eight "—" rows, no crash (#417).
+    const stored = screen.getByRole("region", { name: "Stored data" });
+    expect(within(stored).getAllByText("—")).toHaveLength(8);
   });
 
   it("warns to reload when the cached frontend bundle is stale (R4-18)", async () => {
@@ -635,7 +642,7 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
             page_count: null,
             page_size: null,
           },
-          row_counts: {},
+          row_counts: ALL_NULL_ROW_COUNTS,
         }),
         metadata: metadata({
           sources: [],
@@ -679,27 +686,6 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
       within(datasets).getByText("Not checked: database busy"),
     ).toBeInTheDocument();
     expect(screen.queryByText("Never imported")).not.toBeInTheDocument();
-  });
-
-  it("renders an empty Stored data card when row_counts is {} and the database is unreachable", async () => {
-    installDiagnosticsApiMock({
-      diagnostics: diagnostics({
-        status: "down",
-        database: database({
-          status: "down",
-          reachable: false,
-          row_counts: {},
-        }),
-      }),
-    });
-    renderApp("/health");
-
-    const rows = await screen.findByRole("region", { name: "Stored data" });
-    expect(
-      within(rows).queryByText("Not checked: database busy"),
-    ).not.toBeInTheDocument();
-    expect(within(rows).queryByText("Aircraft")).not.toBeInTheDocument();
-    expect(within(rows).queryAllByText("—")).toHaveLength(0);
   });
 
   it("still shows a failed integrity check next to Busy", async () => {

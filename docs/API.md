@@ -1230,8 +1230,8 @@ Two contract details worth knowing:
   read connection busy for the whole 5 s checkout bound. The endpoint still answers
   `200`. `database.reachable` stays `true`: the database is there and serving other
   readers. `database.status` is `degraded`, not `down`. A read that was not made
-  publishes its unknown value for this response: `storage` fields `null`, `row_counts`
-  empty, `versions.schema_revision` `null`, and `metadata` with no sources. Once the probe finds the
+  publishes its unknown value for this response: `storage` fields `null`, `row_counts` keys all
+  `null`, `versions.schema_revision` `null`, and `metadata` with no sources. Once the probe finds the
   pool busy, the metadata read is skipped, so the request waits one bound, not two. A
   database that fails for any other reason is `reachable: false`, `busy: false` and
   `down`, as before.
