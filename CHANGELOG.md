@@ -82,8 +82,8 @@ Settings control.
   `aria-prohibited-attr`).
 
 ### Documentation
-- ADR-0017 gains an amendment for the readsb loss, DNS and benign-line handling (slice 140);
-  ADR-0021's unattended-risks note records the streamed downloads and that OurAirports
+- ADR-0017 gains an amendment for the readsb loss, DNS and benign-line handling (slice
+  140); ADR-0021's unattended-risks note records the streamed downloads and that OurAirports
   still buffers (#400).
 
 ### Development
@@ -98,10 +98,10 @@ Settings control.
 - **Take a backup first** (`flightsite-backup create`). Migration 0022 rebuilds two small
   tables with foreign-key enforcement suspended for the rebuild, checks every link
   afterwards, and restores enforcement. Measured on the reference Raspberry Pi 5 against a
-  copy of its 848 MB database (79,889 alert matches, SQLite 3.40.1): 0.83 s, with the link
-  check and `quick_check` clean. The rebuild itself is tiny; only the link check grows, with
-  the number of recorded alert matches, not with sightings or track history. It is
-  resumable if interrupted. A plain `docker compose pull && docker compose up -d` is
+  copy of its 848 MB database (79,889 alert matches, SQLite 3.40.1): 0.83 s, with the
+  link check and `quick_check` clean. The rebuild itself is tiny; only the link check and
+  a scan of alert activity events grow, with the number of recorded alerts, not with
+  sightings or track history. It is resumable if interrupted. A plain `docker compose pull && docker compose up -d` is
   enough, but still run the `/ready` check in `docs/INSTALL.md` §8.1 afterwards.
 - A browser notification for an aircraft that has no position when its alert fires now
   appears when the first position arrives, often a minute or two later; an aircraft that
