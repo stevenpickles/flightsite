@@ -4319,7 +4319,7 @@ slices:
       - docs/adr/0021-scheduled-metadata-updates.md
     preferred_agent: opus
     risk_level: low
-    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffers its whole download, up to its 100 MB cap, and scheduled runs execute it; tracked in #400."
+    notes: "Closes #382. Peak RSS is reasoned, not measured: the download now holds one HTTP chunk (tens of KiB) instead of the whole artifact (about 8 MB for Mictronics and 7 MB for routes today, up to the caps). airports/ourairports.py (_fetch) still buffered its whole download, up to its 100 MB cap; slice 147 (#400) streams it through the same helper, which it moved to the public backend/src/flightsite/metadata/download.py."
 
   - id: "136"
     title: "WebKit wheel timeout in 08-history-scroll on the Live Map"
@@ -4370,6 +4370,38 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #374. Follows slice 138."
+
+  - id: "147"
+    title: "Stream the OurAirports download to disk"
+    phase: 9
+    branch: "147-stream-ourairports"
+    status: merged
+    depends_on: ["144"]
+    objective: "Issue #400, the follow-up to slice 144: airports/ourairports.py (_fetch) still buffered the whole airport dataset in memory (100 MB cap), and the scheduled metadata update (ADR-0021) runs it unattended on a Pi. Stream it to workdir / ARTIFACT_FILENAME through slice 144's stream_to_file, made public so airports does not import a private module."
+    scope:
+      - "backend/src/flightsite/metadata/download.py: stream_to_file moved here, unchanged, from the private metadata/sources/_download.py; a re-export from metadata.sources is circular (routes -> enrichment.directory -> airports)"
+      - "ourairports.py: download via stream_to_file; the buffering _fetch helper is removed; MAX_ARTIFACT_BYTES, the oversize message, version, content_hash and size_bytes are unchanged"
+      - "mictronics.py and routes.py import the helper from its public module"
+      - "docs/adr/0021 'Unattended risks': every source now streams"
+    out_of_scope:
+      - "FAA and OpenSky, which stream with their own helpers"
+      - "validation, transform, the 2 GiB free-space guard and the import pipeline"
+    acceptance_criteria:
+      - "the OurAirports provider never reads a response body whole; each chunk reaches disk before the next is read"
+      - "the 100 MB cap still aborts the read as soon as it is crossed, with OurAirportsDownloadError"
+      - "a partial airports.csv is gone after a transport error, an oversize abort and a cancel"
+      - "artifact bytes, version, hash, validation and transformed records are identical to the buffered implementation's"
+    required_tests: ["pytest (tests/metadata/sources/test_streamed_download.py, tests/airports/test_ourairports.py, tests/airports/test_import.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/download.py
+      - backend/src/flightsite/airports/ourairports.py
+      - backend/src/flightsite/metadata/sources/mictronics.py
+      - backend/src/flightsite/metadata/sources/routes.py
+      - backend/tests/metadata/sources/test_streamed_download.py
+      - docs/adr/0021-scheduled-metadata-updates.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #400. The slice-144 streaming, cap, cleanup and equivalence tests are parametrised over OurAirports as a third source. Peak RSS is reasoned, not measured: one HTTP chunk instead of the whole file (about 13 MB today, up to the cap)."
 
 
 
