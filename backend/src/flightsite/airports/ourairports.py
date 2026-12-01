@@ -19,7 +19,8 @@ for tests.
 
 The file is plain CSV rather than compressed — about 13 MB at the time of
 writing, roughly 86 000 rows — so unlike the aircraft snapshot it is stored
-uncompressed in the run's working directory and read twice: once for
+uncompressed in the run's working directory (streamed there chunk by chunk
+and hashed as it arrives, slice 147) and read twice: once for
 validation's bounded sample, once streamed for the transform.
 
 CSV format
@@ -76,7 +77,6 @@ and FlightSite redistributes nothing.
 from __future__ import annotations
 
 import csv
-import hashlib
 from collections.abc import Callable, Iterator, Mapping
 from pathlib import Path
 from typing import Final
@@ -89,6 +89,7 @@ from flightsite.airports.records import (
     AirportRecordError,
     normalize_airport,
 )
+from flightsite.metadata.download import stream_to_file
 from flightsite.metadata.records import MetadataError, SourceArtifact, ValidationReport
 
 #: The artifact this provider downloads — see the module docstring's "Choice of
@@ -105,8 +106,9 @@ ARTIFACT_FILENAME: Final = "airports.csv"
 DEFAULT_TIMEOUT_S: Final = 30.0
 
 #: Hard ceiling on the downloaded artifact. A real snapshot is ~13 MB; this is
-#: generous headroom against upstream growth while still bounding memory on a
-#: homelab Pi against a misbehaving or compromised endpoint.
+#: generous headroom against upstream growth while still bounding what a
+#: misbehaving or compromised endpoint can cost a homelab Pi. Since slice 147
+#: the download streams to disk, so this bounds disk use; memory is one chunk.
 MAX_ARTIFACT_BYTES: Final = 100 * 1024 * 1024
 
 #: Floor on the downloaded size, standing in for a row-count floor without
@@ -232,22 +234,6 @@ def _plausible(row: Mapping[str, str | None]) -> bool:
     return True
 
 
-async def _fetch(client: httpx.AsyncClient, url: str) -> bytes:
-    """GET ``url``, streamed and capped at :data:`MAX_ARTIFACT_BYTES`."""
-    async with client.stream("GET", url) as response:
-        response.raise_for_status()
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in response.aiter_bytes():
-            total += len(chunk)
-            if total > MAX_ARTIFACT_BYTES:
-                raise OurAirportsDownloadError(
-                    f"airport dataset exceeds {MAX_ARTIFACT_BYTES} bytes"
-                )
-            chunks.append(chunk)
-    return b"".join(chunks)
-
-
 class OurAirportsProvider:
     """:class:`~flightsite.metadata.provider.DatasetProvider` over
     OurAirports' ``airports.csv``.
@@ -286,21 +272,30 @@ class OurAirportsProvider:
         a set of rows back to the bytes that produced them, and it doubles as
         the version so a day when nothing changed re-imports as a visible no-op
         in ``metadata_sources.dataset_version``.
+
+        The body streams to disk chunk by chunk and is hashed as it arrives
+        (slice 147), so peak memory is one chunk rather than the file. A
+        partial file is removed on any failure, including cancellation.
         """
+        path = workdir / ARTIFACT_FILENAME
         client = self._client_factory()
         try:
-            raw = await _fetch(client, self._artifact_url)
+            digest, size = await stream_to_file(
+                client,
+                self._artifact_url,
+                path,
+                max_bytes=MAX_ARTIFACT_BYTES,
+                oversize_error=OurAirportsDownloadError,
+                what="airport dataset",
+            )
         finally:
             await client.aclose()
 
-        path = workdir / ARTIFACT_FILENAME
-        path.write_bytes(raw)
-        digest = hashlib.sha256(raw).hexdigest()
         return SourceArtifact(
             path=path,
             version=f"sha256:{digest[:16]}",
             content_hash=f"sha256:{digest}",
-            size_bytes=len(raw),
+            size_bytes=size,
         )
 
     def validate(self, artifact: SourceArtifact) -> ValidationReport:

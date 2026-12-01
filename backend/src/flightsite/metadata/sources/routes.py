@@ -117,8 +117,8 @@ from flightsite.enrichment.directory import (
     RouteRecordError,
     normalize_route,
 )
+from flightsite.metadata.download import stream_to_file
 from flightsite.metadata.records import MetadataError, SourceArtifact, ValidationReport
-from flightsite.metadata.sources._download import stream_to_file
 
 #: The artifact this provider downloads — see the module docstring's "Choice of
 #: artifact" for the measurements behind it.
