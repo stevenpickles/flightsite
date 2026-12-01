@@ -45,6 +45,7 @@ export function aircraftDetail(
     operator_group: "Delta Air Lines",
     owner: null,
     classification: null,
+    type_count: null,
     live: false,
     lifetime: {
       first_seen: "2026-04-02T18:11:09.000Z",

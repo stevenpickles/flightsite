@@ -42,6 +42,17 @@ CORRUPTION_BYTE = 0xA5
 #: SQLite's default page size, which is what these databases are built with.
 SQLITE_PAGE_SIZE = 4096
 
+#: Free pages a database freshly migrated to head carries. Revision 0022
+#: rebuilds ``watchlists`` and ``alert_rules`` (create, copy, drop, rename),
+#: and the database runs with ``auto_vacuum=NONE``, so each drop puts the old
+#: table's pages on the freelist. The ``alert_rules`` page is reused when the
+#: ``watchlists`` staging table is created; the last drop's two pages
+#: (``watchlists`` and its ``UNIQUE (name)`` index) stay free until the next
+#: allocation reuses them. Reclaiming them would take a ``VACUUM``, which a
+#: migration must not run on a production-sized file. A later revision that
+#: allocates or frees pages changes this number, deliberately.
+HEAD_FREELIST_PAGES = 2
+
 #: ``meta`` rows written before corrupting, so the file has data pages beyond
 #: the schema worth smashing at all.
 FILLER_ROWS = 400

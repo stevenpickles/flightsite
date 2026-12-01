@@ -1235,6 +1235,143 @@ async def test_a_second_rule_matching_later_is_a_second_match(
     assert [row[0] for row in await stored_matches(database)] == [1, 2]
 
 
+# ------------------------------------------- deleting a rule forgets it (#390)
+
+
+async def test_a_deleted_rules_dedupe_is_forgotten_so_its_id_starts_clean(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Issue #390 at the engine: the rule set reloads without rule 1, and a
+    rule carrying id 1 again (the reuse ``AUTOINCREMENT`` now prevents, or any
+    other path to the same key) fires for the open sighting the deleted rule
+    had already matched, instead of inheriting its ``rule:1`` entry."""
+    await use(engine, database, rule(NEAR, rule_id=1, name="Deleted"))
+    observe(live)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).recorded == 1
+
+    assert await AlertRepository(database).delete_rule(1)
+    engine.set_rules([])
+    await use(engine, database, rule(NEAR, rule_id=1, name="Re-created"))
+    observe(live, second=1)
+
+    assert (await engine.process_pending()).recorded == 1
+    assert [row[0] for row in await stored_matches(database)] == [1]
+
+
+async def test_an_edited_rule_keeps_its_dedupe(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Pruning is for deletion only: an edit keeps the id, so it keeps the
+    sighting's "already alerted" state (SPEC §48)."""
+    await use(engine, database, rule(NEAR, rule_id=1, name="Before"))
+    observe(live)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    await engine.process_pending()
+
+    engine.set_rules([rule(NEAR, rule_id=1, name="After", severity=AlertSeverity.CRITICAL)])
+    observe(live, second=1)
+    result = await engine.process_pending()
+
+    assert result.recorded == 0
+    assert result.pending == 0
+
+
+async def test_pruning_keeps_the_other_rules_and_the_builtin_keys(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """Only the deleted rule's key goes: the surviving rule and the emergency
+    built-in still count as fired for this sighting."""
+    await use(engine, database, rule(NEAR, rule_id=1), rule(NEAR, rule_id=2, name="Other"))
+    observe(live, squawk="7700")
+    await settle(metadata)
+    await commit_sighting(persistence)
+    assert (await engine.process_pending()).recorded == 3
+
+    assert await AlertRepository(database).delete_rule(1)
+    engine.set_rules([rule(NEAR, rule_id=2, name="Other")])
+    observe(live, second=1, squawk="7700")
+    result = await engine.process_pending()
+
+    assert result.recorded == 0
+    assert result.pending == 0
+
+
+async def test_a_held_proposal_for_a_deleted_rule_is_dropped(
+    engine: AlertEngine,
+    live: LiveStore,
+    metadata: MetadataService,
+    persistence: PersistenceWorker,
+    database: Database,
+) -> None:
+    """A match waiting for its sighting's ids when the rule is deleted would
+    otherwise be written later against a rule that no longer exists: the
+    foreign key refuses it, and the whole batch fails on every cycle."""
+    await use(engine, database, rule(NEAR, rule_id=1))
+    observe(live)
+    await settle(metadata)
+    assert (await engine.process_pending()).pending == 1
+
+    assert await AlertRepository(database).delete_rule(1)
+    engine.set_rules([])
+    await commit_sighting(persistence)
+    result = await engine.process_pending()
+
+    assert not result.failed
+    assert result.recorded == 0
+    assert result.pending == 0
+    assert await stored_matches(database) == []
+
+
+async def test_adopted_keys_of_a_deleted_rule_are_forgotten(
+    database: Database,
+    live: LiveStore,
+    metadata: MetadataService,
+    watchlists: WatchlistService,
+    persistence: PersistenceWorker,
+    engine: AlertEngine,
+) -> None:
+    """The boot-time keys are pruned too: a restarted engine that adopted the
+    deleted rule's match must not hold it against the next rule with that id."""
+    await use(engine, database, rule(NEAR, rule_id=1))
+    observe(live)
+    await settle(metadata)
+    await commit_sighting(persistence)
+    await engine.process_pending()
+
+    successor = AlertEngine(
+        database=database,
+        live=live,
+        metadata=metadata.cache,
+        watchlists=watchlists.matcher,
+        persistence=persistence,
+        clock=lambda: NOW_MS,
+    )
+    successor.attach()
+    successor.set_rules([rule(NEAR, rule_id=1)])
+    successor.adopt_open_matches(await AlertRepository(database).open_sighting_match_keys())
+    assert await AlertRepository(database).delete_rule(1)
+    successor.set_rules([])
+    await use(successor, database, rule(NEAR, rule_id=1, name="Re-created"))
+    observe(live, second=1)
+
+    assert (await successor.process_pending()).recorded == 1
+
+
 # ------------------------------------------------------------ severity upgrades
 
 

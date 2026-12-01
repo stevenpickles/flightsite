@@ -130,6 +130,10 @@ Live Map when complete.
   through interesting aircraft, `M` toggles the measure tool and `T` toggles
   trails (roadmap slice 085), `W` opens "What was that?" (roadmap slice 090),
   and `g` then a letter jumps to any section (§80, roadmap slice 082).
+  Stepping through aircraft with `[`/`]` or the Interesting list moves the map only
+  when the aircraft is off screen; on desktop, one hidden under the aircraft detail
+  panel or the Interesting panel counts as off screen, and the move centres it in the
+  area the detail panel leaves uncovered (roadmap slice 139).
 - **What was that?** (roadmap slice 090, issue #233): pick a moment — now by
   default, in the receiver's timezone — and a window of ±5, ±10 or ±30
   minutes, and get the aircraft that passed closest to the receiver, nearest

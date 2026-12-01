@@ -392,12 +392,27 @@ class LiveApiContext:
         than anything the history query touched: the two are different data
         sources answering the same instant, exactly as
         :meth:`aircraft` and the WebSocket snapshot do.
+
+        ``type_count`` is resolved here, at request time, from the metadata
+        cache's live per-type map — never a figure frozen into a cached view,
+        and never a database read of its own (issue #380). It is ``None``
+        while the map does not yet cover this airframe; the cache re-reads
+        the type in the background, so a later request has it.
         """
         row = await self.history.get_aircraft(icao24)
         if row is None:
             return None
+        type_code = row["type_code"]
+        type_count = (
+            None
+            if type_code is None
+            else self.metadata.display_type_count(type_code, row["aircraft_id"])
+        )
         return aircraft_detail_payload(
-            row, live=self.live.get(icao24) is not None, now_ms=utc_now_ms()
+            row,
+            live=self.live.get(icao24) is not None,
+            now_ms=utc_now_ms(),
+            type_count=type_count,
         )
 
     # ---------------------------------------------------------------- overlays

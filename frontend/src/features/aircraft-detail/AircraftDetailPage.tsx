@@ -194,6 +194,8 @@ export function AircraftDetailPage() {
           lifetime={detail.lifetime}
           units={units}
           timezone={timezone}
+          aircraftType={detail.aircraft_type}
+          typeCount={detail.type_count ?? null}
         />
 
         <RecentSightingsSection icao={detail.icao} timezone={timezone} />

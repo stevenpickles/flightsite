@@ -4073,32 +4073,37 @@ slices:
     risk_level: low
     notes: "Follows #391 (slice 133)."
 
-  - id: "143"
-    title: "Settings control for the automatic-update interval"
+  - id: "135"
+    title: "Alert rule and watchlist ids are never reused"
     phase: 9
-    branch: "143-settings-auto-update-days"
+    branch: "135-monotonic-rule-ids"
     status: merged
-    depends_on: ["131"]
-    objective: "Issue #381: metadata.auto_update_days could only be changed in config.yaml or through PUT /config. Add the field to the Settings metadata card."
+    depends_on: ["134"]
+    objective: "Issue #390: a rule created after the newest rule was deleted took the deleted rule's id (plain INTEGER PRIMARY KEY hands out max(id)+1) and inherited its per-sighting dedupe key rule:{id}, so it stayed silent for every aircraft the deleted rule had matched in its open sighting. Fix both layers: the engine forgets a deleted rule's keys, and rule and watchlist ids become monotonic."
     scope:
-      - "Settings metadata card: an integer field for metadata.auto_update_days, validated client-side to 0 or 7-365 like the backend; 0 turns automatic updates off"
-      - "pickMetadata / buildMetadataPatch carry the field through the existing config PUT; server field errors surface through fieldErrorsFrom; the metadata status query is invalidated on save so 'next automatic update' refreshes"
-      - "copy explains that 0 = off and advises 0 for installs without internet access; docs/CONFIGURATION.md and docs/PRODUCT.md updated"
+      - "alerts/engine.py: set_rules drops rule:{id} keys absent from the new set from every fired set, pending set and the adopted boot-time keys (delete only; an edited rule keeps its id and dedupe); docstring corrected"
+      - "alerts/model.py: rule_key()/RULE_KEY_PREFIX shared by the evaluator, the repository and the engine"
+      - "db/models.py: sqlite_autoincrement=True on AlertRule and Watchlist"
+      - "Alembic revision 0022: rebuild alert_rules and watchlists with AUTOINCREMENT inside rebuild.rebuilding() (foreign keys off outside a transaction, foreign_key_check, restored in a finally); resumable from sqlite_master (already AUTOINCREMENT: no-op; staging plus original: drop staging and restart; staging without original: rename only); sqlite_sequence raised over ids still referenced (alert_triggered dedupe keys, rule watchlist_id conditions); downgrade rebuilds back"
+      - "docs/DATA_MODEL.md §4.2 and the migration table; docs/DEVELOPMENT.md cascade note"
     out_of_scope:
-      - "any backend change (the field, its validation and live apply exist since slice 131)"
+      - "alert_matches.id reuse (a held notification can mark a reused match id up to 600 s later): filed separately"
+      - "e2e helper changes: each probe arms a fresh rule, which now always gets a new id"
     acceptance_criteria:
-      - "the field shows the stored interval, rejects 6, 366, non-integers and blanks, and accepts 0, 7 and 365"
-      - "saving applies live and refreshes the next-automatic-update line"
-    required_tests: ["vitest (MetadataSection, draft, axe)"]
+      - "deleting the newest rule and creating another gives a new id, and the new rule fires for an aircraft whose open sighting the deleted rule had matched"
+      - "an edited rule keeps its dedupe; a deleted rule's held proposal is dropped rather than failing its foreign key"
+      - "revision 0022 from the 0021 shape keeps every rule, watchlist, entry and match with its id, leaves no dangling reference, runs with foreign keys off and restores them"
+      - "a rerun after an interruption at each step lands on the clean upgrade's schema, rows and sequence marks"
+    required_tests: ["pytest (tests/db/test_migration_0022_monotonic_ids.py, tests/alerts/test_engine.py, tests/alerts/test_service.py)"]
     expected_artifacts:
-      - frontend/src/features/settings/sections/MetadataSection.tsx
-      - frontend/src/features/settings/lib/draft.ts
-      - frontend/src/features/settings/lib/validation.ts
-      - docs/CONFIGURATION.md
-    preferred_agent: sonnet
-    risk_level: low
-    notes: "Closes #381. Follows slice 131 (PR #379)."
-
+      - backend/src/flightsite/db/migrations/versions/rev_0022_monotonic_rule_and_watchlist_ids.py
+      - backend/src/flightsite/alerts/engine.py
+      - backend/src/flightsite/db/models.py
+      - backend/tests/db/test_migration_0022_monotonic_ids.py
+      - docs/DATA_MODEL.md
+    preferred_agent: opus
+    risk_level: medium
+    notes: "Migration-bearing (rev 0022): fermi has alert_matches rows and runs foreign_keys=ON; backup first. Measured 0.22 s for 400,000 matches and 400,000 alert events on a desktop SSD; cost does not scale with the 1.3 GB file."
 
   - id: "137"
     title: "Settings metadata skeleton is a named status"
@@ -4217,6 +4222,67 @@ slices:
     risk_level: low
     notes: "Binding Fable plan review (2026-11-30) rulings for 141 implemented: nested database.busy, counting at the diagnostics catch, current_revision through read_session. Follows #373 (slice 123)."
 
+  - id: "142"
+    title: "Type count on a newly heard type stays live in the detail view"
+    phase: 9
+    branch: "142-live-type-count-display"
+    status: merged
+    depends_on: ["128"]
+    objective: "Issue #380, follow-up to slice 128: the display type count was a snapshot frozen into the metadata cache's view when it was installed, so a type first heard since the last metadata load read 0 until the next reload. Resolve the count at read time from the live per-type map instead, and serve it on the aircraft detail."
+    scope:
+      - "metadata/cache.py: drop AircraftMetadataView.type_count (no frozen display snapshot); add display_type_count(type, aircraft_id): type_count_including when the map covers the airframe, otherwise None plus request_type_count, never a false 0 and never a database read on the caller's task"
+      - "metadata/service.py lookup: no type count copied into the view"
+      - "GET /api/v1/aircraft/{icao}: new nullable type_count resolved per request (history detail query also selects aircraft.id); docs/API.md §3.5"
+      - "frontend Aircraft page History section: '<TYPE> airframes seen here' row, null rendered as Unknown"
+    out_of_scope:
+      - "the live detail panel and the WebSocket aircraft payload (no type count there)"
+      - "/analytics/rarity semantics (still type_stats)"
+      - "rule gating of the alert engine's re-reads (unchanged)"
+    acceptance_criteria:
+      - "with no rare_type rule, a type first heard since the load reads null on the detail, then at least 1 after the re-read the request started"
+      - "a second airframe of the type reads null, then 2, while the first stays covered"
+      - "the frontend renders a null type count as Unknown, never 0"
+    required_tests: ["pytest (tests/api/test_aircraft_history_api.py, tests/metadata/test_cache.py)", "vitest (AircraftDetailPage)"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/cache.py
+      - backend/src/flightsite/metadata/service.py
+      - backend/src/flightsite/api/context.py
+      - backend/src/flightsite/api/serializers.py
+      - backend/src/flightsite/api/schemas.py
+      - backend/src/flightsite/api/history.py
+      - frontend/src/features/aircraft-detail/components/LifetimeSection.tsx
+      - docs/API.md
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #380. Before this slice no API served the view's type_count, so the field is new on the detail rather than a changed value. A detail request for an uncovered airframe starts at most one re-read per type at a time (deduplicated in the cache); once the type's mark covers the airframe the answer is pure memory."
+
+  - id: "143"
+    title: "Settings control for the automatic-update interval"
+    phase: 9
+    branch: "143-settings-auto-update-days"
+    status: merged
+    depends_on: ["131"]
+    objective: "Issue #381: metadata.auto_update_days could only be changed in config.yaml or through PUT /config. Add the field to the Settings metadata card."
+    scope:
+      - "Settings metadata card: an integer field for metadata.auto_update_days, validated client-side to 0 or 7-365 like the backend; 0 turns automatic updates off"
+      - "pickMetadata / buildMetadataPatch carry the field through the existing config PUT; server field errors surface through fieldErrorsFrom; the metadata status query is invalidated on save so 'next automatic update' refreshes"
+      - "copy explains that 0 = off and advises 0 for installs without internet access; docs/CONFIGURATION.md and docs/PRODUCT.md updated"
+    out_of_scope:
+      - "any backend change (the field, its validation and live apply exist since slice 131)"
+    acceptance_criteria:
+      - "the field shows the stored interval, rejects 6, 366, non-integers and blanks, and accepts 0, 7 and 365"
+      - "saving applies live and refreshes the next-automatic-update line"
+    required_tests: ["vitest (MetadataSection, draft, axe)"]
+    expected_artifacts:
+      - frontend/src/features/settings/sections/MetadataSection.tsx
+      - frontend/src/features/settings/lib/draft.ts
+      - frontend/src/features/settings/lib/validation.ts
+      - docs/CONFIGURATION.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #381. Follows slice 131 (PR #379)."
+
+
   - id: "144"
     title: "Stream the Mictronics and routes downloads to disk"
     phase: 9
@@ -4268,6 +4334,35 @@ slices:
     preferred_agent: sonnet
     risk_level: low
     notes: "Closes #394."
+
+  - id: "139"
+    title: "'Only if off-screen' focus accounts for the desktop overlays"
+    phase: 9
+    branch: "139-desktop-overlays-in-view"
+    status: merged
+    depends_on: ["138"]
+    objective: "Keyboard cycling and Interesting-list clicks move the map only when the selected aircraft is off screen, but an aircraft hidden under the desktop detail panel or the Interesting panel counted as in view (#374). Subtract the overlay rectangles from the in-view area, and centre a plain focus in the area the detail panel leaves uncovered."
+    scope:
+      - "frontend/src/features/map/aircraft/mapOverlays.ts: overlays mark themselves with data-map-overlay and are measured with getBoundingClientRect against the map container; the detail panel's last-known width (default 400 px) stands in when it is not mounted yet"
+      - "useFocusSelectedAircraft.ts: isInView excludes the overlay rectangles; a desktop focus is offset by [-detailWidth/2, 0] (never padding); measured synchronously from the store subscription, no rAF"
+      - "AircraftDetailPanel (floating) and InterestingPanel carry the data attribute; docs/PRODUCT.md"
+    out_of_scope:
+      - "the phone layout (sheet logic unchanged)"
+      - "any camera offset for the Interesting panel"
+    acceptance_criteria:
+      - "an aircraft under the detail panel or the Interesting panel counts as off screen"
+      - "a first selection, before the detail panel is mounted, still accounts for it"
+      - "a desktop focus is centred in the uncovered area with an offset; the phone path is unchanged"
+    required_tests: ["vitest (useFocusSelectedAircraft)"]
+    expected_artifacts:
+      - frontend/src/features/map/aircraft/mapOverlays.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.test.tsx
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #374. Follows slice 138."
+
 
 
 

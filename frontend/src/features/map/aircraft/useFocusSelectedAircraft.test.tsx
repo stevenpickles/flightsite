@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { AircraftLayer } from "@/features/map/aircraft/AircraftLayer";
 import { useLiveAircraftStore } from "@/features/map/aircraft/store/useLiveAircraftStore";
+import { resetOverlayMemory } from "@/features/map/aircraft/mapOverlays";
 import { getDefaultBasemap } from "@/features/map/basemaps";
 import { DEV_PLACEHOLDER_MAP_CONFIG } from "@/features/map/mapConfig";
 import { MapLibreMap } from "@/features/map/MapLibreMap";
@@ -119,6 +120,7 @@ describe("useFocusSelectedAircraft: review follow-ups", () => {
     act(() => snapshot({ lat: 30.41, lon: -81.27 }));
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.27, 30.41],
+      offset: [-200, 0],
     });
   });
 
@@ -176,6 +178,7 @@ describe("useFocusSelectedAircraft: onlyIfOffscreen (issue #362)", () => {
 
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-100.0, 40.0],
+      offset: [-200, 0],
     });
   });
 
@@ -235,6 +238,7 @@ describe("useFocusSelectedAircraft", () => {
     expect(useLiveAircraftStore.getState().selectedIcao).toBe("acc31a");
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.27, 30.4],
+      offset: [-200, 0],
     });
     expect(useMapFocusRequestStore.getState().icao).toBeNull();
 
@@ -251,6 +255,7 @@ describe("useFocusSelectedAircraft", () => {
 
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.27, 30.4],
+      offset: [-200, 0],
     });
   });
 
@@ -265,6 +270,7 @@ describe("useFocusSelectedAircraft", () => {
     act(() => snapshot({ lat: 30.41, lon: -81.27 }));
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.27, 30.41],
+      offset: [-200, 0],
     });
   });
 
@@ -283,6 +289,7 @@ describe("useFocusSelectedAircraft", () => {
 
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-81.28, 30.45],
+      offset: [-200, 0],
     });
   });
 
@@ -333,5 +340,152 @@ describe("useFocusSelectedAircraft", () => {
     unmount();
 
     expect(useMapFocusRequestStore.getState().icao).toBeNull();
+  });
+});
+
+describe("useFocusSelectedAircraft: desktop overlays (issue #374)", () => {
+  // The mock map spans lon -123..-121.9 over 1000 px and lat 47..47.8 over
+  // the 800 px height: lon -122.2 is x = 727, lat 47.4 is y = 400.
+  const BEHIND_DETAIL = { lat: 47.4, lon: -122.2 };
+  // lon -122.9 is x = 91, lat 47.1 is y = 700.
+  const BEHIND_INTERESTING = { lat: 47.1, lon: -122.9 };
+  const CLEAR = { lat: 47.4, lon: -122.6 };
+  const added: HTMLElement[] = [];
+
+  afterEach(() => {
+    for (const element of added.splice(0)) {
+      element.remove();
+    }
+    resetOverlayMemory();
+  });
+
+  function addOverlay(
+    kind: "detail" | "interesting",
+    rect: { left: number; top: number; width: number; height: number },
+  ): HTMLElement {
+    const element = document.createElement("div");
+    element.setAttribute("data-map-overlay", kind);
+    element.getBoundingClientRect = () =>
+      ({
+        ...rect,
+        right: rect.left + rect.width,
+        bottom: rect.top + rect.height,
+      }) as DOMRect;
+    document.body.append(element);
+    added.push(element);
+    return element;
+  }
+
+  const DETAIL_RECT = { left: 600, top: 0, width: 400, height: 800 };
+  const INTERESTING_RECT = { left: 12, top: 500, width: 288, height: 288 };
+
+  it("counts an aircraft under the detail panel as off screen", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("detail", DETAIL_RECT);
+    act(() => snapshot(BEHIND_DETAIL));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.2, 47.4],
+      offset: [-200, 0],
+    });
+  });
+
+  it("counts an aircraft under the Interesting panel as off screen", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("interesting", INTERESTING_RECT);
+    act(() => snapshot(BEHIND_INTERESTING));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    // The only offset is the detail panel this selection opens; the
+    // Interesting panel adds none.
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.9, 47.1],
+      offset: [-200, 0],
+    });
+  });
+
+  it("still skips an aircraft clear of every overlay", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("detail", DETAIL_RECT);
+    addOverlay("interesting", INTERESTING_RECT);
+    act(() => snapshot(CLEAR));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).not.toHaveBeenCalled();
+  });
+
+  it("assumes the panel's width on a first selection, before it is mounted", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    // No overlay element exists: the store subscription runs before React
+    // commits the panel this selection opens.
+    act(() => snapshot(BEHIND_DETAIL));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.2, 47.4],
+      offset: [-200, 0],
+    });
+  });
+
+  it("reuses the last measured width when the panel is not mounted", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    const detail = addOverlay("detail", {
+      left: 520,
+      top: 0,
+      width: 480,
+      height: 800,
+    });
+    act(() => snapshot(CLEAR));
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(map.easeTo).toHaveBeenLastCalledWith({
+      center: [-122.6, 47.4],
+      offset: [-240, 0],
+    });
+
+    detail.remove();
+    act(() => useLiveAircraftStore.getState().selectAircraft(null));
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(map.easeTo).toHaveBeenLastCalledWith({
+      center: [-122.6, 47.4],
+      offset: [-240, 0],
+    });
+  });
+
+  it("keeps the phone path unchanged: sheet offset, overlays ignored", () => {
+    vi.stubGlobal(
+      "matchMedia",
+      (query: string) =>
+        ({
+          matches: true,
+          media: query,
+          addEventListener: () => undefined,
+          removeEventListener: () => undefined,
+        }) as unknown as MediaQueryList,
+    );
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("detail", DETAIL_RECT);
+    act(() => snapshot({ lat: 47.6, lon: -122.2 }));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    // In view above the sheet: the desktop panel rectangle plays no part.
+    expect(map.easeTo).not.toHaveBeenCalled();
+
+    act(() => focusAircraftOnMap("acc31a"));
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.2, 47.6],
+      offset: [0, -200],
+    });
   });
 });

@@ -122,6 +122,7 @@ export function InterestingPanel() {
   return (
     <div
       data-testid="interesting-panel"
+      data-map-overlay="interesting"
       className="pointer-events-auto overflow-hidden rounded-lg border border-border bg-card/95 shadow-md backdrop-blur-sm"
     >
       <button
