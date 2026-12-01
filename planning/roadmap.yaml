@@ -4371,6 +4371,34 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "150"
+    title: "Serialise alert rule reloads"
+    phase: 9
+    branch: "150-serialise-rule-reloads"
+    status: in_progress
+    depends_on: ["135"]
+    objective: "Issue #409: every rule or watchlist mutation awaits AlertService.reload_rules, and reloads were not serialised. Two mutations in quick succession could run two reloads at once, and the earlier one could apply its older rule set last, putting a deleted rule back in force until the next reload. One asyncio.Lock on AlertService covers the whole reload, both reads and set_rules."
+    scope:
+      - "backend/src/flightsite/alerts/service.py: an asyncio.Lock on AlertService around the whole reload_rules body (the rule and watchlist reads and the engine apply)"
+      - "backend/tests/alerts/test_service.py: an event-gated fake repository holds one reload after its read while a second mutation commits"
+      - "e2e/tests/support/alerts.ts: the disarmAlertProbe comment says the repository deletes matches explicitly, not via ON DELETE CASCADE"
+    out_of_scope:
+      - "a generation counter or any other reload scheme"
+      - "any change to the CRUD methods, the engine or the repository"
+    acceptance_criteria:
+      - "a second reload does not start reading while an earlier one holds a set it has not yet applied"
+      - "two concurrent rule creations end with the engine holding both rules"
+      - "a rule deleted while another mutation's reload is in flight never comes back"
+      - "both concurrency tests fail without the lock, and use events rather than sleeps"
+    required_tests: ["pytest (tests/alerts/test_service.py)"]
+    expected_artifacts:
+      - backend/src/flightsite/alerts/service.py
+      - backend/tests/alerts/test_service.py
+      - e2e/tests/support/alerts.ts
+    preferred_agent: opus
+    risk_level: low
+    notes: "Closes #409. No deadlock: both reads take a read session, set_rules is synchronous, and no caller holds the lock while awaiting a reload."
+
 
 
 

@@ -144,9 +144,10 @@ export async function armAlertProbe(
  * Removes the rule and the watchlist again, leaving the install as the probe
  * found it.
  *
- * Deleting the rule takes its alert matches with it (`ON DELETE CASCADE`), so
- * the later specs in this suite see neither a standing "interesting" aircraft
- * nor a history of alerts this test invented. Best-effort: a teardown failure
+ * Deleting the rule takes its alert matches with it (the repository deletes
+ * them explicitly, in the same transaction as the rule), so the later specs in
+ * this suite see neither a standing "interesting" aircraft nor a history of
+ * alerts this test invented. Best-effort: a teardown failure
  * must not mask the assertion failure that is the real news.
  */
 export async function disarmAlertProbe(
