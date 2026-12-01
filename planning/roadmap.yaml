@@ -4375,7 +4375,7 @@ slices:
     title: "Alert match ids are never reused"
     phase: 9
     branch: "145-monotonic-match-ids"
-    status: in_progress
+    status: merged
     depends_on: ["135"]
     objective: "Issue #395: alert_matches.id was a plain INTEGER PRIMARY KEY, so a deleted newest match's id went to the next match, and a browser notification reporting back late (POST /api/internal/alerts/matches/{id}/notified, held up to close_s) could mark a different match. Rebuild alert_matches with AUTOINCREMENT as revision 0023, following revision 0022's discipline."
     scope:
