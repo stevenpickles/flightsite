@@ -115,15 +115,13 @@ than the null it replaced.
 Download shape
 --------------
 
-This module streams the download to disk with a rolling hash, the way
-:mod:`~flightsite.metadata.sources.faa` fetches its archive — *not* the way
-:mod:`~flightsite.metadata.sources.mictronics` does. Mictronics accumulates the
-whole artifact in memory and ``b"".join``s it, which is fine for its ~8 MB gzip
-but would peak near 190 MB here. OpenSky serves plain CSV: there is no ``.gz``
-variant (both ``aircraftDatabase.csv.gz`` and ``.tar.gz`` are 404) and the
-endpoint does not honour ``Accept-Encoding: gzip``, so ~94 MB is genuinely what
-crosses the wire. The divergence between the two sibling adapters is therefore
-deliberate — each uses the shape that suits its artifact's size.
+Every metadata source streams its download to disk and hashes it chunk by chunk, so
+peak memory is one HTTP chunk whatever the artifact's size. Mictronics, routes and
+OurAirports do this through ``metadata/download.py::stream_to_file``; this module
+and :mod:`~flightsite.metadata.sources.faa` use their own loop of the same shape.
+That matters most here: OpenSky serves plain CSV, there is no ``.gz`` variant (both
+``aircraftDatabase.csv.gz`` and ``.tar.gz`` are 404) and the endpoint does not
+honour ``Accept-Encoding: gzip``, so ~94 MB is genuinely what crosses the wire.
 
 Staleness
 ---------
@@ -386,8 +384,9 @@ def _sample_rows(path: Path, limit: int) -> tuple[list[str], list[Mapping[str, o
 async def _download(client: httpx.AsyncClient, url: str, path: Path) -> tuple[str, int]:
     """Stream ``url`` into ``path``, hashing as it goes.
 
-    Streamed rather than buffered because this artifact is ~94 MB — see the
-    module docstring's "Download shape". Returns ``(hex digest, size)``.
+    Streams to disk and hashes chunk by chunk, like every metadata source (~94 MB
+    here) — see the module docstring's "Download shape". Returns
+    ``(hex digest, size)``.
     """
     hasher = hashlib.sha256()
     size = 0

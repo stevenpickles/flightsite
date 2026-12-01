@@ -4603,6 +4603,31 @@ slices:
     risk_level: low
     notes: "Closes #426. Security fix added by Fable outside the phase plan, following slice 093's precedent."
 
+  - id: "155"
+    title: "Correct the OpenSky download-shape docstring"
+    phase: 9
+    branch: "155-opensky-docstring"
+    status: merged
+    depends_on: ["144", "147"]
+    objective: "Issue #423: the opensky.py module docstring still said Mictronics buffers its artifact in memory and that the divergence between the two adapters is deliberate. Since slices 144 and 147 every metadata source streams to disk and hashes chunk by chunk. Reword the docstring to say so. No code change."
+    scope:
+      - "backend/src/flightsite/metadata/sources/opensky.py: module docstring 'Download shape' and the _download docstring describe every source as streaming to disk; the no-.gz and ~94 MB facts are kept"
+      - "docs/adr/0013-opensky-metadata-source.md: the stale buffering claim about Mictronics is marked historical by a dated amendment"
+    out_of_scope:
+      - "any code change"
+    acceptance_criteria:
+      - "no docstring or doc claims a metadata source buffers its download in memory"
+    required_tests: ["ruff check, ruff format --check, mypy"]
+    expected_artifacts:
+      - backend/src/flightsite/metadata/sources/opensky.py
+      - docs/adr/0013-opensky-metadata-source.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #423. Documentation only."
+
+
+
+
 
 # Parallelization guide (dependency-derived; Fable owns merge order). Slices adding
 # Alembic migrations or extending the slice-009 persistence worker (021, 024, 026,
