@@ -13,11 +13,13 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
 import { axe } from "vitest-axe";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ShortcutSheet } from "@/components/shell/ShortcutSheet";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { AlertHistorySection } from "@/features/alerts/components/AlertHistorySection";
 import { PresetSelector } from "@/features/analytics/components/PresetSelector";
 import { BasemapSwitcher } from "@/features/map/BasemapSwitcher";
 import { ClosureReasonTooltip } from "@/features/sightings/components/ClosureReasonTooltip";
@@ -26,6 +28,7 @@ import { RestartRequiredBadge } from "@/features/settings/components/RestartRequ
 import { SectionSaveBar } from "@/features/settings/components/SectionSaveBar";
 import { SettingsSection } from "@/features/settings/components/SettingsSection";
 import { MetadataSection } from "@/features/settings/sections/MetadataSection";
+import { alertMatch, installAlertsApiMock } from "@/test/alertsApiMock";
 import {
   defaultFlightSiteConfig,
   installConfigApiMock,
@@ -260,6 +263,32 @@ describe("component accessibility", () => {
       await user.clear(input);
       await user.type(input, "3");
       expect(await screen.findByText(/between 7 and 365/i)).toBeInTheDocument();
+      await expectNoViolations(container);
+    },
+    AXE_TIMEOUT,
+  );
+
+  it(
+    "the alert history is a named region when narrowed to one rule (#398)",
+    async () => {
+      installAlertsApiMock({ matches: [alertMatch()] });
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const { container } = render(
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <AlertHistorySection
+              ruleFilter={{ id: 1, name: "Military aircraft" }}
+            />
+          </MemoryRouter>
+        </QueryClientProvider>,
+      );
+      expect(
+        await screen.findByRole("region", {
+          name: "Alert history: Military aircraft",
+        }),
+      ).toBeInTheDocument();
       await expectNoViolations(container);
     },
     AXE_TIMEOUT,
