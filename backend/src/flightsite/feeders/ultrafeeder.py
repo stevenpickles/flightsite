@@ -32,8 +32,10 @@ ADS-B out — from ultrafeeder's logs, when the Docker socket is set
 
 readsb logs a Beast output (``BeastReduce TCP output: …``) only when
 something happens to it, and the probe sorts every line naming this host and
-port — or, for a name-resolution failure, which names no port, this host —
-into one of four kinds (:func:`classify_beast_line`; the wording is readsb's
+port as whole tokens (:func:`beast_line_matcher`, issue #406: port ``3000``
+is not ``30004``, host ``example.com`` is not ``feed.example.com``) — or, for
+a name-resolution failure, which names no port, this host — into one of four
+kinds (:func:`classify_beast_line`; the wording is readsb's
 ``net_io.c``, wiedehopf/readsb commit
 ``bc57f2ddd83016e5628f63012eea1a51155623a5``):
 
@@ -57,6 +59,15 @@ into one of four kinds (:func:`classify_beast_line`; the wording is readsb's
     It therefore never replaces an established state, whether held from an
     earlier read or set earlier in the same one; it closes a feed whose
     state is unknown or already closed.
+
+    Known limitation (issue #414): with two feeds configured on one host, a
+    feed whose held state is unknown — its own ``Connection established``
+    line is older than the log tail — is closed by a sibling's DNS failure,
+    on any read, not only the first, though it may well be connected. Telling
+    the two apart needs each probe to know its same-host siblings, and trades
+    a false "down" for a false "unknown" during a real outage; that is a
+    design decision of its own. Installs with one feed per host are not
+    affected.
 ``lossy``
     ``<host> port <n>: Bad connection, dropping data (connection lost N% of
     data) (suppress msg for 300 s)``. A warning on a connection that stays
@@ -235,18 +246,37 @@ def parse_mlat_stats(document: object) -> tuple[MlatStatus, float | None, int | 
 def beast_line_matcher(host: str, beast_port: int) -> Callable[[str], bool]:
     """A predicate selecting the Beast output lines for one network.
 
-    A line names the host and the port, except readsb's name-resolution
-    failure, which names the host only (net_io.c:628). That line is selected
-    for every feed on the host (issue #376); the probe then applies it only to
-    a feed that is not held as established (see :func:`is_dns_failure`).
+    A line names the host and the port as whole tokens (issue #406), in one of
+    readsb's two shapes (net_io.c at the commit in the module docstring):
+
+    - a connector line prints ``%s%s port %s``: the configured address, then
+      a space and ``(<resolved address>)`` only when that differs from it
+      (net_io.c:674-680), then the port: ``Connection established: <host> (<ip>) port <n>`` and
+      its ``… port <n> (sent UUID)`` form (:552-555), ``Connection to <host>
+      (<ip>) port <n> failed …`` / ``timed out.``;
+    - a client line has no parenthesis: ``<host> port <n>``, followed by
+      ``:``, `` (fd …``, the end of the line, or another suffix.
+
+    So the host must start the token (whitespace or the start of the line
+    before it: ``example.com`` is not ``feed.example.com``, nor the
+    ``1.2.3.4`` inside ``(1.2.3.4)``), may be followed by one parenthesised
+    address, and then a space and ``port <n>`` with no further digit (port ``3000`` is
+    not ``30004``). Nothing is anchored after the port, since every shape has
+    its own suffix.
+
+    readsb's name-resolution failure names the host only (net_io.c:628), so it
+    is matched by host alone, as the whole token between ``for`` and
+    ``failed:``. It is selected for every feed on the host (issue #376); the
+    probe then applies it only to a feed that is not held as established (see
+    :func:`is_dns_failure`).
     """
-    port_marker = f"port {beast_port}"
+    endpoint = re.compile(rf"(?<!\S){re.escape(host)}(?: \([^)]*\))? port {beast_port}(?!\d)")
     dns_marker = f"Name resolution for {host} failed:"
 
     def match(line: str) -> bool:
         if _BEAST_MARKER not in line:
             return False
-        return (host in line and port_marker in line) or dns_marker in line
+        return endpoint.search(line) is not None or dns_marker in line
 
     return match
 

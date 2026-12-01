@@ -1503,10 +1503,13 @@ feeders configured answers `200` with an empty `feeders` list, never `404`.
   disconnect, send error or timeout, failed or timed-out connect, an abandoned attempt
   on an "Ignoring this DNS reply" answer such as a 0.0.0.0 sinkhole, and "Name
   resolution for <host> failed") set `connected` and `since`; any other matched line
-  leaves them as they were. The name-resolution line names no port, so it is matched
-  for every configured feed on that host (slice 140, issue #376). readsb resolves only
-  for a connector that is not connected, so the line never replaces an established
-  state, which means it belongs to a sibling feed on the same host. It closes a feed
+  leaves them as they were. A line is a feed's only when it names the feed's host and
+  port as whole tokens: port 3000 is not port 30004, and `example.com` is not
+  `feed.example.com` (slice 149, issue #406). The name-resolution line names no port,
+  so it is matched for every configured feed on that host (slice 140, issue #376).
+  readsb resolves only for a connector that is not connected, so the line never
+  replaces an established state, which means it belongs to a sibling feed on the same
+  host. It closes a feed
   whose state is unknown or already closed. readsb's known notes that say nothing
   about the state ("Attempting connection", "Unable to set TCP_NODELAY" / "Unable to
   set keepalive") are ignored without a warning.
