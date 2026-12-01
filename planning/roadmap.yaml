@@ -4375,7 +4375,7 @@ slices:
     title: "Serialise alert rule reloads"
     phase: 9
     branch: "150-serialise-rule-reloads"
-    status: in_progress
+    status: merged
     depends_on: ["135"]
     objective: "Issue #409: every rule or watchlist mutation awaits AlertService.reload_rules, and reloads were not serialised. Two mutations in quick succession could run two reloads at once, and the earlier one could apply its older rule set last, putting a deleted rule back in force until the next reload. One asyncio.Lock on AlertService covers the whole reload, both reads and set_rules."
     scope:
