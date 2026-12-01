@@ -81,6 +81,23 @@ address (connector lines print it only when it differs from the configured one,
 failure can still close a sibling feed whose state is unknown; that is
 [#414](https://github.com/stevenpickles/flightsite/issues/414).
 
+**Amendment of 2026-12-01** (slice 153, issue
+[#414](https://github.com/stevenpickles/flightsite/issues/414); accepted by the owner
+on 2026-12-01): the DNS line no longer closes a feed whose state is unknown when a
+configured sibling could have written it. A sibling is another `ultrafeeder` entry with
+the same effective container (`container`, default `ultrafeeder`), the same host
+compared case-insensitively, and a different `beast_port`. The probe asks the service
+once per log read (`ProbeContext.shares_beast_host`), so a sibling added or removed by
+a reload takes effect on the next read without rebuilding the probe or rewriting its
+held state. Each DNS line is judged in log order against the state so far (this read's
+newest accepted state line, else the held one): established skips it, as before;
+unknown with a sibling skips it, and the feed stays unknown and is judged on MLAT;
+unknown with no sibling, or closed, takes it as a closed line. The trade-off is
+deliberate: with siblings, a host whose name never resolves reads unknown for ADS-B
+out rather than down. A readsb connector FlightSite is not configured to watch can
+still share the host; its DNS failure still closes a lone configured feed whose state
+is unknown, and the log, which names no port, cannot tell the two apart.
+
 The local pages all answer on the LAN (and through the owner's reverse proxy). piaware's
 `status.json` is served at `:8081/status.json`, **outside** the `/skyaware/` path a
 reverse proxy usually exposes. FR24 runs with `MLAT=no` deliberately. There is no

@@ -17,15 +17,24 @@ import {
 } from "@/test/diagnosticsApiMock";
 import { integrityPresentation } from "@/features/health/lib/status";
 import { renderApp } from "@/test/test-utils";
-import {
-  DIAGNOSTICS_POLL_MS,
-  type DiagnosticsRowCounts,
-} from "@/lib/api/diagnostics";
+import { DIAGNOSTICS_POLL_MS } from "@/lib/api/diagnostics";
 
 afterEach(() => {
   vi.unstubAllGlobals();
   useNotificationStore.getState().reset();
 });
+
+// The wire shape for an uncounted database: every key present, null (#417).
+const ALL_NULL_ROW_COUNTS = {
+  aircraft: null,
+  sightings: null,
+  sighting_tracks: null,
+  activity_events: null,
+  alert_matches: null,
+  aircraft_metadata: null,
+  airports: null,
+  receiver_metrics_raw: null,
+};
 
 describe("HealthPage", () => {
   it("renders every SPEC §67 item on a healthy install", async () => {
@@ -407,16 +416,7 @@ describe("HealthPage degraded states", () => {
             page_count: null,
             page_size: null,
           },
-          row_counts: {
-            aircraft: null,
-            sightings: null,
-            sighting_tracks: null,
-            activity_events: null,
-            alert_matches: null,
-            aircraft_metadata: null,
-            airports: null,
-            receiver_metrics_raw: null,
-          },
+          row_counts: ALL_NULL_ROW_COUNTS,
         }),
       }),
     });
@@ -426,6 +426,10 @@ describe("HealthPage degraded states", () => {
     // the user every other answer on the page.
     expect(await screen.findByText("0.9.2")).toBeInTheDocument();
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
+    // The unreachable payload carries all eight row-count keys as null: the
+    // Stored data card shows eight "—" rows, no crash (#417).
+    const stored = screen.getByRole("region", { name: "Stored data" });
+    expect(within(stored).getAllByText("—")).toHaveLength(8);
   });
 
   it("warns to reload when the cached frontend bundle is stale (R4-18)", async () => {
@@ -638,7 +642,7 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
             page_count: null,
             page_size: null,
           },
-          row_counts: {} as DiagnosticsRowCounts,
+          row_counts: ALL_NULL_ROW_COUNTS,
         }),
         metadata: metadata({
           sources: [],

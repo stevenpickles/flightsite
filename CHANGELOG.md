@@ -5,6 +5,62 @@ follows [Keep a Changelog](https://keepachangelog.com/); versions follow
 [Semantic Versioning](https://semver.org/) (`0.x.y` during pre-1.0 development).
 This file is updated only on release branches (see `docs/RELEASE.md`).
 
+## [0.20.1] — 2026-12-01
+
+A patch for the backlog left after v0.20.0: a same-host feeder fix, a security fix in the
+frontend build tooling, and CI and documentation corrections. No schema change.
+
+### Fixed
+- **A DNS failure for one feed could mark its same-host sibling down** (#414). readsb's
+  `Name resolution for <host> failed` line names no port, so it was applied to every
+  Ultrafeeder feed on that host. It still never closes a connected feed (v0.19.0), but it
+  closed one whose state was unknown: its own "Connection established" line had scrolled
+  out of the log, or it had logged no state line yet. Now, when another configured
+  Ultrafeeder feed in the same container uses the same host on a different Beast port, the
+  DNS line leaves an unknown feed unknown, and it is judged on MLAT as with any unknown
+  ADS-B-out state. A feed alone on its host is unchanged: the DNS line marks it down. A
+  feed already down stays down. **What you may see:** with two feeds on one host, a feed
+  can now read "ADS-B out: not observed" where it read "ADS-B out: disconnected". That
+  includes a real DNS outage: a host whose name never resolves, or a feed whose own
+  disconnect line has left the log, reads "not observed" and is judged on MLAT rather
+  than marked down. A readsb connector FlightSite isn't configured to watch can still
+  share the host; its DNS failure still marks a lone feed with an unknown state down,
+  because the log names no port.
+
+### Security
+- `cross-spawn` 7.0.6 → 7.1.2 in the frontend lockfile for GHSA-ghv9-86vm-4v8m (critical;
+  command injection on Windows when spawning batch files). A development dependency of
+  the lint tooling, never shipped in the images (#426).
+
+### Changed
+- `lucide-react` 1.81.0 → 1.83.0 and `maplibre-gl` 6.19.0 → 6.20.0 (with
+  `@maplibre/geojson-vt` 6.3.3 → 7.0.1, a transitive major). No visible change expected.
+
+### Development
+- The CI security audit now also covers the `e2e/` npm dependencies (#427), and each audit
+  runs even when an earlier one fails, so one advisory no longer hides another (#432).
+  The job still fails if any blocking audit fails.
+- The diagnostics `row_counts` response shape is now pinned by backend tests: when the
+  database is busy or unreachable, every key is present and `null`. The v0.20.0 known
+  issue (#417) had this wrong: it said no keys were sent, and `docs/API.md` said "empty".
+  The frontend type was already right. The doc is corrected, and the Health page tests
+  use the real shape without a cast.
+- The OpenSky module docstring and ADR-0013 (by a dated amendment) no longer say a
+  metadata download is buffered in memory; every source streams to disk (#423).
+- ADR-0017 gains a dated amendment for the same-host sibling rule, and `docs/API.md` and
+  `docs/SECURITY.md` are updated (the `e2e/` licence-check exclusion is recorded).
+
+### Upgrade notes
+- No migration and no configuration change: `docker compose pull && docker compose up -d`,
+  then the `/ready` check in `docs/INSTALL.md` §8.1.
+- The host SDR watchdog's version moves to 0.20.1 with FlightSite but its code is
+  unchanged; re-running its installer is optional.
+
+### Known issues
+- #309: TypeScript 7 waits for typescript-eslint support.
+- #434: with the screen blank, browser notifications can pile up and appear together
+  later; there is no burst limit yet.
+
 ## [0.20.0] — 2026-12-01
 
 The follow-ups found while building v0.19.0. Alert match ids are never reused, so a late

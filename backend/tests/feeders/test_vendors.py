@@ -9,6 +9,7 @@ it, not by a second hand-written document that might drift from the first.
 from __future__ import annotations
 
 import copy
+from collections.abc import Callable
 from typing import Any
 
 import httpx
@@ -965,7 +966,15 @@ DNS_FAILED = (
 )
 
 
-def ultrafeeder_on(host: str, beast_port: int, docker: DockerClient) -> UltrafeederProbe:
+def ultrafeeder_on(
+    host: str,
+    beast_port: int,
+    docker: DockerClient,
+    *,
+    sibling: bool | Callable[[], bool] = False,
+) -> UltrafeederProbe:
+    """A feed on ``host``; ``sibling`` says whether a configured same-host
+    sibling exists, fixed or asked on each read (issue #414)."""
     return UltrafeederProbe(
         f"{host.split('.')[1]}-{beast_port}",
         url="http://ultrafeeder.test:8080/",
@@ -975,6 +984,7 @@ def ultrafeeder_on(host: str, beast_port: int, docker: DockerClient) -> Ultrafee
         container="ultrafeeder",
         client=client_for({"/" + mlat_stats_path(host, 31090): mlat_doc()}),
         docker=docker,
+        has_beast_sibling=sibling if callable(sibling) else lambda: sibling,
     )
 
 
@@ -1020,11 +1030,13 @@ async def test_a_name_resolution_failure_downs_every_feed_on_that_host() -> None
     assert other.adsb_out.since_ms == FIXTURE_NOW_MS - 900_000
 
 
-async def test_a_dns_line_never_closes_an_open_feed_on_the_same_host() -> None:
+@pytest.mark.parametrize("has_sibling", [False, True])
+async def test_a_dns_line_never_closes_an_open_feed_on_the_same_host(has_sibling: bool) -> None:
     """readsb resolves only for a connector that is not connected, so a DNS
     line on a host where this feed is established is a sibling's: the open
     feed stays up, whether its established line came earlier in the same read
-    or in an earlier one, while the sibling it belongs to reads down."""
+    or in an earlier one, while the sibling it belongs to reads down. Its own
+    close came first, so the sibling test (issue #414) does not change that."""
     reads = [
         [
             stamped(-900, ESTABLISHED.format(host=ADSBX)),
@@ -1035,8 +1047,8 @@ async def test_a_dns_line_never_closes_an_open_feed_on_the_same_host() -> None:
         [stamped(10, DNS_FAILED.format(host=ADSBX))],
     ]
     clock = {"now_s": FIXTURE_NOW_S}
-    open_feed = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads))
-    sibling = ultrafeeder_on(ADSBX, 30005, docker_with_reads(reads))
+    open_feed = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads), sibling=has_sibling)
+    sibling = ultrafeeder_on(ADSBX, 30005, docker_with_reads(reads), sibling=has_sibling)
 
     open_results = await probe_at(open_feed, clock, (0, 15))
     sibling_results = await probe_at(sibling, clock, (0, 15))
@@ -1069,18 +1081,210 @@ async def test_an_ignored_dns_reply_closes_a_sinkholed_feed() -> None:
     assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
 
 
-async def test_a_dns_only_tail_reads_both_feeds_on_the_host_as_down() -> None:
+async def test_a_dns_only_tail_reads_a_single_feed_on_the_host_as_down() -> None:
     """Before slice 140 a feed whose name never resolved had no state line
-    at all and read unknown; the DNS line is now its failure to connect."""
+    at all and read unknown; with no sibling on the host the DNS line is now
+    its failure to connect."""
+    log = [stamped(-60, DNS_FAILED.format(host=ADSBX)), stamped(-30, DNS_FAILED.format(host=ADSBX))]
+
+    result = await ultrafeeder_on(ADSBX, 30004, docker_with_logs(log)).probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DOWN
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is False
+    assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+
+async def test_a_dns_only_tail_reads_both_sibling_feeds_on_the_host_as_unknown() -> None:
+    """With two configured feeds on the host, either could have written the
+    line (issue #414): both read unknown for ADS-B out and are judged on MLAT."""
     log = [stamped(-60, DNS_FAILED.format(host=ADSBX)), stamped(-30, DNS_FAILED.format(host=ADSBX))]
 
     for port in (30004, 30005):
-        result = await ultrafeeder_on(ADSBX, port, docker_with_logs(log)).probe(FIXTURE_NOW_MS)
+        probe = ultrafeeder_on(ADSBX, port, docker_with_logs(log), sibling=True)
+        result = await probe.probe(FIXTURE_NOW_MS)
 
-        assert result.state is FeederState.DOWN
+        assert result.state is FeederState.UP
         assert result.adsb_out is not None
-        assert result.adsb_out.connected is False
-        assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+        assert result.adsb_out.connected is None
+        assert result.adsb_out.since_ms is None
+
+
+async def test_a_dns_line_leaves_an_unknown_feed_with_a_same_host_sibling_unknown() -> None:
+    """First read, DNS-only tail, a sibling on the host: the state stays
+    unknown and the verdict comes from MLAT (issue #414)."""
+    log = [stamped(-30, DNS_FAILED.format(host=ADSBX))]
+    probe = ultrafeeder_on(ADSBX, 30004, docker_with_logs(log), sibling=True)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is None
+    assert result.adsb_out.since_ms is None
+    assert result.state is FeederState.UP  # MLAT is fresh with peers
+    assert result.message != "ADS-B output disconnected"
+    assert result.metrics["adsb_out_connected"] is None
+
+
+async def test_a_later_dns_line_leaves_an_unknown_sibling_feed_unknown() -> None:
+    """The feed's own established line is older than the first read's tail;
+    a later read brings only the host's DNS line, which a sibling could have
+    written: the feed stays unknown."""
+    reads = [
+        [stamped(-60, CHATTER)],
+        [stamped(10, DNS_FAILED.format(host=ADSBX))],
+    ]
+    clock = {"now_s": FIXTURE_NOW_S}
+    probe = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads), sibling=True)
+
+    results = await probe_at(probe, clock, (0, 15))
+
+    for result in results:
+        assert result.state is FeederState.UP
+        assert result.message is None
+        assert result.adsb_out is not None
+        assert result.adsb_out.connected is None
+        assert result.adsb_out.since_ms is None
+
+
+async def test_a_dns_line_still_closes_an_unknown_feed_with_no_sibling() -> None:
+    """One feed on the host: the DNS line closes it on the first read and on
+    an incremental one, as before issue #414."""
+    dns_only = ultrafeeder_on(
+        ADSBX, 30004, docker_with_logs([stamped(-30, DNS_FAILED.format(host=ADSBX))])
+    )
+    first = await dns_only.probe(FIXTURE_NOW_MS)
+
+    assert first.state is FeederState.DOWN
+    assert first.message == "ADS-B output disconnected"
+    assert first.adsb_out is not None
+    assert first.adsb_out.connected is False
+    assert first.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+    reads = [[stamped(-60, CHATTER)], [stamped(10, DNS_FAILED.format(host=ADSBX))]]
+    clock = {"now_s": FIXTURE_NOW_S}
+    later = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads))
+    unknown, closed = await probe_at(later, clock, (0, 15))
+
+    assert unknown.adsb_out is not None and unknown.adsb_out.connected is None
+    assert closed.state is FeederState.DOWN
+    assert closed.adsb_out is not None
+    assert closed.adsb_out.connected is False
+    assert closed.adsb_out.since_ms == FIXTURE_NOW_MS + 10_000
+
+
+async def test_a_closed_feed_with_a_sibling_stays_closed_on_a_dns_line() -> None:
+    """A closed feed is not made unknown by the sibling test: a DNS line on a
+    closed state is accepted as a closed line, whether the close was held
+    from an earlier read or came earlier in the same one."""
+    reads = [
+        [stamped(-300, DISCONNECTED.format(host=ADSBX))],
+        [stamped(10, DNS_FAILED.format(host=ADSBX))],
+    ]
+    clock = {"now_s": FIXTURE_NOW_S}
+    held = ultrafeeder_on(ADSBX, 30004, docker_with_reads(reads), sibling=True)
+    closed, still_closed = await probe_at(held, clock, (0, 15))
+
+    assert closed.adsb_out is not None
+    assert closed.adsb_out.connected is False
+    assert closed.adsb_out.since_ms == FIXTURE_NOW_MS - 300_000
+    assert still_closed.state is FeederState.DOWN
+    assert still_closed.adsb_out is not None
+    assert still_closed.adsb_out.connected is False
+    assert still_closed.adsb_out.since_ms == FIXTURE_NOW_MS + 10_000
+
+    same_read = [
+        stamped(-300, DISCONNECTED.format(host=ADSBX)),
+        stamped(-20, DNS_FAILED.format(host=ADSBX)),
+    ]
+    probe = ultrafeeder_on(ADSBX, 30004, docker_with_logs(same_read), sibling=True)
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is FeederState.DOWN
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is False
+    assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 20_000
+
+
+@pytest.mark.parametrize(
+    ("own_line", "connected", "state"),
+    [
+        (ESTABLISHED, True, FeederState.UP),
+        (DISCONNECTED, False, FeederState.DOWN),
+    ],
+)
+async def test_a_dns_line_before_a_state_line_in_one_read_does_not_set_the_state(
+    own_line: str, connected: bool, state: FeederState
+) -> None:
+    """With a sibling, a DNS line on an unknown state is skipped; the feed's
+    own later line sets the state and its time."""
+    log = [
+        stamped(-60, DNS_FAILED.format(host=ADSBX)),
+        stamped(-30, own_line.format(host=ADSBX)),
+    ]
+    probe = ultrafeeder_on(ADSBX, 30004, docker_with_logs(log), sibling=True)
+
+    result = await probe.probe(FIXTURE_NOW_MS)
+
+    assert result.state is state
+    assert result.adsb_out is not None
+    assert result.adsb_out.connected is connected
+    assert result.adsb_out.since_ms == FIXTURE_NOW_MS - 30_000
+
+
+async def test_sibling_changes_between_reads_change_what_a_dns_line_does() -> None:
+    """The sibling test is asked on every read and never rewrites a held
+    state. An unknown feed whose sibling is removed is closed by the next DNS
+    line it reads, even one re-read through the overlap; a feed closed before
+    a sibling was added stays closed until its own established line."""
+    dns = stamped(-2, DNS_FAILED.format(host=ADSBX))
+    has_sibling = {"value": True}
+    clock = {"now_s": FIXTURE_NOW_S}
+    unknown_feed = ultrafeeder_on(
+        ADSBX,
+        30004,
+        docker_with_reads([[dns], [dns]]),
+        sibling=lambda: has_sibling["value"],
+    )
+
+    (unknown,) = await probe_at(unknown_feed, clock, (0,))
+    has_sibling["value"] = False
+    (closed,) = await probe_at(unknown_feed, clock, (15,))
+
+    assert unknown.adsb_out is not None and unknown.adsb_out.connected is None
+    assert closed.state is FeederState.DOWN
+    assert closed.adsb_out is not None
+    assert closed.adsb_out.connected is False
+    assert closed.adsb_out.since_ms == FIXTURE_NOW_MS - 2_000
+
+    has_sibling["value"] = False
+    clock = {"now_s": FIXTURE_NOW_S}
+    closed_feed = ultrafeeder_on(
+        ADSBX,
+        30004,
+        docker_with_reads(
+            [
+                [dns],
+                [stamped(10, DNS_FAILED.format(host=ADSBX))],
+                [stamped(25, ESTABLISHED.format(host=ADSBX))],
+            ]
+        ),
+        sibling=lambda: has_sibling["value"],
+    )
+
+    (first,) = await probe_at(closed_feed, clock, (0,))
+    has_sibling["value"] = True
+    still_closed, reopened = await probe_at(closed_feed, clock, (15, 30))
+
+    assert first.adsb_out is not None and first.adsb_out.connected is False
+    assert still_closed.state is FeederState.DOWN
+    assert still_closed.adsb_out is not None
+    assert still_closed.adsb_out.connected is False
+    assert still_closed.adsb_out.since_ms == FIXTURE_NOW_MS + 10_000
+    assert reopened.state is FeederState.UP
+    assert reopened.adsb_out is not None
+    assert reopened.adsb_out.connected is True
+    assert reopened.adsb_out.since_ms == FIXTURE_NOW_MS + 25_000
 
 
 async def test_benign_lines_keep_the_verdict_without_a_warning(

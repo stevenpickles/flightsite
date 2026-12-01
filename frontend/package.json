@@ -1,7 +1,7 @@
 {
   "name": "flightsite-frontend",
   "private": true,
-  "version": "0.20.0",
+  "version": "0.20.1",
   "type": "module",
   "engines": {
     "node": ">=22"
@@ -29,8 +29,8 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "echarts": "^6.0.0",
-    "lucide-react": "^1.81.0",
-    "maplibre-gl": "^6.19.0",
+    "lucide-react": "^1.83.0",
+    "maplibre-gl": "^6.20.0",
     "qrcode-generator": "^2.0.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

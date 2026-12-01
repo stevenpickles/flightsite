@@ -148,10 +148,11 @@ Two consequences of that first rule, as implemented (slice 040):
 
 CI-enforced from slice 003/006 (SPEC §88):
 
-- `pip-audit` (Python) and `npm audit` (Node) dependency vulnerability scanning
+- `pip-audit` (Python) and `npm audit` (Node: `frontend/` and `e2e/`) dependency vulnerability scanning; each audit step runs independently, so one failing audit does not hide the others, and the job still fails if any blocking audit fails
 - Trivy container image scanning
 - gitleaks secret scanning on the repository
 - License compatibility checks for dependencies and bundled data/assets
+  - `e2e/` is dev tooling that is never shipped, so the licence check covers `frontend/` only; `e2e/` is still vulnerability-audited
 - Dependabot automated update PRs (pip, npm, GitHub Actions, Docker)
 
 **Release-blocking rule:** material high/critical findings block releases. They may be
