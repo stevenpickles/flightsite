@@ -48,9 +48,13 @@ SQLITE_PAGE_SIZE = 4096
 #: table's pages on the freelist. The ``alert_rules`` page is reused when the
 #: ``watchlists`` staging table is created; the last drop's two pages
 #: (``watchlists`` and its ``UNIQUE (name)`` index) stay free until the next
-#: allocation reuses them. Reclaiming them would take a ``VACUUM``, which a
-#: migration must not run on a production-sized file. A later revision that
-#: allocates or frees pages changes this number, deliberately.
+#: allocation reuses them. Revision 0023 then rebuilds ``alert_matches`` the
+#: same way and leaves the count where it was: its staging table takes one of
+#: those two pages, the drop frees four (the table and its three indexes) and
+#: the indexes recreated after the rename take three of them back. Reclaiming
+#: them would take a ``VACUUM``, which a migration must not run on a
+#: production-sized file. A later revision that allocates or frees pages
+#: changes this number, deliberately.
 HEAD_FREELIST_PAGES = 2
 
 #: ``meta`` rows written before corrupting, so the file has data pages beyond

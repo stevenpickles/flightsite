@@ -914,6 +914,37 @@ async def test_marking_a_match_notified_touches_no_other_row(
     }
 
 
+async def test_a_late_notified_marker_for_a_deleted_match_never_lands_on_a_new_one(
+    live_app: LiveApp, rest: AsyncClient
+) -> None:
+    """Issue #395. A browser notification holds its ``match_id`` for up to
+    ``close_s`` before reporting back. Deleting the newest match in that window
+    (here by deleting its rule) used to free its id for the next match, which
+    the late marker then flagged as notified. Ids are never reused now."""
+    body = {
+        "name": "Below FL300",
+        "severity": "info",
+        "conditions": {"version": 2, "max_alt_ft": 30_000.0},
+    }
+    first_rule = (await rest.post(RULES_PATH, json=body)).json()
+    live_app.feed(_update("ae1463"))
+    await live_app.evaluate_alerts()
+    (held,) = (await rest.get(MATCHES_PATH)).json()["items"]
+
+    assert (await rest.delete(f"{RULES_PATH}/{first_rule['id']}")).status_code == 204
+    assert (await rest.post(_notified_path(held["id"]))).status_code == 404
+
+    assert (await rest.post(RULES_PATH, json=body)).status_code == 201
+    live_app.feed(_update("ae1463"))
+    await live_app.evaluate_alerts()
+    (fresh,) = (await rest.get(MATCHES_PATH)).json()["items"]
+
+    assert fresh["id"] > held["id"]
+    assert (await rest.post(_notified_path(held["id"]))).status_code == 404
+    (after,) = (await rest.get(MATCHES_PATH)).json()["items"]
+    assert after["notified"] is False
+
+
 async def test_the_notified_endpoint_stays_off_the_published_schema(rest: AsyncClient) -> None:
     """ADR-0007: ``/api/internal`` is excluded from the OpenAPI document the
     app publishes for ``/api/v1``, and mounting a new router must not be a way
