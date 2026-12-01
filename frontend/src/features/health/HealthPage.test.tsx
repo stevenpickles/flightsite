@@ -16,7 +16,10 @@ import {
   metadataSource,
 } from "@/test/diagnosticsApiMock";
 import { renderApp } from "@/test/test-utils";
-import { DIAGNOSTICS_POLL_MS } from "@/lib/api/diagnostics";
+import {
+  DIAGNOSTICS_POLL_MS,
+  type DiagnosticsRowCounts,
+} from "@/lib/api/diagnostics";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -613,5 +616,77 @@ describe("HealthPage notification status", () => {
     expect(
       within(card).getByRole("link", { name: "Open the Feeders page" }),
     ).toHaveAttribute("href", "/receiver/feeders");
+  });
+});
+
+describe("HealthPage busy read pool (slice 148, #404)", () => {
+  it("says not checked: database busy instead of blanks as facts", async () => {
+    installDiagnosticsApiMock({
+      diagnostics: diagnostics({
+        status: "degraded",
+        database: database({
+          status: "degraded",
+          busy: true,
+          storage: {
+            database_bytes: null,
+            file_bytes: null,
+            wal_bytes: null,
+            reclaimable_bytes: null,
+            reclaimable_ratio: null,
+            disk_free_bytes: null,
+            page_count: null,
+            page_size: null,
+          },
+          row_counts: {} as DiagnosticsRowCounts,
+        }),
+        metadata: metadata({
+          sources: [],
+          newest_success_at: null,
+          age_s: null,
+        }),
+      }),
+    });
+    renderApp("/health");
+
+    const summary = await screen.findByRole("group", {
+      name: "Health summary",
+    });
+    expect(
+      within(summary).queryByText("Never imported"),
+    ).not.toBeInTheDocument();
+    // Database size, free disk space and metadata age.
+    expect(
+      within(summary).getAllByText("not checked: database busy"),
+    ).toHaveLength(3);
+
+    const dbCard = screen.getByRole("region", { name: "Database" });
+    expect(within(dbCard).getByText("Busy")).toBeInTheDocument();
+    expect(within(dbCard).getByText(/database is busy/i)).toBeInTheDocument();
+
+    const rows = screen.getByRole("region", { name: "Stored data" });
+    expect(
+      within(rows).getByText("not checked: database busy"),
+    ).toBeInTheDocument();
+    const datasets = screen.getByRole("region", { name: "Metadata datasets" });
+    expect(
+      within(datasets).getByText("not checked: database busy"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Never imported")).not.toBeInTheDocument();
+  });
+
+  it("leaves a normal response unchanged", async () => {
+    installDiagnosticsApiMock();
+    renderApp("/health");
+
+    const summary = await screen.findByRole("group", {
+      name: "Health summary",
+    });
+    expect(within(summary).getByText("256 MB")).toBeInTheDocument();
+    expect(within(summary).getByText("2d 2h")).toBeInTheDocument();
+    expect(
+      screen.queryByText("not checked: database busy"),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText("Busy")).not.toBeInTheDocument();
+    expect(await screen.findByText("Sighting tracks")).toBeInTheDocument();
   });
 });
