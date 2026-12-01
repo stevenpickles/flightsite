@@ -360,7 +360,7 @@ describe("useFocusSelectedAircraft: desktop overlays (issue #374)", () => {
   });
 
   function addOverlay(
-    kind: "detail" | "interesting",
+    kind: "detail" | "interesting" | "filters",
     rect: { left: number; top: number; width: number; height: number },
   ): HTMLElement {
     const element = document.createElement("div");
@@ -405,6 +405,39 @@ describe("useFocusSelectedAircraft: desktop overlays (issue #374)", () => {
     // Interesting panel adds none.
     expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
       center: [-122.9, 47.1],
+      offset: [-200, 0],
+    });
+  });
+
+  it("centres in the largest uncovered rectangle when the usual centre is covered (issue #411)", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("detail", DETAIL_RECT);
+    // Tall expanded panel over the usual centre (300, 400).
+    addOverlay("interesting", { left: 12, top: 100, width: 288, height: 600 });
+    act(() => snapshot(CLEAR));
+
+    act(() => focusAircraftOnMap("acc31a"));
+
+    // Uncovered: x 324..576 over the full height, centre (450, 400).
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.6, 47.4],
+      offset: [-50, 0],
+    });
+  });
+
+  it("treats an open FilterDrawer as an overlay without changing the detail width", () => {
+    const { map } = renderLayer();
+    map.containerHeight = 800;
+    addOverlay("detail", DETAIL_RECT);
+    addOverlay("filters", { left: 680, top: 0, width: 320, height: 800 });
+    // lon -122.2 is x = 727: under the drawer.
+    act(() => snapshot(BEHIND_DETAIL));
+
+    act(() => focusAircraftOnMap("acc31a", { onlyIfOffscreen: true }));
+
+    expect(map.easeTo).toHaveBeenCalledExactlyOnceWith({
+      center: [-122.2, 47.4],
       offset: [-200, 0],
     });
   });

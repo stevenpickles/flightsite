@@ -20,6 +20,12 @@ export const DETAIL_OVERLAY = "detail";
 /** The bottom-left Interesting aircraft card. */
 export const INTERESTING_OVERLAY = "interesting";
 
+/**
+ * The desktop (non-docked) FilterDrawer over the right edge. Its own kind, so
+ * `measureOverlays` never mistakes it for the detail panel's width.
+ */
+export const FILTERS_OVERLAY = "filters";
+
 /** `AircraftDetailPanel`'s `md:w-[400px]`: the width assumed until measured. */
 const DEFAULT_DETAIL_WIDTH_PX = 400;
 
@@ -100,4 +106,135 @@ export function measureOverlays(container: MeasurableContainer): MapOverlays {
     });
   }
   return { rects, detailWidth };
+}
+
+interface Candidate {
+  area: number;
+  dist: number;
+  left: number;
+  top: number;
+  cx: number;
+  cy: number;
+}
+
+function isBetter(next: Candidate, best: Candidate | null): boolean {
+  if (best === null || next.area > best.area) {
+    return true;
+  }
+  if (next.area < best.area) {
+    return false;
+  }
+  if (next.dist !== best.dist) {
+    return next.dist < best.dist;
+  }
+  if (next.left !== best.left) {
+    return next.left < best.left;
+  }
+  return next.top < best.top;
+}
+
+function clamp(value: number, low: number, high: number): number {
+  return Math.min(high, Math.max(low, value));
+}
+
+/** Sorted distinct candidate edges along one axis. */
+function edges(
+  low: number,
+  high: number,
+  pairs: ReadonlyArray<readonly [number, number]>,
+): number[] {
+  const all = [low, high];
+  for (const [a, b] of pairs) {
+    all.push(clamp(a, low, high), clamp(b, low, high));
+  }
+  return [...new Set(all)].sort((a, b) => a - b);
+}
+
+/**
+ * Where a plain desktop focus should land (issue #411), as an x/y camera
+ * `offset` from the container centre (never padding).
+ *
+ * The slice-139 target is the centre of the area left of the detail panel,
+ * `[-detailWidth / 2, 0]`. It stands unless that point is covered, that is
+ * inside any overlay rectangle inflated by `margin`. Then the aircraft lands
+ * in the centre of the largest uncovered rectangle instead: the candidate
+ * edges are the container inset by `margin` plus the inflated overlay edges.
+ * Ties go to the rectangle nearest the map centre, then the leftmost, then
+ * the topmost. With no uncovered rectangle the slice-139 target stands.
+ */
+export function computeFocusOffset(
+  width: number,
+  height: number,
+  rects: readonly OverlayRect[],
+  detailWidth: number,
+  margin: number,
+): [number, number] {
+  const fallback: [number, number] = [-Math.round(detailWidth / 2), 0];
+  const targetX = width / 2 - detailWidth / 2;
+  const targetY = height / 2;
+  const inflated = rects.map((rect) => ({
+    left: rect.left - margin,
+    top: rect.top - margin,
+    right: rect.right + margin,
+    bottom: rect.bottom + margin,
+  }));
+  const covered = inflated.some(
+    (rect) =>
+      targetX >= rect.left &&
+      targetX <= rect.right &&
+      targetY >= rect.top &&
+      targetY <= rect.bottom,
+  );
+  if (!covered) {
+    return fallback;
+  }
+
+  const xs = edges(
+    margin,
+    width - margin,
+    inflated.map((r) => [r.left, r.right] as const),
+  );
+  const ys = edges(
+    margin,
+    height - margin,
+    inflated.map((r) => [r.top, r.bottom] as const),
+  );
+
+  let best: Candidate | null = null;
+  for (let xi = 0; xi < xs.length; xi += 1) {
+    for (let xj = xi + 1; xj < xs.length; xj += 1) {
+      const x0 = xs[xi] as number;
+      const x1 = xs[xj] as number;
+      for (let yi = 0; yi < ys.length; yi += 1) {
+        for (let yj = yi + 1; yj < ys.length; yj += 1) {
+          const y0 = ys[yi] as number;
+          const y1 = ys[yj] as number;
+          if (
+            inflated.some(
+              (r) => x0 < r.right && x1 > r.left && y0 < r.bottom && y1 > r.top,
+            )
+          ) {
+            continue;
+          }
+          const cx = (x0 + x1) / 2;
+          const cy = (y0 + y1) / 2;
+          const next: Candidate = {
+            area: (x1 - x0) * (y1 - y0),
+            dist: Math.hypot(cx - width / 2, cy - height / 2),
+            left: x0,
+            top: y0,
+            cx,
+            cy,
+          };
+          if (isBetter(next, best)) {
+            best = next;
+          }
+        }
+      }
+    }
+  }
+  if (best === null) {
+    return fallback;
+  }
+  return [Math.round(best.cx - width / 2), Math.round(best.cy - height / 2)];
 }

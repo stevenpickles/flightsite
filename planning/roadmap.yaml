@@ -4371,6 +4371,35 @@ slices:
     risk_level: low
     notes: "Closes #374. Follows slice 138."
 
+  - id: "151"
+    title: "Live Map focus: largest uncovered area, FilterDrawer as an overlay"
+    phase: 9
+    branch: "151-overlay-fallback-filter-drawer"
+    status: merged
+    depends_on: ["139"]
+    objective: "Issue #411: at narrow desktop widths the slice-139 focus centre could sit under a tall Interesting panel, and an open FilterDrawer was not a marked overlay. Keep the slice-139 target, and fall back to the centre of the largest uncovered rectangle only when that target is covered; mark the desktop FilterDrawer as its own overlay kind."
+    scope:
+      - "mapOverlays.ts: computeFocusOffset (pure) keeps the slice-139 target unless it is inside an overlay rect inflated by the 24 px margin; otherwise the largest uncovered rectangle (candidate edges from the inset container and the inflated overlay edges; ties by nearest the map centre, then leftmost, then topmost); no rectangle means the slice-139 target; FILTERS_OVERLAY kind"
+      - "useFocusSelectedAircraft.ts: the desktop focus applies the computed x/y offset (never padding), measured synchronously, no rAF"
+      - "FilterDrawer.tsx: the desktop (non-docked) drawer carries data-map-overlay=filters, so measureOverlays does not take it for the detail panel; docs/PRODUCT.md"
+    out_of_scope:
+      - "the phone layout and the docked FilterDrawer"
+      - "e2e helpers"
+    acceptance_criteria:
+      - "an uncovered slice-139 target is used unchanged"
+      - "a target under the Interesting panel falls back to the largest uncovered rectangle's centre"
+      - "an aircraft under an open FilterDrawer counts as off screen, and the drawer does not change the detail width"
+    required_tests: ["vitest (mapOverlays, useFocusSelectedAircraft)"]
+    expected_artifacts:
+      - frontend/src/features/map/aircraft/mapOverlays.ts
+      - frontend/src/features/map/aircraft/mapOverlays.test.ts
+      - frontend/src/features/map/aircraft/useFocusSelectedAircraft.ts
+      - frontend/src/features/filters/components/FilterDrawer.tsx
+      - docs/PRODUCT.md
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #411. Follows slice 139."
+
 
 
 
