@@ -4580,6 +4580,32 @@ slices:
     risk_level: low
     notes: "Closes #411. Follows slice 139."
 
+  - id: "154"
+    title: "Optional row-count keys in the diagnostics type"
+    phase: 9
+    branch: "154-optional-row-counts"
+    status: merged
+    depends_on: ["148"]
+    objective: "Issue #417: the frontend DiagnosticsRowCounts type claimed every table key, but the backend sends {} on a busy diagnostics response and on the unreachable-database branch. Make every key optional so the type matches the API, and handle the absent values where the Stored data card iterates them."
+    scope:
+      - "frontend/src/lib/api/diagnostics.ts: every DiagnosticsRowCounts key is optional"
+      - "HealthPage.tsx: the Stored data rows use formatCount(count ?? null); formatCount is not widened"
+      - "HealthPage.test.tsx: the {} as DiagnosticsRowCounts cast is dropped, and a test covers row_counts {} on the non-busy unreachable-database branch"
+    out_of_scope:
+      - "any backend or API doc change; diagnosticsApiMock.ts is unchanged"
+      - "a placeholder for the empty Stored data card"
+    acceptance_criteria:
+      - "row_counts: {} type-checks without a cast"
+      - "the Stored data card renders with no rows and no crash when row_counts is empty and the database is unreachable"
+    required_tests: ["vitest (HealthPage)"]
+    expected_artifacts:
+      - frontend/src/lib/api/diagnostics.ts
+      - frontend/src/features/health/HealthPage.tsx
+      - frontend/src/features/health/HealthPage.test.tsx
+    preferred_agent: sonnet
+    risk_level: low
+    notes: "Closes #417. Found in the review of slice 148 (#404, PR #416)."
+
 
 
 

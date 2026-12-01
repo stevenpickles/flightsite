@@ -481,7 +481,7 @@ export function HealthPage() {
               <DetailRow
                 key={table}
                 label={humanizeKey(table)}
-                value={formatCount(count)}
+                value={formatCount(count ?? null)}
               />
             ))
           )}

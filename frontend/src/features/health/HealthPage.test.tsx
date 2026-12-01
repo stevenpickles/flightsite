@@ -17,10 +17,7 @@ import {
 } from "@/test/diagnosticsApiMock";
 import { integrityPresentation } from "@/features/health/lib/status";
 import { renderApp } from "@/test/test-utils";
-import {
-  DIAGNOSTICS_POLL_MS,
-  type DiagnosticsRowCounts,
-} from "@/lib/api/diagnostics";
+import { DIAGNOSTICS_POLL_MS } from "@/lib/api/diagnostics";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -638,7 +635,7 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
             page_count: null,
             page_size: null,
           },
-          row_counts: {} as DiagnosticsRowCounts,
+          row_counts: {},
         }),
         metadata: metadata({
           sources: [],
@@ -682,6 +679,27 @@ describe("HealthPage busy read pool (slice 148, #404)", () => {
       within(datasets).getByText("Not checked: database busy"),
     ).toBeInTheDocument();
     expect(screen.queryByText("Never imported")).not.toBeInTheDocument();
+  });
+
+  it("renders an empty Stored data card when row_counts is {} and the database is unreachable", async () => {
+    installDiagnosticsApiMock({
+      diagnostics: diagnostics({
+        status: "down",
+        database: database({
+          status: "down",
+          reachable: false,
+          row_counts: {},
+        }),
+      }),
+    });
+    renderApp("/health");
+
+    const rows = await screen.findByRole("region", { name: "Stored data" });
+    expect(
+      within(rows).queryByText("Not checked: database busy"),
+    ).not.toBeInTheDocument();
+    expect(within(rows).queryByText("Aircraft")).not.toBeInTheDocument();
+    expect(within(rows).queryAllByText("—")).toHaveLength(0);
   });
 
   it("still shows a failed integrity check next to Busy", async () => {
