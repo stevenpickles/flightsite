@@ -116,17 +116,30 @@ class StatsFallbackSource(Protocol):
     def stats_fallback(self) -> str | None: ...
 
 
+def _shares_no_beast_host(name: str) -> bool:
+    """The default sibling test: no feed shares its Beast host with another."""
+    return False
+
+
 @dataclass(frozen=True, slots=True)
 class ProbeContext:
-    """The shared clients a probe is built with.
+    """The shared clients a probe is built with, and what it may ask the service.
 
     Owned by the service: one HTTP client for every HTTP probe, and one Docker
     client — or ``None`` when ``feeders.docker_socket`` is unset, which is the
     default and a fully supported state.
+
+    ``shares_beast_host`` answers, for a feeder name, whether another
+    configured ``ultrafeeder`` entry in the same container reads a different
+    Beast port on the same host (issue #414). The service answers from its
+    current configuration at call time, so a probe that asks on every read
+    sees a sibling added or removed without being rebuilt. The default
+    answers "never".
     """
 
     http: httpx.AsyncClient
     docker: DockerClient | None
+    shares_beast_host: Callable[[str], bool] = _shares_no_beast_host
 
 
 #: Builds the probe for one configured entry.

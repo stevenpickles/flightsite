@@ -11,6 +11,7 @@ import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+import httpx
 import pytest
 from pydantic import SecretStr
 
@@ -31,7 +32,12 @@ from flightsite.feeders.model import (
 )
 from flightsite.feeders.protocol import FeederEntryLike, FeederProbe, ProbeContext
 from flightsite.feeders.repository import FeederRepository
-from flightsite.feeders.service import NOT_SENDING_HOLD_MS, READSB_FRESH_MS, availability_pct
+from flightsite.feeders.service import (
+    NOT_SENDING_HOLD_MS,
+    READSB_FRESH_MS,
+    availability_pct,
+    build_probe,
+)
 
 from .conftest import (
     FIXTURE_NOW_MS,
@@ -41,6 +47,7 @@ from .conftest import (
     Page,
     Settings,
     Transitions,
+    framed_log,
 )
 
 UP = ProbeResult(state=FeederState.UP, observability=Observability.HTTP, metrics={"mlat_peers": 3})
@@ -404,6 +411,161 @@ async def test_hot_apply_keeps_state_for_surviving_names_and_rebuilds_changed_pr
     await service.apply_settings(settings("c"))
     episodes = await FeederRepository(database).episodes_between("a", 0, clock.now_ms + 1)
     assert episodes[0].ended_ms == clock.now_ms  # removed feeder's episode closed
+    await service.stop()
+
+
+# ------------------------------- same-host ultrafeeder siblings (issue #414)
+
+SIBLING_HOST = "feed.example.com"
+SIBLING_SOCKET = "/var/run/docker.sock"
+SIBLING_DNS_LINE = (
+    "2026-09-21T14:13:00.000000000Z [readsb] BeastReduce TCP output:"
+    f" Name resolution for {SIBLING_HOST} failed: Temporary failure in name resolution"
+)
+
+
+def ultrafeeder_entry(name: str = "a", **changes: object) -> Entry:
+    values: dict[str, object] = {
+        "name": name,
+        "label": name.upper(),
+        "kind": "ultrafeeder",
+        "host": SIBLING_HOST,
+        "beast_port": 30004,
+        "container": None,
+    }
+    values.update(changes)
+    return Entry(**values)  # type: ignore[arg-type]
+
+
+def dns_only_docker(path: str) -> DockerClient:
+    """A socket whose every log read is the host's DNS failure line."""
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/logs"):
+            return httpx.Response(200, content=framed_log([SIBLING_DNS_LINE]))
+        return httpx.Response(200, text="OK")
+
+    return DockerClient(path, transport=httpx.MockTransport(handle))
+
+
+class BuiltProbes:
+    """The production :func:`build_probe`, remembering what it built, per name."""
+
+    def __init__(self) -> None:
+        self.built: dict[str, FeederProbe] = {}
+
+    def __call__(self, entry: FeederEntryLike, context: ProbeContext) -> FeederProbe:
+        probe = build_probe(entry, context)
+        self.built[entry.name] = probe
+        return probe
+
+
+def sibling_service(
+    database: Database,
+    clock: ManualClock,
+    counters: CounterRegistry,
+    entries: tuple[Entry, ...],
+    factory: BuiltProbes,
+) -> FeederService:
+    return FeederService(
+        database=database,
+        settings=Settings(entries=entries, docker_socket=SIBLING_SOCKET),
+        probe_factory=factory,
+        docker_factory=dns_only_docker,
+        clock=clock,
+        counters=counters,
+    )
+
+
+async def adsb_out_connected(probe: FeederProbe, now_ms: int) -> bool | None:
+    """What one read of the DNS-only log leaves the feed's ADS-B out at."""
+    result = await probe.probe(now_ms)
+    assert result.adsb_out is not None
+    return result.adsb_out.connected
+
+
+@pytest.mark.parametrize(
+    ("other", "siblings"),
+    [
+        pytest.param(ultrafeeder_entry("b", beast_port=30005), True, id="different-port"),
+        pytest.param(
+            ultrafeeder_entry("b", beast_port=30005, container="ultrafeeder"),
+            True,
+            id="container-none-vs-ultrafeeder",
+        ),
+        pytest.param(
+            ultrafeeder_entry("b", beast_port=30005, host=SIBLING_HOST.upper()),
+            True,
+            id="host-case-differs",
+        ),
+        pytest.param(
+            ultrafeeder_entry("b", beast_port=30005, container="ultrafeeder2"),
+            False,
+            id="different-container",
+        ),
+        pytest.param(ultrafeeder_entry("b", beast_port=None), False, id="no-beast-port"),
+        pytest.param(ultrafeeder_entry("b"), False, id="same-beast-port"),
+        pytest.param(
+            ultrafeeder_entry("b", kind="readsb", beast_port=30005), False, id="other-kind"
+        ),
+        pytest.param(ultrafeeder_entry("a", beast_port=30005), False, id="self"),
+    ],
+)
+async def test_same_host_ultrafeeder_feeds_are_siblings(
+    database: Database,
+    clock: ManualClock,
+    counters: CounterRegistry,
+    other: Entry,
+    siblings: bool,
+) -> None:
+    """Through the real :func:`build_probe`: a DNS-only log leaves feed ``a``
+    unknown when ``other`` is its sibling, and closes it otherwise."""
+    factory = BuiltProbes()
+    service = sibling_service(database, clock, counters, (ultrafeeder_entry("a"), other), factory)
+
+    connected = await adsb_out_connected(factory.built["a"], clock.now_ms)
+
+    assert connected is (None if siblings else False)
+    await service.stop()
+
+
+async def test_adding_or_removing_a_sibling_does_not_rebuild_the_probe(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    """The probe keeps its log cursor and held state across a reload that
+    changes only its siblings, and follows them on its next read."""
+    factory = BuiltProbes()
+    alone = (ultrafeeder_entry("a"),)
+    paired = (ultrafeeder_entry("a"), ultrafeeder_entry("b", beast_port=30005))
+    service = sibling_service(database, clock, counters, alone, factory)
+    probe = factory.built["a"]
+
+    await service.apply_settings(Settings(entries=paired, docker_socket=SIBLING_SOCKET))
+
+    assert factory.built["a"] is probe
+    assert await adsb_out_connected(probe, clock.now_ms) is None
+
+    await service.apply_settings(Settings(entries=alone, docker_socket=SIBLING_SOCKET))
+
+    assert factory.built["a"] is probe
+    assert await adsb_out_connected(probe, clock.now_ms + 15_000) is False
+    await service.stop()
+
+
+async def test_rebuilt_probes_still_see_their_siblings(
+    database: Database, clock: ManualClock, counters: CounterRegistry
+) -> None:
+    factory = BuiltProbes()
+    paired = (ultrafeeder_entry("a"), ultrafeeder_entry("b", beast_port=30005))
+    service = sibling_service(database, clock, counters, paired, factory)
+    before = factory.built["a"]
+
+    service._rebuild_all()
+
+    rebuilt = factory.built["a"]
+    assert rebuilt is not before
+    assert await adsb_out_connected(rebuilt, clock.now_ms) is None
+    assert await adsb_out_connected(factory.built["b"], clock.now_ms) is None
     await service.stop()
 
 
